@@ -376,11 +376,32 @@ impl<R: HeaderRules> HeaderSync<R> {
         self.tree.failure()
     }
 
+    /// Writes the headers to the disk and closes their database, see [`HeaderTree::close`].
+    pub(super) fn close(&mut self) {
+        self.tree.close();
+    }
+
     /// The block with this ID is invalid, and so are all that build on it. The headers are
-    /// forgotten, and a peer that sends one of them again breaks a rule. Returns the IDs.
-    pub fn mark_invalid(&mut self, id: Hash32) -> HashSet<Hash32> {
+    /// forgotten, and a peer that sends one of them again breaks a rule. Returns this ID and those of
+    /// `asked` that are forgotten now. All of them can be far too many to list.
+    pub fn mark_invalid(
+        &mut self,
+        id: Hash32,
+        asked: impl IntoIterator<Item = Hash32>,
+    ) -> HashSet<Hash32> {
         self.invalid.insert(id);
-        let mut gone = self.tree.remove_branch(&id, &self.rules);
+        let syncs = self.syncs.iter().flat_map(|sync| {
+            let end = sync.end.as_ref().map(|end| end.tip().id);
+            [Some(sync.stored), end]
+        });
+        let of_peers = self.peers.values().flat_map(|peer| [peer.known, peer.has]);
+        let own = syncs
+            .chain(of_peers)
+            .chain([self.resume, Some(self.received)]);
+        let mut gone: HashSet<_> = own.flatten().chain(asked).collect();
+        gone.retain(|id| self.tree.contains(id));
+        self.tree.remove_branch(&id, &self.rules);
+        gone.retain(|id| !self.tree.contains(id));
         gone.insert(id);
         self.syncs.retain(|sync| {
             let end = sync.end.as_ref().map(|end| end.tip().id);
@@ -609,7 +630,7 @@ impl<R: HeaderRules> HeaderSync<R> {
         }
         let known = || {
             let known = peer.known?;
-            let blocks = self.tree.beyond_active(known).count();
+            let blocks = self.tree.count_beyond_active(&known) as usize;
             Some((blocks, self.tree.work(&known)?))
         };
         let ahead = peer.ahead.or_else(known);

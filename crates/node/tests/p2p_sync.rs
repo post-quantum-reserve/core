@@ -2050,7 +2050,9 @@ fn which_blocks_are_missing() {
                 7 if !tree.is_active(&id) => {
                     let ends_in = |other: &Hash32| plain.path(other).contains(&id);
                     let gone: HashSet<_> = order.iter().filter(|o| ends_in(o)).copied().collect();
-                    assert_eq!(tree.remove_branch(&id, &rules), gone);
+                    assert_eq!(tree.remove_branch(&id, &rules), gone.len());
+                    let missing = order.iter().filter(|id| !tree.contains(id)).copied();
+                    assert_eq!(missing.collect::<HashSet<_>>(), gone);
                     plain.known.retain(|id, _| !gone.contains(id));
                     order.retain(|id| !gone.contains(id));
                     removed += gone.len();
@@ -2088,7 +2090,7 @@ fn the_active_chain_cannot_be_invalid() {
     let main = chain().grow(5, EASY, 1);
     let mut node = Node::with(&main);
     assert_eq!(
-        node.sync.mark_invalid(main.ids[3]),
+        node.sync.mark_invalid(main.ids[3], []),
         HashSet::from([main.ids[3]])
     );
     assert_eq!(node.sync.tree().best(), main.tip());
@@ -2109,13 +2111,13 @@ fn how_many_invalid_blocks_are_remembered() {
         .collect();
     let send = |node: &mut Node, n: usize| node.receive(1, 0, &bad[n].headers[1..]);
     bad[..MAX_INVALID].iter().for_each(|b| {
-        node.sync.mark_invalid(b.tip());
+        node.sync.mark_invalid(b.tip(), []);
     });
     // Twice does not count twice.
-    node.sync.mark_invalid(bad[1].tip());
+    node.sync.mark_invalid(bad[1].tip(), []);
     assert!(is_disconnect(send(&mut node, 0)));
     assert!(is_disconnect(send(&mut node, MAX_INVALID - 1)));
-    node.sync.mark_invalid(bad[MAX_INVALID].tip());
+    node.sync.mark_invalid(bad[MAX_INVALID].tip(), []);
     assert!(is_disconnect(send(&mut node, MAX_INVALID)));
     assert!(is_disconnect(send(&mut node, 1)));
     assert!(is_keep(send(&mut node, 0)));
@@ -2131,8 +2133,11 @@ fn an_invalid_block_ends_a_sync() {
     assert_eq!(node.serve(1, &long), 2_000);
     assert_eq!(node.sync.syncs(), 1);
     assert_eq!(node.sync.suppliers()[0].has, long.ids[2_010]);
-    let gone = node.sync.mark_invalid(long.ids[500]);
-    assert_eq!(gone.len(), 2_010 - 499);
+    // Only what was asked for comes back, and the last header, which the sync and the peer name.
+    let asked = [499, 501, 2_010, 2_011].map(|n| long.ids[n]);
+    let gone = node.sync.mark_invalid(long.ids[500], asked);
+    assert_eq!(gone, [500, 501, 2_010].map(|n| long.ids[n]).into());
+    assert_eq!(node.sync.tree().count(), 500);
     assert_eq!(node.sync.syncs(), 0);
     assert_eq!(node.sync.tree().best(), long.ids[499]);
     assert_eq!(node.sync.suppliers(), []);
@@ -2196,7 +2201,7 @@ fn received_and_invalid_blocks_are_not_hidden() {
     assert!(!node.sync.lacks(&shown));
     assert_eq!(node.sync.compare(PeerId(1)), Check::Nothing);
     // The first of them turns out to be invalid.
-    node.sync.mark_invalid(more.ids[6]);
+    node.sync.mark_invalid(more.ids[6], []);
     assert!(!node.sync.lacks(&shown));
     assert_eq!(node.sync.compare(PeerId(1)), Check::Nothing);
     // That is over with the next temporary peer.

@@ -164,7 +164,12 @@ pub struct HeaderTree {
     /// Whether there are changes that are not on disk.
     is_dirty: bool,
     failure: OnceLock<StoreError>,
-    /// The tables after the last change.
+    /// `None` once the tree is closed.
+    files: Option<Files>,
+}
+
+struct Files {
+    /// The tables after the last change. Goes before the database.
     read: Read,
     store: HeaderStore,
 }
@@ -198,8 +203,7 @@ impl HeaderTree {
             window: RefCell::default(),
             is_dirty: false,
             failure: OnceLock::new(),
-            read,
-            store,
+            files: Some(Files { read, store }),
         })
     }
 
@@ -213,12 +217,21 @@ impl HeaderTree {
         if self.state.settled != self.state.best {
             self.change(settle);
         }
-        if self.is_dirty && self.failure.get().is_none() {
-            match self.store.flush() {
+        let files = self.files.as_ref().filter(|_| self.is_dirty);
+        if let Some(files) = files.filter(|_| self.failure.get().is_none()) {
+            match files.store.flush() {
                 Ok(()) => self.is_dirty = false,
                 Err(e) => self.fail(e),
             }
         }
+    }
+
+    /// Writes all changes to the disk and closes the database, so that it can be opened again while
+    /// others still hold this tree. After this the tree answers as after a failure.
+    pub fn close(&mut self) {
+        self.flush();
+        self.fail(StoreError::NeedsReopen);
+        self.files = None;
     }
 
     fn fail(&self, error: StoreError) {
@@ -230,7 +243,8 @@ impl HeaderTree {
         if self.failure.get().is_some() {
             return None;
         }
-        f(&self.read).map_err(|e| self.fail(e)).ok()
+        let files = self.files.as_ref()?;
+        f(&files.read).map_err(|e| self.fail(e)).ok()
     }
 
     fn find(&self, id: &Hash32) -> Option<Node> {
@@ -245,6 +259,7 @@ impl HeaderTree {
         if self.failure.get().is_some() {
             return None;
         }
+        let files = self.files.as_mut()?;
         let mut state = self.state;
         let old = self.state.best;
         let change = |t: &mut Write<'_>| {
@@ -254,10 +269,10 @@ impl HeaderTree {
             }
             Ok(done)
         };
-        let done = self.store.write(change).and_then(|done| {
-            self.read = self.store.read()?;
+        let done = files.store.write(change).and_then(|done| {
+            files.read = files.store.read()?;
             if state.best != old {
-                self.best_end = end_of(&self.read, self.genesis, state.best)?;
+                self.best_end = end_of(&files.read, self.genesis, state.best)?;
             }
             Ok(done)
         });
@@ -347,14 +362,15 @@ impl HeaderTree {
         self.find(id).map(|node| node.work)
     }
 
-    /// The headers from the one after the active chain up to `id`, newest first.
-    pub fn beyond_active(&self, id: Hash32) -> impl Iterator<Item = BlockHeader> + '_ {
-        let mut next = self.find(&id);
-        std::iter::from_fn(move || {
-            let node = next.take().filter(|node| !self.is_on_active(node))?;
-            next = self.look(|t| t.node(node.parent));
-            self.look(|t| t.header(node.number))
-        })
+    /// How many headers there are from the one after the active chain up to `id`.
+    pub fn count_beyond_active(&self, id: &Hash32) -> u64 {
+        let count = self.look(|t| {
+            let Some(node) = t.find(id)? else {
+                return Ok(0);
+            };
+            Ok(node.height - fork(t, &node, &self.state.active)?.height)
+        });
+        count.unwrap_or(0)
     }
 
     /// The chain that ends in a stored header.
@@ -533,21 +549,25 @@ impl HeaderTree {
         count.unwrap_or(0) as usize
     }
 
-    /// Forgets a header whose block is invalid, and all that follow it. Returns their IDs. Nothing
+    /// Forgets a header whose block is invalid, and all that follow it. Returns how many went. Nothing
     /// happens if it is on the active chain.
-    pub fn remove_branch(&mut self, id: &Hash32, rules: &impl HeaderRules) -> HashSet<Hash32> {
+    ///
+    /// Peers choose how long such a branch is, so this makes no list of it.
+    pub fn remove_branch(&mut self, id: &Hash32, rules: &impl HeaderRules) -> usize {
         let first = self.find(id).filter(|node| !self.is_on_active(node));
         let Some(first) = first else {
-            return HashSet::new();
+            return 0;
         };
+        let before = self.count();
         let gone = self.change(|t, state| {
             settle(t, state)?;
             // Parents were stored before their children.
-            let mut numbers = HashSet::from([first.number]);
+            let mut gone = Numbers::new(first.number, state.next);
+            gone.insert(first.number);
             for row in t.later(first.number)? {
                 let (number, parent) = row?;
-                if numbers.contains(&parent) {
-                    numbers.insert(number);
+                if gone.contains(parent) {
+                    gone.insert(number);
                 }
             }
             let was_best = t.has(Which::Settled, &first)?;
@@ -558,15 +578,13 @@ impl HeaderTree {
                 state.best = parent(t, &first)?;
                 state.settled = state.best;
             }
-            let mut gone = Vec::new();
-            for number in numbers {
-                gone.push(t.remove(number)?);
+            for number in gone.iter() {
+                t.remove(number)?;
             }
             if was_best {
                 // Each header has more work than its parent, so only the ends of branches count.
                 let mut best = state.best;
-                let side = Side::read(t, HashSet::new())?;
-                let ends = side.ends().map(|n| t.node(n));
+                let ends = ends(t)?.into_iter().map(|n| t.node(n));
                 for end in ends.chain([Ok(state.active)]) {
                     let end = end?;
                     // The first of two equal ones, as when they arrived.
@@ -584,12 +602,10 @@ impl HeaderTree {
             state.limit = MAX_SIDE_HEADERS;
             Ok(gone)
         });
-        let gone = gone.unwrap_or_default().into_iter();
-        gone.map(|node| {
-            self.side_blocks.remove(&node.number);
-            node.id
-        })
-        .collect()
+        if let Some(gone) = gone {
+            self.side_blocks.retain(|number| !gone.contains(*number));
+        }
+        before - self.count()
     }
 
     /// A sync has ended, so the headers it stored may now count in G21.
@@ -823,6 +839,54 @@ fn follow(t: &mut Write<'_>, which: Which, last: Node, tip: Node) -> Result<Move
     Ok(Moved { left, joined })
 }
 
+/// A set of numbers in a range, with one bit for each number of the range.
+struct Numbers {
+    first: u64,
+    bits: Vec<u64>,
+}
+
+impl Numbers {
+    /// For the numbers from `first` to the one before `end`.
+    fn new(first: u64, end: u64) -> Self {
+        let words = (end - first).div_ceil(64) as usize;
+        Numbers {
+            first,
+            bits: vec![0; words],
+        }
+    }
+
+    fn insert(&mut self, number: u64) {
+        let at = number - self.first;
+        self.bits[(at / 64) as usize] |= 1 << (at % 64);
+    }
+
+    fn contains(&self, number: u64) -> bool {
+        let at = number.checked_sub(self.first);
+        let word = at.and_then(|at| Some((at, self.bits.get((at / 64) as usize)?)));
+        word.is_some_and(|(at, word)| word >> (at % 64) & 1 == 1)
+    }
+
+    /// In rising order.
+    fn iter(&self) -> impl Iterator<Item = u64> + '_ {
+        let all = self.first..self.first + 64 * self.bits.len() as u64;
+        all.filter(|number| self.contains(*number))
+    }
+}
+
+/// The numbers of the headers beside the chains that nothing follows.
+fn ends(t: &Write<'_>) -> Result<Vec<u64>, StoreError> {
+    // The parents that are still to come. Of a long branch that is one at a time.
+    let (mut parents, mut ends) = (HashSet::new(), Vec::new());
+    for row in t.side()? {
+        let (number, parent) = row?;
+        if !parents.remove(&number) {
+            ends.push(number);
+        }
+        parents.insert(parent);
+    }
+    Ok(ends)
+}
+
 /// The headers beside the chains, without those of the syncs in progress.
 struct Side {
     /// The latest first, so each one after its children.
@@ -839,10 +903,11 @@ struct SideHeader {
 }
 
 impl Side {
-    /// `tips` are the last headers of the syncs.
-    fn read(t: &Write<'_>, tips: HashSet<u64>) -> Result<Self, StoreError> {
+    /// `tips` are the last headers of the syncs, and `most` is how many rows there can be.
+    fn read(t: &Write<'_>, tips: HashSet<u64>, most: usize) -> Result<Self, StoreError> {
         let mut side = Side {
-            rows: Vec::new(),
+            // A list that grows would take three times this at its peak.
+            rows: Vec::with_capacity(most),
             in_sync: 0,
         };
         // Headers of syncs, and headers with children, that are still to come.
@@ -880,7 +945,7 @@ impl Side {
 /// the headers that had to go.
 fn trim(t: &mut Write<'_>, state: &mut State, tips: HashSet<u64>) -> Result<Vec<u64>, StoreError> {
     settle(t, state)?;
-    let mut side = Side::read(t, tips)?;
+    let mut side = Side::read(t, tips, state.beside)?;
     let many = side.rows.len().saturating_sub(SIDE_HEADERS_KEPT);
     let mut gone = Vec::with_capacity(many);
     let mut ends = Vec::new();

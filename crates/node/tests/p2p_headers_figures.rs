@@ -195,4 +195,36 @@ fn figures() {
     time("open", 1, open);
     println!("{} MB on disk", megabytes());
     std::fs::remove_file(&path).unwrap();
+
+    // The worst that peers can do: false chains of full length, and the best one is invalid.
+    let mut tree = open();
+    let mut chains = [7, 8, 9].map(|salt| Growing {
+        tip: genesis,
+        height: 0,
+        salt,
+    });
+    let (mut first, mut ended) = (genesis, Vec::new());
+    for chain in &mut chains {
+        for _ in 0..end as usize / PART {
+            tree.store(chain.next(PART), &ended, true, &RULES);
+        }
+        ended.push(chain.tip);
+        if first == genesis {
+            first = tree.best_at(1).unwrap();
+        }
+    }
+    tree.flush();
+    println!("{} headers, {} MB on disk", tree.count(), megabytes());
+    time("an invalid block below all of the best chain", 1, || {
+        tree.remove_branch(&first, &RULES)
+    });
+    println!("{} headers", tree.count());
+    tree.recount();
+    time("the trim of what is left", 1, || {
+        tree.store(chains[1].next(1), &[], false, &RULES)
+    });
+    println!("{} headers", tree.count());
+    assert!(tree.failure().is_none());
+    drop(tree);
+    std::fs::remove_file(&path).unwrap();
 }

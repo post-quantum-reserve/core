@@ -170,6 +170,45 @@ fn damage() {
     assert!(matches!(result(&bad), Err(StoreError::IndexCorrupt(_))));
 }
 
+/// A node that stops closes the file, though a thread may still hold the tree.
+#[test]
+fn a_closed_tree() {
+    let file = File::new("closed");
+    let open = || HeaderTree::open(HeaderStore::open(&file.0, CACHE)?, genesis(), quick);
+    let main = Chain::new(quick).grow(5, HARD, 1);
+    let mut tree = open().unwrap();
+    tree.store(new(&main, 1), &[], false, &RULES);
+    assert!(open().is_err(), "it is open already");
+    tree.close();
+    let again = open().unwrap();
+    assert_eq!((again.count(), again.best()), (6, main.tip()));
+    assert!(matches!(tree.failure(), Some(StoreError::NeedsReopen)));
+    assert!(!tree.contains(&main.tip()));
+    tree.store(new(&main, 1), &[], false, &RULES);
+    tree.flush();
+    tree.close();
+    assert_eq!(again.count(), 6);
+}
+
+/// Headers that went leave gaps in the numbers. New ones after a restart must not take a number that
+/// is in use.
+#[test]
+fn a_restart_after_headers_have_gone() {
+    let disk = SimDisk::new(Fault::Never);
+    let main = Chain::new(quick).grow(10, HARD, 1);
+    let side = main.clone().cut(2).grow(3, HARD, 2);
+    let mut tree = open(&disk, CACHE).unwrap();
+    tree.store(new(&side, 1), &[], false, &RULES);
+    tree.store(new(&main, 3), &[], false, &RULES);
+    assert_eq!(tree.remove_branch(&side.ids[3], &RULES), 3);
+    drop(tree);
+    let mut tree = open(&disk, CACHE).unwrap();
+    let later = main.grow(4, HARD, 3);
+    tree.store(new(&later, 11), &[], false, &RULES);
+    let facts = facts(&tree, &[&later]).unwrap();
+    assert_eq!((facts.count, facts.best), (15, later.ids));
+}
+
 /// The power goes at every single operation. What a flush has written is there afterwards, and what
 /// came later is there as a whole or not at all.
 #[test]
@@ -195,7 +234,7 @@ fn power_cuts() {
                 tree.store(new(&side, 6), &[], false, &RULES);
                 tree.activate(side.ids[21]);
             },
-            &|tree| drop(tree.remove_branch(&main.ids[17], &RULES)),
+            &|tree| assert!(tree.remove_branch(&main.ids[17], &RULES) <= 4),
         ];
         for step in steps {
             step(&mut tree);
@@ -611,7 +650,7 @@ fn long_branches_take_turns() {
     }
     // The best branch turns out to be invalid while the table still holds the other one.
     let gone = tree.remove_branch(&branches[0].ids[101], &RULES);
-    assert_eq!(gone.len(), branches[0].height() - 100);
+    assert_eq!(gone, branches[0].height() - 100);
     check(&tree, &branches[1], &branches[0]);
     assert_eq!(tree.count(), branches[1].ids.len());
 }

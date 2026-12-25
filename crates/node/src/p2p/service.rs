@@ -63,6 +63,8 @@ impl<R: HeaderRules> Drop for Service<R> {
         if let Some(adder) = self.adder.take() {
             let _ = adder.join();
         }
+        // Threads of the network can go on for a moment, and must not keep the file open.
+        self.network.handler().chains().headers.close();
     }
 }
 
@@ -253,18 +255,19 @@ impl<R: HeaderRules> Service<R> {
     }
 
     /// The last failure of this node's own disk, for the operator. The node tries again by itself.
-    /// If the store refuses to work until it is reopened, only a new start helps.
+    /// If the store refuses to work until it is reopened, or the disk of the headers has failed, only
+    /// a new start helps. So a failure of the headers goes before any other.
     pub fn last_failure(&self) -> Option<String> {
         let joined = self.network.handler();
-        let failure = lock(&joined.failure).clone();
-        let of_headers = || Some(joined.chains().headers.failure()?.to_string());
-        failure.or_else(of_headers)
+        let of_headers = joined.chains().headers.failure().map(|e| e.to_string());
+        of_headers.or_else(|| lock(&joined.failure).clone())
     }
 
     /// Whether the node has every block of the best chain that anybody can give it.
     pub fn is_synced(&self) -> bool {
         let chains = self.network.handler().chains();
-        chains.blocks.as_ref().is_some_and(BlockSync::is_synced)
+        let is_synced = chains.blocks.as_ref().is_some_and(BlockSync::is_synced);
+        is_synced && chains.headers.failure().is_none()
     }
 
     /// The first sync has ended: every block of the chosen chain is connected. The node needs its

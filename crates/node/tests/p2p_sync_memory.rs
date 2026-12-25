@@ -136,6 +136,13 @@ fn memory_at_the_limits() {
     // The list of these headers takes 24 bytes each, and twice that while it grows.
     let list = 3 * 24 * MAX_SIDE_HEADERS as i64;
     assert!(peak < list, "{peak}");
+    // An invalid block with 90,000 headers behind it. A list of their IDs alone would take 2.9 MB.
+    let before = held_by_all();
+    let gone = sync.mark_invalid(side.ids[1], []);
+    assert_eq!((gone.len(), sync.tree().count()), (1, 1 + 200 + 1));
+    let peak = most_held_by_all() - before;
+    println!("an invalid block: {peak} bytes more");
+    assert!(peak < 1 << 20, "{peak}");
     drop(sync);
     std::fs::remove_file(&path).unwrap();
 }
