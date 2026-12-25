@@ -60,6 +60,14 @@ fn addr(n: Network, script: &[u8]) -> String {
     }
 }
 
+/// A payee with one of the owner's own addresses (§4.2). Nothing is checked
+/// until it is removed.
+pub fn own_payee(name: &str) -> String {
+    format!(
+        "The payee \u{201c}{name}\u{201d} has an address of your own wallet. Aegis would show money sent there as paid to someone else, so it checks no payment while that payee is there. Remove the payee first."
+    )
+}
+
 pub fn finding(f: &Finding, n: Network) -> String {
     use Finding::*;
     match f {

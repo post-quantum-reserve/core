@@ -1152,6 +1152,64 @@ fn an_owner_address_past_the_window_is_refused_as_a_payee() {
     assert!(app.state.payees.iter().all(|p| p.name != "Me"));
 }
 
+/// #559: an own address beyond the window in force is refused too, up to the
+/// widest window that can be set (1,000 past the highest used index), on both
+/// chains and for a new address of an existing payee.
+#[test]
+fn an_owner_address_a_later_window_would_reach_is_refused_as_a_payee() {
+    let (mut app, _) = enrolled();
+    let used = PerChain { external: Some(3), internal: None };
+    let e = parse_descriptor(DESCRIPTOR, Network::Mainnet).unwrap();
+    let own = |c: Chain, i: u32| aegis_check::address::address(Network::Mainnet, &e.derive(c, i).unwrap().script).unwrap();
+    let mut add = |name: &str, addr: &str| app.add_payee(&mut Mem::authed(), name, addr, Method::Scanned, DAY, NOW, NOW - 3600, used);
+    for (c, i) in [(Chain::External, 24), (Chain::External, 1003), (Chain::Internal, 20), (Chain::Internal, 999)] {
+        for name in ["Me", "Alice"] {
+            let r = add(name, &own(c, i));
+            assert_eq!(r["error"], "OwnScript", "{c:?} {i}: {r}");
+        }
+    }
+    // The limit §4.2 states: one past it is not recognised.
+    assert_eq!(add("Far receive", &own(Chain::External, 1004))["result"], "ok");
+    assert_eq!(add("Far change", &own(Chain::Internal, 1000))["result"], "ok");
+}
+
+/// #559: a payee that turns out to be the owner's own address (recorded by an
+/// older version, or beyond what the phone could check then) stops every
+/// check and Confirm until it is removed. It used to MATCH as a payment to
+/// somebody else.
+#[test]
+fn a_payee_that_became_an_owner_address_stops_payments_until_removed() {
+    let (mut app, mut m) = enrolled();
+    let own = parse_descriptor(DESCRIPTOR, Network::Mainnet).unwrap().derive(Chain::External, 24).unwrap().script;
+    let mut me = app.state.payees[0].clone();
+    me.name = "Me".into();
+    // As the second address: every one counts, not only the first.
+    me.addresses[0].script = [&[0x00, 0x14][..], &[9; 20]].concat();
+    me.addresses.push(me.addresses[0].clone());
+    me.addresses[1].script = own.clone();
+    app.state.payees.push(me);
+    let (psbt, _) = wallet_psbt(&hex(&own), 50_000, 159);
+    let (alice, _) = wallet_psbt(ALICE_SCRIPT, 50_000, 160);
+    // Not yet derived: the phone cannot know.
+    assert_eq!(app.check(&alice, &chain(NOW), NOW, None)["decision"], "MATCH");
+    // A payment to 0/4 moves the bound to 24.
+    let mut later = chain(NOW);
+    later.highest_used.external = Some(4);
+    for p in [&psbt, &alice] {
+        let v = app.check(p, &later, NOW, None);
+        assert_eq!(v["decision"], "HOLD", "{v}");
+        assert!(v["findings"][0].as_str().unwrap().contains("\u{201c}Me\u{201d}"), "{v}");
+        let c = app.confirm(&mut m, p, &later, NOW, None);
+        assert_ne!(c["result"], "show", "{c}");
+        assert!(app.state.approvals.is_empty());
+    }
+    assert_eq!(app.remove_payee(&mut m, "Me", NOW)["result"], "ok");
+    assert_eq!(app.check(&alice, &later, NOW, None)["decision"], "MATCH");
+    // With the payee gone it is shown as what it is: a transfer to the owner.
+    let v = app.check(&psbt, &later, NOW, None);
+    assert_eq!(v["outputs"][0]["role"], "self", "{v}");
+}
+
 /// DeepSeek on 4ff72d5: an imported snapshot's spends are committed to the
 /// ledger at import, so restoring an older sealed chain copy cannot bring a
 /// replaced payment back.
