@@ -6,7 +6,7 @@
 
 mod common;
 
-use common::{open_index, Cut, Fault, SimDisk, Skip, CUTS};
+use common::{open_index, Cut, Fault, SimDisk, Skip, TestIndex, CUTS};
 use core_types::asert::expand;
 use core_types::chainwork::{block_work, ChainWork};
 use core_types::Hash32;
@@ -19,7 +19,7 @@ use node::index::{
     UtxoIndex,
 };
 use node::redb_index::RedbIndex;
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 const SEGMENT_BYTES: u64 = 1_000;
@@ -717,43 +717,6 @@ fn recovers_from_an_io_error_during_recovery() {
     .unwrap();
 }
 
-/// A memory index that can fail one coin read, and counts its commits.
-#[derive(Debug, Default)]
-struct TestIndex {
-    inner: MemoryIndex,
-    reads_until_failure: Cell<Option<usize>>,
-    commits: usize,
-}
-
-impl UtxoIndex for TestIndex {
-    fn state(&self) -> Result<Option<IndexState>, StoreError> {
-        self.inner.state()
-    }
-    fn blocks(&self) -> Result<Vec<BlockEntry>, StoreError> {
-        self.inner.blocks()
-    }
-    fn coin(&self, outpoint: &OutPoint) -> Result<Option<Vec<u8>>, StoreError> {
-        match self.reads_until_failure.get() {
-            Some(0) => {
-                self.reads_until_failure.set(None);
-                return Err(std::io::Error::other("injected read failure").into());
-            }
-            left => self.reads_until_failure.set(left.map(|n| n - 1)),
-        }
-        self.inner.coin(outpoint)
-    }
-    fn undo(&self, at: Position) -> Result<Option<CoinChanges>, StoreError> {
-        self.inner.undo(at)
-    }
-    fn commit(&mut self, change: IndexChange<'_>) -> Result<(), StoreError> {
-        self.commits += 1;
-        self.inner.commit(change)
-    }
-    fn contents(&self) -> Result<IndexContents, StoreError> {
-        self.inner.contents()
-    }
-}
-
 /// Rules with a bug: they take a coin they could not read for a missing one.
 struct CarelessRules;
 
@@ -1263,7 +1226,10 @@ fn a_block_entry_survives_the_index_file_in_full() {
         parent: name(2),
         timestamp: 0x0102_0304_0506_0708,
         n_bits: 0x1112_1314,
-        work: ChainWork([1, 2, 3, 4, 5, 6].map(|limb| limb * 0x0101_0101_0101_0101)),
+        // 48 different bytes.
+        work: ChainWork(std::array::from_fn(|limb| {
+            u64::from_le_bytes(std::array::from_fn(|i| (0x20 + 8 * limb + i) as u8))
+        })),
         at,
     };
     let state = IndexState {
@@ -1284,4 +1250,56 @@ fn a_block_entry_survives_the_index_file_in_full() {
     };
     index.commit(change).unwrap();
     assert_eq!(index.blocks().unwrap(), [entry]);
+}
+
+/// Blocks can be read in parts, from any branch and any segment, and a damaged one is an error.
+#[test]
+fn blocks_in_parts() {
+    let disk = SimDisk::new(Fault::Never);
+    let mut store = open(&disk, MemoryIndex::default()).unwrap();
+    let tree = random_tree(3, 40);
+    for block in &tree[1..] {
+        store.add_block(&block.encode()).unwrap();
+    }
+    for block in &tree {
+        let bytes = block.encode();
+        let Some(size) = store.block_size(&block.id).unwrap() else {
+            // It has an invalid parent, so it was not stored.
+            assert_eq!(store.block(&block.id).unwrap(), None);
+            continue;
+        };
+        assert_eq!(size as usize, bytes.len());
+        for from in [0, 1, bytes.len() / 2, bytes.len() - 1] {
+            for to in [from, from + 1, bytes.len()] {
+                let mut part = vec![0; to - from];
+                let read = store.read_part(&block.id, from as u64, &mut part);
+                read.unwrap();
+                assert_eq!(part, bytes[from..to]);
+            }
+        }
+    }
+    assert_eq!(store.block_size(&name(999)).unwrap(), None);
+    assert!(store.read_part(&name(999), 0, &mut [0]).is_err());
+}
+
+/// The first of several invalid blocks in a row, which is the one that broke a rule.
+#[test]
+fn the_first_invalid_block() {
+    let mut store = open(&SimDisk::new(Fault::Never), MemoryIndex::default()).unwrap();
+    let blocks = [
+        Block::new(1, 0, EASY),
+        Block::new(2, 1, MEDIUM),
+        // Invalid, but not known to be until its branch wins.
+        Block::new(3, 1, EASY).spending(&[out(77, 0)]),
+        Block::new(4, 3, EASY),
+        Block::new(5, 4, EASY),
+        // Refused at once, so the store does not have it.
+        Block::new(6, 5, EASY),
+    ];
+    let added = blocks.map(|block| store.add_block(&block.encode()).unwrap());
+    let (active, side, invalid) = (Added::Active, Added::SideBranch, Added::Invalid);
+    assert_eq!(added, [active, active, side, side, invalid, invalid]);
+    let first = [1, 2, 3, 4, 5, 6].map(|n| store.first_invalid(&name(n)));
+    let bad = Some(name(3));
+    assert_eq!(first, [None, None, bad, bad, bad, None]);
 }

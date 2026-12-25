@@ -30,6 +30,7 @@ private fun MainActivity.held(txid: String): Unit = page {
             saveEvidence(unhex(s.getString("proposal")), s, "tampering")
         }
     }
+    remindersOff(this)
     text("You confirmed this payment ${Ui.time(a.getLong("confirmed_at"))}. Nothing has been shown to the signer.")
     if (decision == "WAIT") {
         text(
@@ -47,6 +48,7 @@ private fun MainActivity.held(txid: String): Unit = page {
     // The unlock comes last, so a page left open releases nothing.
     button("Release (needs unlock)", releasable(s)) { release(txid) }
     button("Cancel payment") { cancel(txid) }
+    if (!s.optBoolean("built")) reportOffer(this@held, s)
 }
 
 /** Whether the summary [s] of a held payment allows its release. */

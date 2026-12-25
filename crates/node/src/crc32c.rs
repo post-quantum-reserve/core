@@ -27,11 +27,30 @@ const fn table() -> [u32; 256] {
 
 /// CRC-32C of the concatenation of `parts`.
 pub fn crc32c(parts: &[&[u8]]) -> u32 {
-    let mut crc = u32::MAX;
-    for byte in parts.iter().copied().flatten() {
-        crc = (crc >> 8) ^ TABLE[usize::from(crc as u8 ^ byte)];
+    let mut crc = Crc32c::new();
+    parts.iter().for_each(|part| crc.add(part));
+    crc.value()
+}
+
+/// CRC-32C of data that comes in parts.
+#[derive(Debug, Clone)]
+pub struct Crc32c(u32);
+
+impl Crc32c {
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> Self {
+        Crc32c(u32::MAX)
     }
-    !crc
+
+    pub fn add(&mut self, part: &[u8]) {
+        for byte in part {
+            self.0 = (self.0 >> 8) ^ TABLE[usize::from(self.0 as u8 ^ byte)];
+        }
+    }
+
+    pub fn value(&self) -> u32 {
+        !self.0
+    }
 }
 
 #[cfg(test)]

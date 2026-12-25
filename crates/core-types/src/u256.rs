@@ -140,17 +140,31 @@ impl U256 {
         }
         let mut quotient = U256::ZERO;
         let mut remainder = U256::ZERO;
-        for i in (0..4).rev() {
-            for bit in (0..64).rev() {
-                remainder = remainder.shl(1);
-                remainder.0[0] += (self.0[i] >> bit) & 1;
-                if let Some(reduced) = remainder.checked_sub(divisor) {
-                    remainder = reduced;
-                    quotient.0[i] += 1u64 << bit;
-                }
-            }
+        for k in (0..256).rev() {
+            (quotient, remainder) = self.div_step(divisor, k, quotient, remainder);
         }
         Some((quotient, remainder))
+    }
+
+    /// One pass of the long division in [`U256::div_rem`], for bit `k < 256` of `self`: appends
+    /// that bit to the remainder, and subtracts the divisor and sets quotient bit `k` if it fits.
+    ///
+    /// A function of its own so that Kani can prove it for every input (`div_step_is_exact`).
+    fn div_step(
+        &self,
+        divisor: &U256,
+        k: usize,
+        mut quotient: U256,
+        mut remainder: U256,
+    ) -> (U256, U256) {
+        let (limb, bit) = (k / 64, k % 64);
+        remainder = remainder.shl(1);
+        remainder.0[0] += (self.0[limb] >> bit) & 1;
+        if let Some(reduced) = remainder.checked_sub(divisor) {
+            remainder = reduced;
+            quotient.0[limb] += 1u64 << bit;
+        }
+        (quotient, remainder)
     }
 
     /// `self · 2^n mod 2^256`: bits shifted past the top are dropped, and `n >= 256` gives zero.
@@ -181,6 +195,244 @@ impl U256 {
             carry = wide as u64;
         }
         U256(out)
+    }
+}
+
+/// Kani harnesses (Gate G3b). A harness is for every input unless its comment says "Bounded".
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+    use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
+    fn any_u256() -> U256 {
+        U256(kani::any())
+    }
+
+    /// `(high, low)` 128-bit halves, so the checks use the compiler's own 128-bit arithmetic.
+    fn halves(x: &U256) -> (u128, u128) {
+        let [a, b, c, d] = x.0;
+        ((d as u128) << 64 | c as u128, (b as u128) << 64 | a as u128)
+    }
+
+    /// Bit `k` of `x`, with bit 0 the least significant.
+    fn bit(x: &U256, k: u32) -> bool {
+        (x.0[(k / 64) as usize] >> (k % 64)) & 1 == 1
+    }
+
+    #[kani::proof]
+    fn be_bytes_round_trip_and_position() {
+        let bytes: [u8; 32] = kani::any();
+        let value = U256::from_be_bytes(&bytes);
+        assert_eq!(value.to_be_bytes(), bytes);
+        // `bytes[31 - i]` holds bits 8i to 8i + 7.
+        let i: usize = kani::any();
+        kani::assume(i < 32);
+        assert_eq!((value.0[i / 8] >> (8 * (i % 8))) as u8, bytes[31 - i]);
+
+        let x = any_u256();
+        assert_eq!(U256::from_be_bytes(&x.to_be_bytes()), x);
+    }
+
+    #[kani::proof]
+    fn order_is_numeric() {
+        let (a, b) = (any_u256(), any_u256());
+        assert_eq!(a.cmp(&b), halves(&a).cmp(&halves(&b)));
+        assert_eq!(a.partial_cmp(&b), Some(a.cmp(&b)));
+    }
+
+    #[kani::proof]
+    fn checked_add_is_exact_and_sub_undoes_it() {
+        let (a, b) = (any_u256(), any_u256());
+        let ((ah, al), (bh, bl)) = (halves(&a), halves(&b));
+        let (low, carry) = al.overflowing_add(bl);
+        let high = ah
+            .checked_add(bh)
+            .and_then(|h| h.checked_add(carry as u128));
+        let sum = a.checked_add(&b);
+        assert_eq!(sum.map(|s| halves(&s)), high.map(|h| (h, low)));
+        if let Some(s) = sum {
+            assert_eq!(s.checked_sub(&b), Some(a));
+        }
+    }
+
+    #[kani::proof]
+    fn checked_sub_is_exact_and_add_undoes_it() {
+        let (a, b) = (any_u256(), any_u256());
+        let ((ah, al), (bh, bl)) = (halves(&a), halves(&b));
+        let (low, borrow) = al.overflowing_sub(bl);
+        let high = ah
+            .checked_sub(bh)
+            .and_then(|h| h.checked_sub(borrow as u128));
+        let difference = a.checked_sub(&b);
+        assert_eq!(difference.map(|d| halves(&d)), high.map(|h| (h, low)));
+        if let Some(d) = difference {
+            assert_eq!(d.checked_add(&b), Some(a));
+        }
+    }
+
+    #[kani::proof]
+    #[kani::unwind(5)]
+    fn shl_moves_every_bit() {
+        let x = any_u256();
+        let n: u32 = kani::any();
+        let k: u32 = kani::any();
+        kani::assume(k < 256);
+        assert_eq!(bit(&x.shl(n), k), k >= n && bit(&x, k - n));
+    }
+
+    #[kani::proof]
+    #[kani::unwind(5)]
+    fn shr_moves_every_bit() {
+        let x = any_u256();
+        let n: u32 = kani::any();
+        let k: u32 = kani::any();
+        kani::assume(k < 256);
+        assert_eq!(bit(&x.shr(n), k), n < 256 - k && bit(&x, k + n));
+    }
+
+    #[kani::proof]
+    #[kani::solver(kissat)]
+    fn mul_wide_never_overflows() {
+        let _ = any_u256().mul_wide(&any_u256());
+    }
+
+    /// The exact product by any factor below `2^17`. The ASERT factor is always below that
+    /// (`asert_next_target`, step 4).
+    #[kani::proof]
+    #[kani::unwind(5)]
+    #[kani::solver(kissat)]
+    fn mul_wide_by_an_asert_factor_is_exact() {
+        let x = any_u256();
+        let factor: u64 = kani::any();
+        kani::assume(factor < 1 << 17);
+        let (high, low) = x.mul_wide(&U256([factor, 0, 0, 0]));
+        // x·factor = even + odd·2^64, from limbs 0 and 2 and from limbs 1 and 3 of `x`. Each
+        // limb product is below 2^81, so the two inside `even`, and those inside `odd`, are apart.
+        let product = |limb: usize| x.0[limb] as u128 * factor as u128;
+        let (even_low, even_high) = (product(0), product(2));
+        let (odd_low, odd_high) = (product(1), product(3));
+        let (expected_low, carry) = even_low.overflowing_add(odd_low << 64);
+        let (expected_high, over) =
+            (even_high + (odd_low >> 64) + carry as u128).overflowing_add(odd_high << 64);
+        let expected_top = (odd_high >> 64) + over as u128;
+        assert!(halves(&low) == (expected_high, expected_low));
+        assert!(halves(&high) == (0, expected_top));
+    }
+
+    /// Bounded: exact 512-bit products for any `x`, but only for the listed powers of two, which
+    /// put a factor bit at the bottom, inside and at the top of every limb. For two arbitrary
+    /// factors Kani proves only that nothing overflows: the exact product takes too long.
+    #[kani::proof]
+    #[kani::unwind(33)]
+    fn mul_wide_by_power_of_two_is_a_shift() {
+        let x = any_u256();
+        for i in 0..4 {
+            for bit in [0, 1, 37, 63] {
+                let mut factor = U256::ZERO;
+                factor.0[i] = 1 << bit;
+                let shift = 64 * i as u32 + bit;
+                let (high, low) = x.mul_wide(&factor);
+                assert_eq!(low, x.shl(shift));
+                assert_eq!(high, x.shr(256 - shift));
+            }
+        }
+    }
+
+    /// One pass of the division loop is exact, for every input the loop can give it.
+    ///
+    /// Before the pass for bit `k`, with `m = k + 1` and `c` the quotient bit the pass sets:
+    /// - `read = floor(n / 2^m)` is the part of `n` read so far, and `read = P + r` with `r < d`;
+    /// - bits `k` and below of the quotient are zero, so it is `Q·2^m`.
+    ///
+    /// Proved here: the pass changes only bit `k` of the quotient, and afterwards
+    /// `2·read + (bit k of n) = (2P + c·d) + r'` with `r' < d`, and nothing overflows.
+    ///
+    /// The Lean proof in `verification/rules-aeneas` covers the whole loop. Here,
+    /// `div_rem_runs_every_pass_in_order` proves that `div_rem` starts with `Q = r = 0` and runs
+    /// the pass for `k = 255` down to 0, each on the last one's output. The rest is an argument
+    /// that Kani does not check: with `read = P = 0` at the start, `P = Q·d` stays true, because
+    /// `2Q·d + c·d = (2Q + c)·d`, and `2·read + (bit k of n)` is `floor(n / 2^k)`. So it ends
+    /// with `n = q·d + r` and `r < d`, which only the true quotient and remainder satisfy.
+    #[kani::proof]
+    #[kani::unwind(33)]
+    fn div_step_is_exact() {
+        let (n, d, q, r) = (any_u256(), any_u256(), any_u256(), any_u256());
+        let k: u32 = kani::any();
+        kani::assume(k < 256 && !bit(&q, k));
+        // `read` stands for `floor(n / 2^m)`. It is below 2^255, because `m >= 1`.
+        let (read, p) = (any_u256(), any_u256());
+        kani::assume(!bit(&read, 255) && r < d && p.checked_add(&r) == Some(read));
+
+        let (q_next, r_next) = n.div_step(&d, k as usize, q, r);
+
+        let c = bit(&q_next, k);
+        let p_next = p.shl(1).checked_add(if c { &d } else { &U256::ZERO });
+        let sum = p_next.and_then(|p_next| p_next.checked_add(&r_next));
+        let mut read_next = read.shl(1);
+        read_next.0[0] |= bit(&n, k) as u64;
+        let mut q_expected = q;
+        q_expected.0[(k / 64) as usize] |= (c as u64) << (k % 64);
+        assert!(sum == Some(read_next) && r_next < d && q_next == q_expected);
+    }
+
+    /// The next pass that `div_rem` must run, plus one, and what it must be given: `n`, `d`, and
+    /// the last pass's quotient and remainder.
+    static NEXT_PASS: AtomicU64 = AtomicU64::new(256);
+    static GIVEN: [[AtomicU64; 4]; 4] = [const { [const { AtomicU64::new(0) }; 4] }; 4];
+
+    fn store(to: &[AtomicU64; 4], x: &U256) {
+        to[0].store(x.0[0], Relaxed);
+        to[1].store(x.0[1], Relaxed);
+        to[2].store(x.0[2], Relaxed);
+        to[3].store(x.0[3], Relaxed);
+    }
+
+    /// Limb by limb, because `==` on arrays costs the solver a loop over 32 bytes.
+    fn holds(from: &[AtomicU64; 4], x: &U256) -> bool {
+        from[0].load(Relaxed) == x.0[0]
+            && from[1].load(Relaxed) == x.0[1]
+            && from[2].load(Relaxed) == x.0[2]
+            && from[3].load(Relaxed) == x.0[3]
+    }
+
+    /// Stands in for `div_step`: checks what it is given and answers anything at all.
+    fn any_pass(n: &U256, d: &U256, k: usize, q: U256, r: U256) -> (U256, U256) {
+        assert!(NEXT_PASS.load(Relaxed) == k as u64 + 1);
+        assert!(holds(&GIVEN[0], n) && holds(&GIVEN[1], d));
+        assert!(holds(&GIVEN[2], &q) && holds(&GIVEN[3], &r));
+        let (q, r) = (any_u256(), any_u256());
+        store(&GIVEN[2], &q);
+        store(&GIVEN[3], &r);
+        NEXT_PASS.store(k as u64, Relaxed);
+        (q, r)
+    }
+
+    /// `div_rem` runs `div_step` once per bit, from bit 255 down to bit 0, on the same `n` and `d`.
+    /// The first pass gets zeros, each later one gets what the last one gave, and the last one's
+    /// output is the answer. This holds whatever a pass answers, so nothing here depends on
+    /// `div_step`.
+    #[kani::proof]
+    #[kani::unwind(257)]
+    #[kani::stub(U256::div_step, any_pass)]
+    fn div_rem_runs_every_pass_in_order() {
+        let (n, d) = (any_u256(), any_u256());
+        store(&GIVEN[0], &n);
+        store(&GIVEN[1], &d);
+        assert!(match n.div_rem(&d) {
+            None => d == U256::ZERO,
+            Some((q, r)) =>
+                NEXT_PASS.load(Relaxed) == 0 && holds(&GIVEN[2], &q) && holds(&GIVEN[3], &r),
+        });
+    }
+
+    /// No panic or overflow in the whole division for any input, and `None` only for a zero
+    /// divisor. For the result, see `div_step_is_exact`.
+    #[kani::proof]
+    #[kani::unwind(257)]
+    #[kani::solver(kissat)]
+    fn div_rem_never_panics() {
+        let (a, b) = (any_u256(), any_u256());
+        assert_eq!(a.div_rem(&b).is_none(), b == U256::ZERO);
     }
 }
 

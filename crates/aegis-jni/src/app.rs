@@ -32,13 +32,14 @@ use aegis_qr::MAX_MESSAGE_LEN;
 use aegis_check::rules::{
     input_funding, is_shared_change, script_kind, Account, Bytes, Chain, Decision, Finding, Intended, PerChain, Psbt, Rules, ScriptKind, Txid, DAY,
 };
-use aegis_check::signed::{check_signed_with_history, Approved, SignedNonce};
+use aegis_check::signed::{check_signed_with_history, unsigned_tx, Approved, SignedFinding, SignedNonce};
 use aegis_check::state::{
     ApprovalRecord, Confirmed, Error as StateError, External, Method, Setting, State, Status, Store,
 };
 use aegis_check::summary::{summarize, Role, Summary};
 use aegis_check::time::Clocks;
-use aegis_check::tx::{parse_tx, sha256d};
+use aegis_check::tx::{parse_tx, sha256d, Tx};
+use aegis_report::{build_psbt_report, build_signed_report, ChainTip, ReportError, ReportMeta, ReportScope};
 use aegis_trezor::Plan;
 use std::borrow::Cow;
 
@@ -80,6 +81,12 @@ pub trait Sink {
 /// The age in seconds from which a signed return's result calls the history out
 /// of date: `FRESH` in MainActivity.kt, after which the app syncs before the check.
 const HISTORY_FRESH: u64 = 600;
+
+/// The longest report of a refused payment (§7.1). The owner reads all of it
+/// before sharing it. The largest transaction Bitcoin relays takes a fifth.
+const MAX_REPORT: usize = 1 << 20;
+
+const REPORT_VERSION: &str = concat!("Aegis for Android ", env!("CARGO_PKG_VERSION"));
 
 /// The phone's whole state as the app sees it.
 pub struct App {
@@ -516,23 +523,19 @@ fn decoded(bytes: &[u8]) -> Result<Psbt, Value> {
 
 /// Replace the findings that only say that another payment approved here used
 /// this one's change address (§5.3): that is no sign of a bad computer. The
-/// rules count that change as leaving the wallet, so the total and the caps are
-/// shown as they would be with the change still the owner's.
+/// rest is shown as it would be with that change still the owner's.
 fn explain_shared_change(mut v: Value, ctx: &aegis_check::rules::Context, p: &Psbt, fs: &[Finding], n: Network) -> Value {
-    let rest: Vec<_> = fs.iter().filter(|f| !is_shared_change(ctx, p, f)).collect();
-    if rest.len() == fs.len() {
+    if !fs.iter().any(|f| is_shared_change(ctx, p, f)) {
         return v;
     }
     let taken = |s: &Bytes| is_shared_change(ctx, p, &Finding::UnknownOutput(s.clone()));
     let mut unused = ctx.clone();
     unused.chain.used.retain(|s| !taken(s));
     let own = summarize(&unused, p, n);
-    let cap = |f: &Finding| matches!(f, Finding::PaymentCapExceeded(_) | Finding::DayCapExceeded(_) | Finding::MonthCapExceeded(_));
     v["shared_change"] = json!(true);
-    v["tampering"] = json!(rest.iter().any(|f| f.is_tampering()));
+    v["tampering"] = json!(own.findings.iter().any(Finding::is_tampering));
     v["findings"] = core::iter::once(describe::CHANGE_USED_BY_ANOTHER.to_string())
-        .chain(rest.iter().filter(|f| !cap(f)).map(|f| describe::finding(f, n)))
-        .chain(own.findings.iter().filter(|f| cap(f)).map(|f| describe::finding(f, n)))
+        .chain(own.findings.iter().map(|f| describe::finding(f, n)))
         .collect();
     if let Some(outs) = v["outputs"].as_array_mut() {
         for (o, x) in outs.iter_mut().zip(&p.outputs) {
@@ -1100,7 +1103,9 @@ impl App {
                          Check it without them, or cancel it first.",
                     );
                 }
-                return with_earlier(left(&ctx, &s), &st, &p, now);
+                let mut v = left(&ctx, &s);
+                v["report"] = self.refusal(s.decision, chain, now, &ctx, &p);
+                return with_earlier(v, &st, &p, now);
             }
         }
         // Confirm refuses a payment its spends already settled (Error::Spent):
@@ -1110,13 +1115,69 @@ impl App {
         if st.spent.contains(&p.txid) || st.approval(&p.txid).is_some_and(|a| a.status.settled()) {
             return hold("This payment is already settled or invalidated on chain. It cannot be confirmed again.");
         }
+        if let Some(why) = st.already_on_chain(&chain.spends, &p.txid, typed.as_ref()) {
+            return hold(why);
+        }
         let s = summarize(&ctx, &p, self.network());
         let relay_error = (s.decision == Decision::Matched)
             .then(|| signing_qr(&ctx, psbt, &chain.txs).err())
             .flatten();
         let mut v = left(&ctx, &s);
         v["relay_error"] = json!(relay_error);
+        v["report"] = self.refusal(s.decision, chain, now, &ctx, &p);
         with_earlier(v, &st, &p, now)
+    }
+
+    /// The report of a payment refused before signing (§7.1), or `null` if it
+    /// was not refused. A timed hold is no refusal.
+    fn refusal(&self, d: Decision, chain: &ChainInput, now: u64, ctx: &aegis_check::rules::Context, p: &Psbt) -> Value {
+        if !matches!(d, Decision::Reject | Decision::Hold) {
+            return Value::Null;
+        }
+        self.report(chain, now, &unsigned_tx(p), |meta, scope| build_psbt_report(ctx, p, meta, scope))
+    }
+
+    /// The report of a refused signer's return, on the payment as the checks
+    /// see it now.
+    fn signed_refusal(&self, txid: &Txid, chain: &ChainInput, now: u64, findings: &[SignedFinding]) -> Option<Value> {
+        let extra = self.extras.iter().find(|e| e.txid == *txid)?;
+        let a = extra.approved.as_ref()?;
+        let p = decoded(&extra.psbt).ok()?;
+        let intended = self.state.approval(txid)?.intended.clone();
+        let ctx = self.state.context(self.external(chain, now, intended).ok()?, &p);
+        Some(self.report(chain, now, a.tx(), |meta, scope| build_signed_report(&ctx, a, findings, meta, scope)))
+    }
+
+    /// Both forms of a report, as `{"default", "full"}`, or `{"error"}`; no
+    /// `full` if only that one is too long. It is
+    /// built with the refusal, from the same context: later, the classes of the
+    /// outputs and the decision may differ. `full` holds the account details.
+    fn report(&self, chain: &ChainInput, now: u64, tx: &Tx, build: impl Fn(&ReportMeta, ReportScope) -> Result<String, ReportError>) -> Value {
+        const TOO_LONG: &str = "This payment is too large for a report that can be read before it is shared.";
+        let Some((hash, time)) = chain.block else {
+            return json!({"error": "The report names the newest block. Sync the chain, then check the payment again."});
+        };
+        let Some(e) = &self.enroll else {
+            return json!({"error": "Enroll an account first."});
+        };
+        // Before the work of a report that could not be used.
+        if tx.serialize_no_witness().len() > MAX_REPORT / 2 {
+            return json!({"error": TOO_LONG});
+        }
+        let meta = ReportMeta {
+            app_version: REPORT_VERSION,
+            network: self.network(),
+            date: now,
+            chain_tip: ChainTip { height: chain.chain.tip, hash, time },
+        };
+        let forms = [ReportScope::Default, ReportScope::WithAccountDetails { account_descriptor: &e.descriptor }].map(|s| build(&meta, s));
+        match forms {
+            [Ok(d), Ok(f)] if d.len().max(f.len()) <= MAX_REPORT => json!({"default": d, "full": f}),
+            // Whoever wrote the file can make `full` long with key entries.
+            [Ok(d), Ok(_)] if d.len() <= MAX_REPORT => json!({"default": d}),
+            [Ok(_), Ok(_)] => json!({"error": TOO_LONG}),
+            [Err(e), _] | [_, Err(e)] => json!({"error": e.to_string()}),
+        }
     }
 
     /// The coins `p` would leave on the addresses it spends from (§4.6), or
@@ -1557,6 +1618,9 @@ impl App {
             Ok(e) => e,
             Err(e) => return hold(&e),
         };
+        if let Some(why) = self.state.already_on_chain(&chain.spends, &p.txid, ext.intended.as_ref()) {
+            return hold(why);
+        }
         let ctx = self.state.context(ext.clone(), &p);
         let s = summarize(&ctx, &p, n);
         let mut extras = self.extras.clone();
@@ -1625,6 +1689,7 @@ impl App {
                 None
             };
         let clock = now.min(chain.chain.mtp);
+        let report = self.refusal(s.decision, chain, now, &ctx, &p);
         let result = self.with_store(sink, clock, extras, |st, c| match action {
             Action::Release => st.release(c, ext, &p).map(Confirmed::Show),
             // State::confirm rechecks existing released approvals without
@@ -1641,11 +1706,19 @@ impl App {
                 }),
                 _ => hold("No matching exposure."),
             },
-            Err(StateError::NotApprovable(d, fs)) => {
-                let v = state_err::<String>(StateError::NotApprovable(d, fs.clone()), n);
-                explain_shared_change(v, &ctx, &p, &fs, n)
+            Err(e) => {
+                let mut v = match &e {
+                    StateError::NotApprovable(_, fs) => {
+                        let fs = fs.clone();
+                        explain_shared_change(state_err::<String>(e, n), &ctx, &p, &fs, n)
+                    }
+                    _ => state_err(e, n),
+                };
+                if v["result"] == "refused" {
+                    v["report"] = report;
+                }
+                v
             }
-            Err(e) => state_err(e, n),
         }
     }
 
@@ -1699,7 +1772,15 @@ impl App {
             .approval(&txid)
             .is_some_and(|a| a.status == Status::Released && !self.state.spent.contains(&txid))
         {
-            return hold("No live released approval.");
+            // Also after a send whose answer was lost: say what became of it.
+            let (why, advice) = match self.state.approval(&txid).map(|a| a.status) {
+                Some(Status::Mined) => ("This payment is already confirmed on chain.", "Do not send or create it again."),
+                Some(Status::Voided) => ("Another payment spent this one's coins, so this one can no longer confirm.", "Do not broadcast it."),
+                _ => ("No live released approval.", "Do not broadcast it."),
+            };
+            let mut r = hold(why);
+            r["advice"] = json!(advice);
+            return r;
         }
         let Some(a) = self
             .extras
@@ -1736,6 +1817,9 @@ impl App {
         }
         let mut r = describe::signed_report(&c.findings);
         r["decision"] = json!(describe::decision_name(c.decision));
+        if c.decision != Decision::Matched {
+            r["report"] = json!(chain.and_then(|chain| self.signed_refusal(&txid, chain, now, &c.findings)));
+        }
         r["tx"] = json!(c.tx.as_ref().map(|t| hex(t)));
         r["history_note"] = json!(describe::earlier(c.earlier, old));
         r["history_gap"] = json!(old || c.earlier.is_none_or(|e| e.unverified > 0));

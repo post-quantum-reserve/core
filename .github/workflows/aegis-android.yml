@@ -4,9 +4,8 @@ name: Aegis Android debug APK
 # the development sandbox cannot reach Google's Maven repository or the
 # Android SDK. The build logic lives in aegis/android/build.sh and
 # aegis/android/jni-smoke/run.sh, outside this G1-locked file, so it can
-# change without a workflow change. On a branch without aegis/android the
-# job reports that there is nothing to build and passes; once that directory
-# exists, a missing or non-executable script fails the job.
+# change without a workflow change. A missing or non-executable script fails
+# the job.
 #
 # The Gradle licence gate is a second job that runs no PR build scripts: a
 # fresh checkout, python -I, and by default main's copies of the checker
@@ -14,8 +13,9 @@ name: Aegis Android debug APK
 # (aegis/android/gradle-licences.json). A PR that changes either fails the
 # gate unless a maintainer adds 'gradle-licence-checker-approved' and then
 # re-runs the failed gate job; the gate reads the PR's live labels, never the
-# event payload, so a re-run of an old run sees a removed label. A dispatch on
-# another branch is compared with main too. The checker, the table and
+# event payload, so a re-run of an old run sees a removed label. The copies
+# are compared with main as freshly fetched, for a PR and for a dispatch on
+# another branch alike. The checker, the table and
 # deny.toml must resolve to themselves inside the checkout (no linked file or
 # directory); deny.toml is G1-locked already. The build job hands over the
 # shipped-component lists as outputs. The PR's build scripts run only in the
@@ -23,10 +23,11 @@ name: Aegis Android debug APK
 # shipped lists, though: unlike G3d, whose base checker derives the API from
 # the crates itself, this gate trusts lists made by PR build logic
 # (build.gradle.kts, build.sh), and logic rewritten to under-report is left
-# to review. What such a list can hide is narrow: every component in the
-# Gradle verification metadata still needs an allowed licence or a named
-# build-tool exception in main's table, so an under-reported list can only
-# let one of those already-excepted build tools into the APK. Changes to the checker or the table also need a counted
+# to review. Every component in the Gradle verification metadata still needs
+# an allowed licence or a named build-tool exception in main's table, but
+# build logic can ship something no check here sees, for example a file
+# dependency (a jar in the tree) or a configuration with dependency
+# verification disabled. Changes to the checker or the table also need a counted
 # maintainer pass (AGENTS.md §1.7).
 
 on:
@@ -61,7 +62,6 @@ jobs:
     name: Build debug APK and run the JNI smoke test
     runs-on: ubuntu-24.04
     outputs:
-      app: ${{ steps.present.outputs.app }}
       shipped_app: ${{ steps.lists.outputs.app }}
       shipped_jni_smoke: ${{ steps.lists.outputs.jni_smoke }}
     timeout-minutes: 45
@@ -69,65 +69,37 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-          # On pull_request this checks out the merge commit; depth 2 brings
-          # its first parent (the base) so the check can see a deleted app.
-          fetch-depth: 2
 
-      - name: Check for the app
-        id: present
+      - name: Check that the build scripts are there
         run: |
-          # Skip only while the base branch has no app either (before #263 lands).
-          if [ ! -e aegis/android ] && [ ! -L aegis/android ]; then
-            if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
-              echo "::error::No aegis/android on this branch: nothing to build."
-              exit 1
-            fi
-            if git cat-file -e HEAD^1:aegis/android 2>/dev/null; then
-              echo "::error::This change removes aegis/android, which the base branch has."
-              exit 1
-            fi
-            echo "Skipped: no aegis/android directory on this branch (no APK built)." | tee -a "$GITHUB_STEP_SUMMARY"
-            echo "app=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          if [ ! -d aegis/android ]; then
-            echo "::error file=aegis/android::aegis/android exists but is not a directory."
-            exit 1
-          fi
           for script in aegis/android/build.sh aegis/android/jni-smoke/run.sh; do
             if [ ! -f "$script" ] || [ ! -x "$script" ]; then
-              echo "::error file=$script::aegis/android exists but $script is missing or not executable."
+              echo "::error file=$script::$script is missing or not executable."
               exit 1
             fi
           done
-          echo "app=true" >> "$GITHUB_OUTPUT"
 
       - name: Install JDK 17
-        if: steps.present.outputs.app == 'true'
         uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
           distribution: temurin
           java-version: '17'
 
       - name: Install Gradle
-        if: steps.present.outputs.app == 'true'
         uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
         with:
           gradle-version: '8.14.3'
 
       - name: Install Rust with the Android targets
-        if: steps.present.outputs.app == 'true'
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: stable
           targets: aarch64-linux-android,x86_64-linux-android
 
       - name: JNI smoke test (host .so, desktop JVM)
-        if: steps.present.outputs.app == 'true'
         run: aegis/android/jni-smoke/run.sh
 
       - name: Build the APK
-        if: steps.present.outputs.app == 'true'
         # The runner image ships the Android SDK and NDKs.
         run: |
           export ANDROID_NDK_HOME="${ANDROID_NDK_LATEST_HOME}"
@@ -135,7 +107,6 @@ jobs:
 
       - name: Hand the shipped lists to the licence gate
         id: lists
-        if: steps.present.outputs.app == 'true'
         run: |
           set -euo pipefail
           for name in app jni-smoke; do
@@ -145,7 +116,6 @@ jobs:
           done
 
       - name: Record the APK digest
-        if: steps.present.outputs.app == 'true'
         shell: bash
         run: |
           apk=aegis/android/app/build/outputs/apk/debug/app-debug.apk
@@ -153,7 +123,6 @@ jobs:
           sha256sum "$apk" | tee "$GITHUB_STEP_SUMMARY"
 
       - name: Upload the APK
-        if: steps.present.outputs.app == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: aegis-debug-apk
@@ -164,7 +133,6 @@ jobs:
   licence-gate:
     name: Gradle licence gate (base checker, no PR code)
     needs: apk
-    if: needs.apk.outputs.app == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -174,8 +142,6 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-          # Depth 2 brings the merge commit's first parent, the base.
-          fetch-depth: 2
 
       - name: Read the PR's live labels
         id: labels
@@ -210,28 +176,22 @@ jobs:
               exit 1
             fi
           done
-          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
-            base=pr
-          elif [ "$GITHUB_REF" = "refs/heads/$DEFAULT_BRANCH" ]; then
-            base=
+          if [ "$GITHUB_EVENT_NAME" != pull_request ] && [ "$GITHUB_REF" = "refs/heads/$DEFAULT_BRANCH" ]; then
+            echo "::notice::$GITHUB_EVENT_NAME on $DEFAULT_BRANCH: running its own $checker and $table."
+          elif [ "$GITHUB_EVENT_NAME" = pull_request ] && echo ",$PR_LABELS," | grep -q ",gradle-licence-checker-approved,"; then
+            echo "::notice::gradle-licence-checker-approved: running the PR's $checker and $table."
           else
-            # A dispatch on another branch is compared with main.
+            # Compare with main as it is now, not with the merge ref's first
+            # parent: a re-run reuses an old merge ref (#345).
             auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
             git -c "http.extraheader=AUTHORIZATION: basic $auth" fetch --quiet --no-tags --depth=1 origin "refs/heads/$DEFAULT_BRANCH"
             base=FETCH_HEAD
-          fi
-          if [ -z "$base" ]; then
-            echo "::notice::$GITHUB_EVENT_NAME on $DEFAULT_BRANCH: running its own $checker and $table."
-          elif [ "$base" = pr ] && echo ",$PR_LABELS," | grep -q ",gradle-licence-checker-approved,"; then
-            echo "::notice::gradle-licence-checker-approved: running the PR's $checker and $table."
-          else
-            [ "$base" = pr ] && base=HEAD^1
             for f in "$checker" "$table"; do
               if ! git cat-file -e "$base:$f" 2>/dev/null; then
                 echo "::error file=$f::$DEFAULT_BRANCH has no $f. A maintainer's 'gradle-licence-checker-approved' label on a PR is needed to use this copy."
                 exit 1
               elif ! git show "$base:$f" | cmp -s - "$f"; then
-                echo "::error file=$f::This change differs from $DEFAULT_BRANCH's $f. A maintainer adds 'gradle-licence-checker-approved' to the PR and re-runs this job to use it."
+                echo "::error file=$f::This change differs from $DEFAULT_BRANCH's $f. If the PR changes it, a maintainer adds 'gradle-licence-checker-approved' and re-runs this job. If not, $DEFAULT_BRANCH has moved on: push or update the branch instead of adding the label."
                 exit 1
               fi
             done

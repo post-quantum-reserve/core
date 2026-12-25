@@ -58,8 +58,12 @@ def parse_expected_triples(pkg_block: str) -> tuple[str, list[tuple[str, str, st
     for spec_file in spec_files:
         mod_name = spec_module_for_file(pkg_path, spec_file)
         src = read_text(spec_file)
+        # Two specs of a package may both have a `MeasuresStmt`, so keep the namespace.
+        namespace = re.search(r"(?m)^namespace (\S+)$", src)
+        if namespace is None:
+            raise AssertionError(f"{spec_file} opens no namespace")
         for def_name in re.findall(r"(?m)^def ([A-Za-z0-9_']+)\b", src):
-            stmt_to_module[def_name] = mod_name
+            stmt_to_module[f"{namespace[1]}.{def_name}"] = mod_name
 
     triples: list[tuple[str, str, str]] = []
     for entry in entries:
@@ -72,10 +76,9 @@ def parse_expected_triples(pkg_block: str) -> tuple[str, list[tuple[str, str, st
             continue
         symbol = fields["symbol"]
         stmt = fields["statement_def"]
-        short_stmt = stmt.split(".")[-1]
-        if short_stmt not in stmt_to_module:
+        if stmt not in stmt_to_module:
             raise AssertionError(f"{stmt} not found in locked_spec_files of {pkg_path}")
-        triples.append((symbol, stmt, stmt_to_module[short_stmt]))
+        triples.append((symbol, stmt, stmt_to_module[stmt]))
     return pkg_path, triples
 
 

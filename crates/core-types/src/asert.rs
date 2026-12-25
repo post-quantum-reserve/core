@@ -15,10 +15,10 @@ pub const MIN_TARGET: U256 = U256::ONE;
 pub const MAX_TARGET: U256 = U256([0, 0, 0, 1 << 60]);
 
 /// Target block spacing `T = 120 s` (spec §3.3.1).
-const TARGET_SPACING_SECS: i128 = 120;
+pub const TARGET_SPACING_SECS: i128 = 120;
 
 /// ASERT half-life `H = 172,800 s` (2 days, spec §3.3.1).
-const ASERT_HALF_LIFE_SECS: i128 = 172_800;
+pub const ASERT_HALF_LIFE_SECS: i128 = 172_800;
 
 /// Fixed-point radix `2^16` of the ASERT cubic polynomial (spec §3.3.1).
 const ASERT_RADIX: u128 = 65_536;
@@ -33,7 +33,11 @@ const ASERT_RADIX: u128 = 65_536;
 /// `1 <= exp <= 32`, non-zero 23-bit mantissa, clear sign bit, round-trip canonicity and the
 /// `2^252` cap.
 pub fn expand(n_bits: u32) -> Option<U256> {
-    let shift = 8 * 32u32.checked_sub(n_bits >> 24)?;
+    let exp = n_bits >> 24;
+    if exp > 32 {
+        return None;
+    }
+    let shift = 8 * (32 - exp);
     let mant = u64::from(n_bits & 0x007f_ffff) << 40;
     let target = U256([0, 0, 0, mant]).shr(shift);
     if target >= MIN_TARGET && target <= MAX_TARGET && compress(&target) == n_bits {
@@ -48,9 +52,16 @@ pub fn expand(n_bits: u32) -> Option<U256> {
 pub fn compress(target: &U256) -> u32 {
     let mut padded = [0u8; 34];
     padded[..32].copy_from_slice(&target.to_be_bytes());
-    let Some(i) = padded.iter().position(|&b| b != 0) else {
+    // Index of the first non-zero byte, or 32.
+    let mut i = 32;
+    for j in (0..32).rev() {
+        if padded[j] != 0 {
+            i = j;
+        }
+    }
+    if i == 32 {
         return 0;
-    };
+    }
     let s = (32 - i) as u8;
     let [b0, b1, b2] = [padded[i], padded[i + 1], padded[i + 2]];
     if b0 < 0x80 {
@@ -111,6 +122,200 @@ pub fn asert_next_target(anchor: &U256, height_delta: u64, time_delta: i64) -> O
         }
     };
     Some(shifted.clamp(MIN_TARGET, MAX_TARGET))
+}
+
+/// Kani harnesses (Gate G3b). A harness is for every input unless its comment says "Bounded".
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+    use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
+    /// Spec §3.3 `canonicalNBits`, written out per exponent instead of as a round trip.
+    #[kani::proof]
+    #[kani::unwind(36)]
+    fn expand_accepts_exactly_canonical_n_bits() {
+        let n_bits: u32 = kani::any();
+        let exp = n_bits >> 24;
+        let mant = n_bits & 0x00ff_ffff;
+        let lost_bits = match exp {
+            1 => 0xffff,
+            2 => 0xff,
+            _ => 0,
+        };
+        // Below 0x8000 a smaller exponent fits; from 0x80_0000 the sign bit is set.
+        let canonical = (1..=32).contains(&exp)
+            && (0x8000..0x80_0000).contains(&mant)
+            && mant & lost_bits == 0
+            && (exp < 32 || mant <= 0x10_0000);
+        let target = expand(n_bits);
+        assert_eq!(target.is_some(), canonical);
+        if let Some(t) = target {
+            // The target is `mant * 256^(exp - 3)`: byte `i` (0 = lowest) is mantissa byte
+            // `i + 3 - exp`.
+            let i: u32 = kani::any();
+            kani::assume(i < 32);
+            let byte = if i + 3 >= exp && i < exp {
+                (mant >> (8 * (i + 3 - exp))) as u8
+            } else {
+                0
+            };
+            assert_eq!(t.to_be_bytes()[31 - i as usize], byte);
+            assert_eq!(compress(&t), n_bits);
+        }
+    }
+
+    #[kani::proof]
+    #[kani::unwind(36)]
+    fn compress_never_panics() {
+        let _ = compress(&U256(kani::any()));
+    }
+
+    /// `CompressCanonicalStmt` of `AsertSpec.lean`: in range, `compress` gives the greatest
+    /// canonical target that is not above its input. `expand` calls `compress`, so this also needs
+    /// `expand_accepts_exactly_canonical_n_bits`.
+    #[kani::proof]
+    #[kani::unwind(36)]
+    fn compress_is_the_greatest_canonical_target_not_above() {
+        let target = U256(kani::any());
+        kani::assume(target >= MIN_TARGET && target <= MAX_TARGET);
+        let other: u32 = kani::any();
+        assert!(match (expand(compress(&target)), expand(other)) {
+            (Some(best), Some(other)) => best <= target && (other > target || other <= best),
+            (Some(best), None) => best <= target,
+            (None, _) => false,
+        });
+    }
+
+    /// No panic or overflow for any anchor, height and time, and the result is always in range.
+    #[kani::proof]
+    #[kani::unwind(33)]
+    fn asert_never_panics_and_stays_in_range() {
+        let in_range = |t: &U256| *t >= MIN_TARGET && *t <= MAX_TARGET;
+        let anchor = U256(kani::any());
+        let next = asert_next_target(&anchor, kani::any(), kani::any());
+        assert_eq!(next.is_some(), in_range(&anchor));
+        if let Some(target) = next {
+            assert!(in_range(&target));
+        }
+    }
+
+    /// A parent exactly on schedule keeps the anchor. Bounded: heights below 2^32.
+    #[kani::proof]
+    #[kani::unwind(33)]
+    fn asert_on_schedule_keeps_the_target() {
+        let anchor = U256(kani::any());
+        kani::assume(anchor >= MIN_TARGET && anchor <= MAX_TARGET);
+        let height: u32 = kani::any();
+        let next = asert_next_target(&anchor, u64::from(height), 120 * i64::from(height));
+        assert_eq!(next, Some(anchor));
+    }
+
+    /// `n` half-lives late multiply the target by `2^n` and `n` early divide it, before clamping.
+    ///
+    /// Bounded: any anchor, but only the listed whole half-lives, where the cubic is exactly 1.
+    /// For times in between, see `asert_between_half_lives_scales_and_rounds_down`.
+    #[kani::proof]
+    #[kani::unwind(33)]
+    fn asert_whole_half_lives_are_shifts() {
+        let anchor = U256(kani::any());
+        kani::assume(anchor >= MIN_TARGET && anchor <= MAX_TARGET);
+        for n in [1u32, 64, 251, 252, 255, 256, 1_000] {
+            let late = if n >= 256 || anchor.shr(256 - n) != U256::ZERO {
+                MAX_TARGET
+            } else {
+                anchor.shl(n).min(MAX_TARGET)
+            };
+            let next = asert_next_target(&anchor, 0, 172_800 * i64::from(n));
+            assert_eq!(next, Some(late));
+            let early = anchor.shr(n).max(MIN_TARGET);
+            let next = asert_next_target(&anchor, 1_440 * u64::from(n), 0);
+            assert_eq!(next, Some(early));
+        }
+    }
+
+    /// The anchor and the factor that the next product must have (factor 0: it must be the shift),
+    /// and the product that `any_product` gave, low limb first.
+    static ANCHOR: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+    static FACTOR: AtomicU64 = AtomicU64::new(0);
+    static PRODUCT: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
+
+    /// Stands in for `mul_wide`, whose exact product is too hard for the solver here.
+    ///
+    /// The first call must be `anchor * factor`, and the answer is any number below `2^269`, so
+    /// also the true product. The second must be a product by a power of two, which is a shift.
+    /// `u256.rs` proves both kinds of product for `mul_wide` itself.
+    fn any_product(x: &U256, y: &U256) -> (U256, U256) {
+        let factor = FACTOR.swap(0, Relaxed);
+        if factor != 0 {
+            for i in 0..4 {
+                assert!(x.0[i] == ANCHOR[i].load(Relaxed));
+                assert!(y.0[i] == if i == 0 { factor } else { 0 });
+            }
+            let product: [u64; 5] = kani::any();
+            kani::assume(product[4] < 1 << 13);
+            for i in 0..5 {
+                PRODUCT[i].store(product[i], Relaxed);
+            }
+            let [a, b, c, d, e] = product;
+            return (U256([e, 0, 0, 0]), U256([a, b, c, d]));
+        }
+        let mut n = 0;
+        for i in 0..4 {
+            if y.0[i] != 0 {
+                n = 64 * i as u32 + y.0[i].trailing_zeros();
+            }
+        }
+        assert!(*y == U256::ONE.shl(n));
+        (x.shr(256 - n), x.shl(n))
+    }
+
+    /// Between half-lives the target is `floor(floor(anchor * factor / 2^16) * 2^q)`, then clamped,
+    /// where the drift is `q` half-lives and `r` seconds, and `r >= 0`.
+    ///
+    /// Bounded: any anchor, but only the listed drifts, because the cubic is too hard for the
+    /// solver when the drift is free. The test `every_second_of_four_half_lives` runs it on every
+    /// `r` instead. The factors were computed from spec §3.3.1 with Python integers. The positive
+    /// `q` are shifts that `mul_wide_by_power_of_two_is_a_shift` covers.
+    #[kani::proof]
+    #[kani::unwind(33)]
+    #[kani::stub(U256::mul_wide, any_product)]
+    fn asert_between_half_lives_scales_and_rounds_down() {
+        let anchor = U256(kani::any());
+        kani::assume(anchor >= MIN_TARGET && anchor <= MAX_TARGET);
+        for i in 0..4 {
+            ANCHOR[i].store(anchor.0[i], Relaxed);
+        }
+        for (q, r, factor) in [
+            (0, 3, 65_537),
+            (0, 86_400, 92_674),
+            (0, 172_799, 131_071),
+            (-1, 172_799, 131_071), // one second early
+            (-1, 57_600, 82_567),
+            (-3, 115_200, 104_032),
+            (-252, 12_345, 68_869),
+            (1, 43_200, 77_938),
+            (101, 115_200, 104_032),
+            (229, 100_000, 97_872),
+        ] {
+            FACTOR.store(factor, Relaxed);
+            // Late rows are 2^33 blocks after the anchor. Early rows have a time before the anchor.
+            let height = if q < 0 { 0 } else { 1 << 33 };
+            let time = 120 * height as i64 + q * 172_800 + r;
+            let next = asert_next_target(&anchor, height, time);
+            assert!(FACTOR.load(Relaxed) == 0, "the anchor was never scaled");
+            let part =
+                |i: usize| PRODUCT[i].load(Relaxed) >> 16 | PRODUCT[i + 1].load(Relaxed) << 48;
+            let scaled = U256([part(0), part(1), part(2), part(3)]);
+            let expected = if q < 0 {
+                scaled.shr(-q as u32)
+            } else if scaled.shr(256 - q as u32) == U256::ZERO {
+                scaled.shl(q as u32)
+            } else {
+                MAX_TARGET
+            };
+            assert!(next == Some(expected.min(MAX_TARGET).max(MIN_TARGET)));
+        }
+    }
 }
 
 /// Expected values below are worked by hand from `rfcs/specs/wave2-tier1-consensus.md`
@@ -476,5 +681,29 @@ mod tests {
             asert_next_target(&MAX_TARGET, u64::MAX, i64::MIN),
             Some(MIN_TARGET)
         );
+    }
+
+    /// Every drift from two half-lives early up to two late, second by second.
+    ///
+    /// The factor depends only on the seconds into the half-life, so this runs the cubic on every
+    /// input it can get. With the anchor `2^64`, no bit of the factor is shifted out.
+    #[test]
+    fn every_second_of_four_half_lives() {
+        let anchor = pow2(64);
+        for q in -2i64..2 {
+            for r in 0..172_800i64 {
+                // The cubic of spec §3.3.1 in u64, in Horner form: its largest sum is below 2^64.
+                let f = r as u64 * 65_536 / 172_800;
+                let sum = ((5_127 * f + 971_821_376) * f + 195_766_423_245_049) * f + (1 << 47);
+                let factor = 65_536 + (sum >> 48);
+                let expected = U256([factor << (48 + q), factor >> (16 - q), 0, 0]);
+                // Two half-lives early is 2,880 blocks ahead of the clock.
+                let next = asert_next_target(&anchor, 2_880, (q + 2) * 172_800 + r);
+                assert_eq!(next, Some(expected), "q = {q}, r = {r}");
+                // The cubic stands for 2^(r / H). The two differ by less than 0.02%.
+                let ideal = 65_536.0 * (r as f64 / 172_800.0).exp2();
+                assert!((factor as f64 / ideal - 1.0).abs() < 2e-4, "r = {r}");
+            }
+        }
     }
 }

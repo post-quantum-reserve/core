@@ -417,6 +417,48 @@ jobs:
           diff -u vectors/chain_vectors.json "$RUNNER_TEMP/lean_chain_vectors.json"
           echo "Lean 4 -> Rust chain_vectors.json matches byte-for-byte."
 
+          # WeightSpec vectors (#114, #65). Fail-closed once either the spec or the vectors exist.
+          if [ -e lean/consensus-rules/ConsensusRules/WeightSpec.lean ] || [ -e vectors/weight_vectors.json ]; then
+            if [ ! -f lean/consensus-rules/ConsensusRules/WeightSpec.lean ] || [ ! -f vectors/weight_vectors.json ]; then
+              echo "::error::WeightSpec.lean and vectors/weight_vectors.json must be added together."
+              exit 1
+            fi
+            (
+              cd lean/consensus-rules
+              lake exe export-weight-vectors > "$RUNNER_TEMP/lean_weight_vectors.json"
+            )
+            diff -u vectors/weight_vectors.json "$RUNNER_TEMP/lean_weight_vectors.json"
+            echo "Lean 4 -> Rust weight_vectors.json matches byte-for-byte."
+          fi
+
+          # SpendSpec vectors (#114). Fail-closed once either the spec or the vectors exist.
+          if [ -e lean/consensus-rules/ConsensusRules/SpendSpec.lean ] || [ -e vectors/spend_vectors.json ]; then
+            if [ ! -f lean/consensus-rules/ConsensusRules/SpendSpec.lean ] || [ ! -f vectors/spend_vectors.json ]; then
+              echo "::error::SpendSpec.lean and vectors/spend_vectors.json must be added together."
+              exit 1
+            fi
+            (
+              cd lean/consensus-rules
+              lake exe export-spend-vectors > "$RUNNER_TEMP/lean_spend_vectors.json"
+            )
+            diff -u vectors/spend_vectors.json "$RUNNER_TEMP/lean_spend_vectors.json"
+            echo "Lean 4 spend_vectors.json matches byte-for-byte."
+          fi
+
+          # ValidBlockSpec vectors (#528). Fail-closed once either the spec or the vectors exist.
+          if [ -e lean/consensus-rules/ConsensusRules/ValidBlockSpec.lean ] || [ -e vectors/valid_block_vectors.json ]; then
+            if [ ! -f lean/consensus-rules/ConsensusRules/ValidBlockSpec.lean ] || [ ! -f vectors/valid_block_vectors.json ]; then
+              echo "::error::ValidBlockSpec.lean and vectors/valid_block_vectors.json must be added together."
+              exit 1
+            fi
+            (
+              cd lean/consensus-rules
+              lake exe export-valid-block-vectors > "$RUNNER_TEMP/lean_valid_block_vectors.json"
+            )
+            diff -u vectors/valid_block_vectors.json "$RUNNER_TEMP/lean_valid_block_vectors.json"
+            echo "Lean 4 valid_block_vectors.json matches byte-for-byte."
+          fi
+
           # Wire codec (#87). Allow staging this gate ahead of the package.
           if [ -e lean/wire-codec ] || [ -e vectors/codec_vectors.json ]; then
             if [ ! -d lean/wire-codec ] || [ ! -f vectors/codec_vectors.json ]; then
