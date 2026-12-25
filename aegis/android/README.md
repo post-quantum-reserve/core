@@ -157,7 +157,7 @@ No release has been signed yet, and no key exists. The key never goes on a build
    keytool -genkeypair -alias aegis -keystore aegis-release.p12 -storetype PKCS12 -keyalg RSA -keysize 4096 -validity 10000
    ```
 3. Publishes the certificate's SHA-256 fingerprint in this file and in a second place.
-4. For each release: raises `versionCode` and `versionName`, tags the commit, builds it on their own computer, and runs the release workflow by hand on the tag, and checks that both give the same SHA-256. (A pull request's run builds the merge with `main`, not the commit itself.)
+4. For each release: raises `versionCode` and `versionName`, tags the commit, builds it on their own computer, and runs the release gate by hand on the tag, and checks that both give the same SHA-256. (A pull request's run builds the merge with `main`, not the commit itself.)
 5. Signs it with exactly these options. Without `--alignment-preserved`, apksigner may move the files inside the APK. Without `--v1-signing-enabled false`, it adds three files of the old signature scheme, which Android 11 and later (our minimum) do not need. Either way the check above fails.
 
    ```bash
@@ -168,6 +168,33 @@ No release has been signed yet, and no key exists. The key never goes on a build
 [check-release-signing.sh](check-release-signing.sh) runs steps 5 and 6 in the workflow with a key it makes and throws away.
 
 **Where it is published matters.** Google Play takes an app bundle for a new app, then builds and signs the APKs itself, so an APK from Play will not pass this check. A signed APK published directly, for example on the GitHub release, will. The store choice, the developer account and Android's developer verification are open in the [roadmap](../roadmap.md#2-from-debug-app-to-v1-release).
+
+### Safety gate
+
+The [release gate](../../.github/workflows/aegis-release-gate.yml) answers one question about one file: is this APK fit to install? It runs on every pull request that can change the app, every Monday, and by hand. It builds the APK twice, signs one copy with a key it throws away, and checks that copy:
+
+| Check | Fails if |
+| --- | --- |
+| Build | the two builds differ, or the signed copy is anything but that build plus a signature ([make-candidate.sh](make-candidate.sh)) |
+| Reach | permissions, entry points, Android classes or native functions differ in any line from the reviewed [apk-surface.txt](apk-surface.txt) ([aegis_apk_surface.py](../../scripts/aegis_apk_surface.py)). Contacts, SMS, microphone, location, accessibility, web views and code loading are refused even if someone adds them to the list. The list also says what each package uses by itself, so the app cannot use the web or reflection classes that the Kotlin library names |
+| Network | the app sends one packet before the owner sets a server, or one packet anywhere else afterwards, or looks up any name ([network-test](network-test/drive.py), on an emulator). The run ends by pointing the app at another address and then at another name, to show that both would have been noticed |
+| Known flaws | OSV-Scanner knows a flaw in a library inside the app, or malware in a build tool. Flaws in build tools are listed, not failed |
+| MobSF, CodeQL | either has a finding that is not in the table below. MobSF runs in a container without a network |
+
+[accepted-findings.json](accepted-findings.json) names each finding that was looked at and accepted in review, with the reason. A known flaw is accepted only until a date. A scanner that stopped half-way fails: each must show that it read the app and had its data.
+
+The run's `aegis-test-build` artifact holds `aegis-test.apk`, `report.md` and `report.json`, which name the APK's SHA-256. The report says "Ready to install for testing" only if every check passed on that file and [security-review.json](security-review.json) records a finished security review of that same build, with no serious finding open, and the run was on `main`. After an app change the unsigned SHA-256 differs, so the report says "Do not install yet" until someone reviews the change and updates that file.
+
+A run on `main` also records on GitHub which commit made the file. To check a download: `sha256sum aegis-test.apk`, and that `main` made it:
+
+```bash
+gh attestation verify aegis-test.apk --repo post-quantum-reserve/core \
+  --signer-workflow post-quantum-reserve/core/.github/workflows/aegis-release-gate.yml --source-ref refs/heads/main
+```
+
+If the reach check fails, read each line it prints. If the change is wanted, take the lines over (`python3 scripts/aegis_apk_surface.py APK --bless` with your own release build) and say why in the pull request.
+
+**Limits.** No scanner can certify an app. The network test covers the screens it opens and about ten minutes; it sends no payment and uses no Trezor. It runs the x86_64 library; the arm64 one, which phones use, is never run. A pull request runs its own copy of the checks, so its report never says "Ready", and a change to the checks or the lists needs a maintainer's review pass (AGENTS.md §1.7). The native library imports `syscall`, so what it could do is limited by its source, not by the reach check. The throwaway key means that a newer test build installs only after an uninstall, which deletes the app's data.
 
 ### Gradle supply chain (issue #270)
 
@@ -194,6 +221,7 @@ To change a Gradle dependency: regenerate the metadata where Google's Maven repo
 | [test_verify_aegis_apk.py](../../scripts/test_verify_aegis_apk.py) | The published-APK check accepts a signature and refuses a change to any byte outside the signing block, an added v3.1 signer, a second signer in a v2 or v3 block, unknown blocks, non-zero padding and malformed blocks. It does not look inside the one signer, so extra data there goes unnoticed. The app never reads it. |
 | `cargo test -p aegis-jni` ([trezor.rs](../../crates/aegis-jni/tests/trezor.rs)) | Enrollment through the bridge with a software Trezor: the account is stored only after both answers and the unlock, and only the account the owner confirmed; a wrong address, a No, a refusal on the device, another model and a lost connection store nothing. Signing, for P2WPKH and P2TR: a software Trezor that learns the payment only from the phone signs it; another wallet hears nothing of it; a held, spent or outdated payment starts no session; a broken signature is not handed over. It also writes [trezor_payment.json](../../crates/aegis-jni/tests/data/trezor_payment.json), which the next test replays. |
 | [TrezorSmoke.kt](jni-smoke/src/TrezorSmoke.kt), in `run.sh` | The app's own `TrezorRun.kt` and the bridge with a software Trezor written from the brief: a whole enrollment, second taps, a Yes that comes too soon, unplugging, silence, cancel with a late answer or none, and closing the screen. It also signs a payment, and is unplugged, declined and cancelled part-way. `TrezorUsb.kt` and the screens are not covered: they need Android. |
+| [test_aegis_release_gate.py](../../scripts/test_aegis_release_gate.py) | The safety gate refuses each kind of difference, finding, missing result and result about another APK. |
 | [Android process restart test](restart-test/README.md) | A separate test APK uses the production Kotlin, Keystore and JNI code. Eight processes exercise persisted intent, Cancel, release, signed return, rollback and recovery with a synthetic fixture. |
 
 This test drives the storage and payment APIs directly. Phase 2 still needs the full UI, Sparrow, two physical QR signers, P01 cases, device reboot and clock-change tests.
