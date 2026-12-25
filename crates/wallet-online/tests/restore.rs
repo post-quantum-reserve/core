@@ -464,16 +464,27 @@ fn paying_anew_leaves_other_payments_alone() {
     };
 
     // The payment to Alice does not arrive. The one to Bob waits, with the same coin.
-    pay(refusing, &alice, &first, &[]).unwrap_err();
+    pay(refusing, &alice, &first, &["--fee", "0.0001794"]).unwrap_err();
     pay(node, &bob, &second, &[]).unwrap();
     let to_bob = waiting();
     assert_eq!(to_bob.len(), 1);
-    // Alice's again, as the program says. It may refuse, but Bob's payment has to stay.
-    let answer = pay(node, &alice, &third, &["--instead-of", &first]);
-    assert!(waiting() == to_bob, "{answer:?}");
     let bytes: Hex<Vec<u8>> = serde_json::from_value(to_bob[0].clone()).unwrap();
     let paid = Transaction::decode(&bytes.0).unwrap();
     let id = to_hex(&txid(&tagged_sha3, paid.base()));
+    // Submitting Alice's again must not cancel Bob's.
+    let port = node.port().to_string();
+    let error = run(wallet_online::run, &["submit", &first, "--port", &port], "").unwrap_err();
+    assert!(waiting() == to_bob, "{error}");
+    assert!(error.starts_with("Not submitted: "), "{error}");
+    for part in [
+        &format!("spends the same coin: {id}\n"),
+        &format!("still in {first} and can go through"),
+    ] {
+        assert!(error.contains(part), "{error}");
+    }
+    // Alice's again, as the program says. It may refuse, but Bob's payment has to stay.
+    let answer = pay(node, &alice, &third, &["--instead-of", &first]);
+    assert!(waiting() == to_bob, "{answer:?}");
     let error = answer.unwrap_err();
     assert!(
         error.starts_with("This would also cancel another payment"),

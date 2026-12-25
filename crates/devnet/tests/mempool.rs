@@ -498,6 +498,7 @@ fn no_page_leaves_out_what_waits() {
     }
     take_over(&node, &rivals);
     let first = node.call("getpending", json!({}));
+    assert_eq!(first["tip"], node.call("getchaininfo", json!({}))["tip"]);
     assert!(node.send(&spend(&coin[1..2], FEE, 1, SOUND)));
     let second = node.call("getpending", json!({ "after": first["next"] }));
     let list = |page: Value| page["transactions"].as_array().unwrap().clone();

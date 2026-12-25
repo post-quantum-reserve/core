@@ -134,6 +134,30 @@ fn waiting(node: SocketAddr) -> Result<Vec<Transaction>> {
     Err("the chain kept changing, so try again".into())
 }
 
+fn share_a_coin(a: &Spend, b: &Spend) -> bool {
+    let coins = |spend: &Spend| {
+        let inputs = spend.inputs.as_slice().iter();
+        inputs.map(|input| input.prevout).collect::<HashSet<_>>()
+    };
+    !coins(a).is_disjoint(&coins(b))
+}
+
+/// The waiting payments that the node could drop for `new`, because they spend a coin of it. Only
+/// their sender can do that, so they are payments of the same wallet. `old` is left out, because
+/// `new` is meant to replace it.
+fn rivals(waiting: &[Transaction], new: &Spend, old: Option<&Spend>) -> Vec<String> {
+    let rival = |tx: &&Transaction| match tx.base() {
+        BaseTx::Spend(spend) => spend != new && Some(spend) != old && share_a_coin(spend, new),
+        _ => false,
+    };
+    ids(waiting.iter().filter(rival))
+}
+
+fn ids<'a>(txs: impl Iterator<Item = &'a Transaction>) -> Vec<String> {
+    txs.map(|tx| to_hex(&txid(&tagged_sha3, tx.base())))
+        .collect()
+}
+
 /// Takes out what a new payment instead of `old` replaces: all that spends a coin of `old`, such as
 /// `old` itself, and what depends on that. Returns these transactions, but not `old`.
 fn take_replaced(waiting: &mut Vec<Transaction>, old: &Spend) -> Vec<Transaction> {
@@ -143,11 +167,9 @@ fn take_replaced(waiting: &mut Vec<Transaction>, old: &Spend) -> Vec<Transaction
         let BaseTx::Spend(spend) = tx.base() else {
             return true;
         };
-        let replaced = spend.inputs.as_slice().iter().any(|input| {
-            let old = old.inputs.as_slice().iter();
-            let coin = input.prevout;
-            gone.contains(&coin.txid) || old.map(|input| input.prevout).any(|old| old == coin)
-        });
+        let mut inputs = spend.inputs.as_slice().iter();
+        let depends = inputs.any(|input| gone.contains(&input.prevout.txid));
+        let replaced = depends || share_a_coin(spend, old);
         if replaced {
             gone.insert(txid(&tagged_sha3, tx.base()));
             if spend != old {
@@ -168,9 +190,7 @@ fn paid_by(txs: &[Transaction], digests: &HashSet<Hash32>) -> Vec<String> {
             digests.contains(&digest)
         })
     };
-    let ids = txs.iter().filter(spends);
-    ids.map(|tx| to_hex(&txid(&tagged_sha3, tx.base())))
-        .collect()
+    ids(txs.iter().filter(spends))
 }
 
 /// Searches the chain and the payments that wait for a block, as they are without the ones that a
@@ -270,12 +290,12 @@ fn send(
     let request = pay(&wallet, &found, &to, amount, fee, scheme, old).map_err(|e| e.to_string())?;
     let reviewed = request.review(&wallet).map_err(|e| e.to_string())?;
     sign_reviewed(&wallet, reviewed, &out, yes, input, output)?;
-    submit_file(node, &out, output)
+    submit_file(node, &out, old, output)
 }
 
 fn submit(node: SocketAddr, args: &mut Args, output: &mut dyn Write) -> Result<()> {
     let [path] = args.files(["the transaction file"])?;
-    submit_file(node, &path, output)
+    submit_file(node, &path, None, output)
 }
 
 /// A signed payment from a file.
@@ -301,13 +321,37 @@ impl Payment {
     }
 }
 
-fn submit_file(node: SocketAddr, path: &str, output: &mut dyn Write) -> Result<()> {
+/// Gives the payment in the file to the node. Every payment goes through here, so that none cancels
+/// another one that waits, except `old`, without a word.
+fn submit_file(
+    node: SocketAddr,
+    path: &str,
+    old: Option<&Spend>,
+    output: &mut dyn Write,
+) -> Result<()> {
     #[derive(Deserialize)]
     struct Sent {
         txid: Hex<Hash32>,
     }
     let payment = Payment::read(path)?;
     let id = to_hex(&payment.txid);
+    let still = format!("The signed payment is still in {path} and can go through at any time.");
+    let again = format!(
+        "{still} Submit that file again. To pay anew, use send with --instead-of {path}, because \
+         otherwise both payments could go through."
+    );
+    let waiting = waiting(node).map_err(|e| format!("{e}\n{again}"))?;
+    let rivals = rivals(&waiting, &payment.spend, old);
+    if !rivals.is_empty() {
+        return Err(format!(
+            "Not submitted: {id}\n\
+             It would cancel another payment that waits for a block and spends the same coin: {}\n\
+             If you sent that one instead of this one, there is nothing to do. Otherwise wait until \
+             it is in a block and more have followed. Then submit this one again, which says \
+             whether you can pay anew.\n{still}",
+            rivals.join(", ")
+        ));
+    }
     let transaction = json!({ "transaction": Hex(payment.bytes) });
     let sent: std::result::Result<Sent, _> = call(node, "sendtransaction", transaction);
     let error = match sent {
@@ -341,11 +385,7 @@ fn submit_file(node: SocketAddr, path: &str, output: &mut dyn Write) -> Result<(
         }
         Err(e) => e.to_string(),
     };
-    Err(format!(
-        "{error}\nThe signed payment is still in {path} and can go through at any time. Submit that \
-         file again. To pay anew, use send with --instead-of {path}, because otherwise both \
-         payments could go through."
-    ))
+    Err(format!("{error}\n{again}"))
 }
 
 #[cfg(test)]
@@ -355,6 +395,11 @@ mod tests {
         Amount, BoundedVec, InputWitness, OutPoint, SchemeId, Spendable, TxIn, TxOut,
         SIGNATURE_BYTES,
     };
+    use node_rpc::jsonrpc::{result, Params, Service};
+    use node_rpc::server::Server;
+    use serde_json::value::RawValue;
+    use std::sync::atomic::{AtomicU8, Ordering};
+    use std::sync::Arc;
 
     const OURS: [u8; 32] = [1; 32];
     const THEIRS: [u8; 32] = [2; 32];
@@ -421,5 +466,43 @@ mod tests {
             let ours: Vec<_> = ours.into_iter().map(|tx| to_hex(&id(tx))).collect();
             assert_eq!(paid_by(&replaced, &digests), ours);
         }
+
+        // Submitting a payment that waits is fine, whatever depends on it.
+        let BaseTx::Spend(new) = same_coin.base() else {
+            panic!()
+        };
+        let waiting = [old.clone(), change, other];
+        assert_eq!(rivals(&waiting, old_spend, None), [""; 0]);
+        assert_eq!(rivals(&waiting, new, Some(old_spend)), [""; 0]);
+        assert_eq!(rivals(&waiting, new, None), [to_hex(&id(&old))]);
+    }
+
+    /// Three answers: a page before a new block, a page after it, and the first page again.
+    struct Moves(AtomicU8, [String; 2]);
+
+    impl Service for Moves {
+        fn call(&self, _: &str, _: Params<'_>) -> std::result::Result<Box<RawValue>, RpcError> {
+            let [before, after] = &self.1;
+            result(&match self.0.fetch_add(1, Ordering::Relaxed) {
+                0 => json!({ "tip": to_hex(&[1; 32]), "transactions": [before], "next": 5 }),
+                1 => json!({ "tip": to_hex(&[2; 32]), "transactions": [before], "next": null }),
+                _ => json!({ "tip": to_hex(&[2; 32]), "transactions": [after], "next": null }),
+            })
+        }
+    }
+
+    #[test]
+    fn a_new_tip_starts_the_list_again() {
+        let coin = |n| OutPoint {
+            txid: [n; 32],
+            vout: 0,
+        };
+        let [before, after] = [1, 2].map(|n| payment(coin(n), OURS, 5));
+        let texts = [&before, &after].map(|tx| to_hex(&tx.encode()));
+        let server = Server::bind((Ipv4Addr::LOCALHOST, 0).into()).unwrap();
+        let node = server.address().unwrap();
+        let service = Arc::new(Moves(AtomicU8::new(0), texts));
+        std::thread::spawn(move || server.serve(service));
+        assert_eq!(waiting(node).unwrap(), [after]);
     }
 }

@@ -121,7 +121,7 @@ A wallet that knows its coins builds a signing request like this ([`pay.rs`](../
 | `receive` | Prints the first receive address that was never used. This keeps the rule of section 5 |
 | `send` | Shows the payment as `pqr-wallet sign` does, asks, signs, writes the transaction to a file and gives it to the node |
 | `send … --instead-of <file>` | The same, but the new payment spends all coins of the one in the file, so that they cannot both go through |
-| `submit` | Gives such a file to the node, or says in which block the payment already is, or that a block spent its coins in another payment |
+| `submit` | Gives such a file to the node, or says in which block the payment already is, or that a block spent its coins in another payment. Refuses if another payment that waits spends the same coin, because the node could drop that one |
 
 - **Nothing is stored** but the wallet file. Every command makes the keys and reads the chain from genesis, exactly as a restore does. That is simple and cannot get out of step, but slow: making the keys took about 3 seconds on our test machine with four cores, and longer for each address used. A wallet for daily use needs a store of what it found.
 - **Payments that wait** for a block count as if they were in the next one. The wallet does not choose their coins again, and does not spend their change before they are in a block.
