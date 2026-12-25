@@ -14,11 +14,15 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO_ROOT / "scripts"))
+from check_review_passes import G1_GLOBS, matches  # noqa: E402
+
 PACKAGE = "verification/rules-aeneas"
 CRATE = "crates/core-types"
 LEAN_FOLDERS = [PACKAGE, "lean/CoreLemmas", "lean/domain-merkle", "lean/monetary-invariants",
@@ -251,6 +255,24 @@ class Check(unittest.TestCase):
         self.refused(f"{PACKAGE}/RulesAeneas/A.B.lean", "", "use only letters")
         # Lean calls this one A.B._hyg, which is also the name of A/B/_hyg.lean.
         self.refused("lean/wire-codec/A.B/_hyg.lean", "", "use only letters")
+
+    def test_what_check_sh_trusts_is_locked(self) -> None:
+        # check.sh lets a locked file run code. So it must take no other file for a locked one.
+        paths = [f"{PACKAGE}/RulesAeneas/NewSpec.lean", f"{PACKAGE}/RulesAeneas/Deep/NewSpec.lean",
+                 "lean/wire-codec/WireSpec.lean", "lean/wire-codec/WireCodec/Deep/NewSpec.lean"]
+        for path in paths:
+            self.write(path, "#eval 1\n")
+        proofs = f"{PACKAGE}/RulesAeneas/Proofs.lean"
+        self.write(proofs, "import WireSpec\nimport WireCodec.Deep.NewSpec\n"
+                   + (self.repo / proofs).read_text(encoding="utf-8"))
+        result = self.check()
+        self.assertEqual(result.returncode, 0, result.stdout)
+        # The other files that decide what is proved, and how. The README says that they are locked.
+        paths += [f"{PACKAGE}/{file.name}" for file in (self.repo / PACKAGE).iterdir()
+                  if file.is_file() and file.name not in (".gitignore", "README.md", "RulesAeneas.lean")]
+        for path in [*paths, f"{PACKAGE}/RulesAeneas/RustSpec.lean"]:
+            with self.subTest(path=path):
+                self.assertTrue(matches(path, G1_GLOBS), "not G1-locked")
 
     def test_a_locked_file_imports_only_locked_files(self) -> None:
         spec = f"{PACKAGE}/RulesAeneas/RustSpec.lean"
