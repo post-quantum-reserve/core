@@ -18,6 +18,9 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import launch  # noqa: E402
+import node_vectors  # noqa: E402
+
+CRATES = Path(__file__).resolve().parents[2] / "crates"
 
 
 # ---------------------------------------------------------------------------
@@ -474,6 +477,7 @@ class _CliTestMixin:
         """Write a baseline valid `ready` fixture (`H_btc = 839976`, `R_launch = 6925430`)."""
         manifest = {
             "genesis_time": 1713579654,
+            "genesis_n_bits": 537919488,
             "freeze_time": 1712974854,
             "btc_threshold": 1713558054,
             "k_btc": 6,
@@ -505,7 +509,7 @@ class TestPlanSubcommand(_CliTestMixin, unittest.TestCase):
         #     outage_deadline = 1713579654 + 3600 = 1713583254
         #     chain_hash = "52db9ba70e0cc0f6eaf7803dd07447a1f5477735fd3f661792ba94600c84e971"
         code, stdout, stderr = self._run_cli(
-            ["plan", "--genesis-time", "1713579654", "--freeze-time", "1712974854"]
+            ["plan", "--genesis-time", "1713579654", "--genesis-n-bits", "537919488", "--freeze-time", "1712974854"]
         )
         self.assertEqual(code, 0, msg=stderr)
         self.assertEqual(stderr, "")
@@ -513,6 +517,7 @@ class TestPlanSubcommand(_CliTestMixin, unittest.TestCase):
             json.loads(stdout),
             {
                 "genesis_time": 1713579654,
+                "genesis_n_bits": 537919488,
                 "freeze_time": 1712974854,
                 "btc_threshold": 1713558054,
                 "k_btc": 6,
@@ -532,6 +537,8 @@ class TestPlanSubcommand(_CliTestMixin, unittest.TestCase):
                 "plan",
                 "--genesis-time",
                 "1692803367",
+                "--genesis-n-bits",
+                "537919488",
                 "--freeze-time",
                 "1692198567",
             ],
@@ -548,6 +555,7 @@ class TestPlanSubcommand(_CliTestMixin, unittest.TestCase):
             json.loads(proc.stdout),
             {
                 "genesis_time": 1692803367,
+                "genesis_n_bits": 537919488,
                 "freeze_time": 1692198567,
                 "btc_threshold": 1692781767,
                 "k_btc": 6,
@@ -560,14 +568,14 @@ class TestPlanSubcommand(_CliTestMixin, unittest.TestCase):
     def test_freeze_time_both_sides_of_seven_day_limit(self) -> None:
         # G = 1713579654; exact 7 days before G is 1713579654 - 604800 = 1712974854.
         code_ok, stdout_ok, stderr_ok = self._run_cli(
-            ["plan", "--genesis-time", "1713579654", "--freeze-time", "1712974854"]
+            ["plan", "--genesis-time", "1713579654", "--genesis-n-bits", "537919488", "--freeze-time", "1712974854"]
         )
         self.assertEqual(code_ok, 0, msg=stderr_ok)
         self.assertEqual(json.loads(stdout_ok)["freeze_time"], 1712974854)
 
         # One second less than 7 days: lead = 604,799 s (freeze_time = 1712974855).
         code_bad, stdout_bad, stderr_bad = self._run_cli(
-            ["plan", "--genesis-time", "1713579654", "--freeze-time", "1712974855"]
+            ["plan", "--genesis-time", "1713579654", "--genesis-n-bits", "537919488", "--freeze-time", "1712974855"]
         )
         self.assertNotEqual(code_bad, 0)
         self.assertEqual(stdout_bad, "")
@@ -585,7 +593,7 @@ class TestPlanSubcommand(_CliTestMixin, unittest.TestCase):
         ):
             with self.subTest(bad_g=bad_g):
                 code, stdout, stderr = self._run_cli(
-                    ["plan", "--genesis-time", bad_g, "--freeze-time", "1690000000"]
+                    ["plan", "--genesis-time", bad_g, "--genesis-n-bits", "537919488", "--freeze-time", "1690000000"]
                 )
                 self.assertNotEqual(code, 0)
                 self.assertEqual(stdout, "")
@@ -598,13 +606,13 @@ class TestPlanSubcommand(_CliTestMixin, unittest.TestCase):
         #   Highest G <= 2^40 matching a round is 2^40 - 1 = 1099511627775 (R = 365939608137).
         #   Next round timestamp is 2^40 + 2 = 1099511627778 (> 2^40, must be refused).
         code_max, stdout_max, stderr_max = self._run_cli(
-            ["plan", "--genesis-time", "1099511627775", "--freeze-time", "1099511022975"]
+            ["plan", "--genesis-time", "1099511627775", "--genesis-n-bits", "537919488", "--freeze-time", "1099511022975"]
         )
         self.assertEqual(code_max, 0, msg=stderr_max)
         self.assertEqual(json.loads(stdout_max)["r_launch"], 365939608137)
 
         code_over, stdout_over, stderr_over = self._run_cli(
-            ["plan", "--genesis-time", "1099511627778", "--freeze-time", "1099511022975"]
+            ["plan", "--genesis-time", "1099511627778", "--genesis-n-bits", "537919488", "--freeze-time", "1099511022975"]
         )
         self.assertNotEqual(code_over, 0)
         self.assertEqual(stdout_over, "")
@@ -613,6 +621,7 @@ class TestPlanSubcommand(_CliTestMixin, unittest.TestCase):
     def test_plan_manifest_verification_names_every_differing_field(self) -> None:
         valid_manifest: dict[str, int | str] = {
             "genesis_time": 1713579654,
+            "genesis_n_bits": 537919488,
             "freeze_time": 1712974854,
             "btc_threshold": 1713558054,
             "k_btc": 6,
@@ -771,7 +780,7 @@ class TestMainnetHeadersAndMtp(_CliTestMixin, unittest.TestCase):
                 ("plus1_840016", 1713598362, DRAND_ROUND_6931666, halving_path, 840017, "wait"),
             ):
                 with self.subTest(cli_case=tag):
-                    m_obj = launch.build_plan(g_time, g_time - 604_800)
+                    m_obj = launch.build_plan(g_time, 537919488, g_time - 604_800)
                     m_file = self._write_json(folder, f"m_{tag}.json", m_obj)
                     d_file = self._write_json(folder, f"d_{tag}.json", drand_obj)
                     n2 = self._write_json(
@@ -823,7 +832,7 @@ class TestMainnetHeadersAndMtp(_CliTestMixin, unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
-            manifest = launch.build_plan(1713579654, 1712974854)
+            manifest = launch.build_plan(1713579654, 537919488, 1712974854)
             m_path = self._write_json(folder, "m.json", manifest)
             a_path = self._write_json(
                 folder, "a.json", _slice_mainnet(MAINNET_839965_839985, 839965, 839981)
@@ -1422,9 +1431,15 @@ class TestSingleFaultsAgainstReadyFixture(_CliTestMixin, unittest.TestCase):
                 with self.subTest(reason=reason):
                     self._write_json(folder, "c.json", {**chain, **change})
                     self._assert_refused(self._check(fx), reason)
-            self._assert_refused(
-                self._check(fx, node_c=fx["node_a"]), "--node file is given more than once"
-            )
+            link, loop = folder / "link.json", folder / "loop.json"
+            link.symlink_to(fx["node_a"])
+            loop.symlink_to(loop)
+            for path in (fx["node_a"], f"{folder}/../{folder.name}/a.json", str(link)):
+                with self.subTest(path=path):
+                    self._assert_refused(
+                        self._check(fx, node_c=path), "--node file is given more than once"
+                    )
+            self._assert_refused(self._check(fx, node_c=str(loop)), "cannot read node file")
 
     def test_huge_integers_and_deep_nesting_give_a_clear_error(self) -> None:
         # Python refuses to convert more than 4,300 digits and to nest JSON without limit.
@@ -1439,6 +1454,9 @@ class TestSingleFaultsAgainstReadyFixture(_CliTestMixin, unittest.TestCase):
                     (good.replace(number, "9" * 5000), "integer longer than 20 digits"),
                     (good.replace(number, "-" + "9" * 5000), "integer longer than 20 digits"),
                     (good.replace(number, "[" * 100_000), "is nested too deeply"),
+                    # Eight levels, the object around them included, and one more.
+                    (good.replace(number, "[" * 7 + "]" * 7), "must be an integer, got list"),
+                    (good.replace(number, '{"a":' * 8 + "0" + "}" * 8), "is nested too deeply"),
                 ):
                     with self.subTest(key=key, reason=reason):
                         bad.write_text(text, encoding="utf-8")
@@ -1473,6 +1491,7 @@ class TestSingleFaultsAgainstReadyFixture(_CliTestMixin, unittest.TestCase):
                 "late.json",
                 {
                     "genesis_time": 1099511627778,
+                    "genesis_n_bits": 537919488,
                     "freeze_time": 1099511022978,
                     "btc_threshold": 1099511606178,
                     "k_btc": 6,
@@ -1484,6 +1503,115 @@ class TestSingleFaultsAgainstReadyFixture(_CliTestMixin, unittest.TestCase):
             self._assert_refused(
                 self._run_cli(["plan", "--manifest", path]), "exceeds consensus timestamp ceiling"
             )
+
+
+class TestGenesisBlock(_CliTestMixin, unittest.TestCase):
+    """The genesis block and its ID, against the values that the specification publishes."""
+
+    def test_published_genesis_blocks(self) -> None:
+        # rfcs/specs/wave2-tier1-consensus.md Section 8, all with time 0 and n_bits 0x20100000.
+        prefix = b"PQR-MAINNET-V1:"
+        ascending = bytes(range(32))
+        for tag, genesis_id in (
+            (b"", "1ce1c3569331b2e18dc02c15bc65163edba6048f3d095e7894cf938d50560ad3"),
+            (b"alt", "e897aaa604754099809389f76229a130cdbd810e49a79e90b172481b39abf3b0"),
+            (
+                prefix + ascending + bytes(range(0xA0, 0xC0)),
+                "93db1391ff63342dc7c33da01df3e90c1eef2e74300713542fa6b9cd075f0200",
+            ),
+            (prefix + ascending + bytes(32), "7c3c2c6b"),
+            (prefix + ascending[::-1] + bytes(32), "45689bad"),
+        ):
+            with self.subTest(tag=tag):
+                block = launch.build_genesis_block(0, 0x2010_0000, tag)
+                self.assertTrue(launch.expected_genesis_id(block).startswith(genesis_id))
+
+    def test_only_a_canonical_difficulty_is_accepted(self) -> None:
+        # Section 3.3: the two ends of the range, the examples it rejects, and hand-worked forms.
+        for n_bits, valid in (
+            (0x0101_0000, True),
+            (0x2010_0000, True),
+            (0x2010_0001, False),
+            (0x207F_FFFF, False),
+            (0x0101_2345, False),
+            (0x1D00_FFFF, True),
+            (0x1D00_7FFF, False),  # the shorter form is 0x1c7fff00
+            (0x1D80_0000, False),  # sign bit
+            (0x1D00_0000, False),
+            (0x0001_0000, False),
+            (0, False),
+        ):
+            with self.subTest(n_bits=hex(n_bits)):
+                code, stdout, stderr = self._run_cli(
+                    ["plan", "--genesis-time", "1713579654", "--freeze-time", "1712974854"]
+                    + ["--genesis-n-bits", str(n_bits)]
+                )
+                if valid:
+                    self.assertEqual(code, 0, msg=stderr)
+                    self.assertEqual(json.loads(stdout)["genesis_n_bits"], n_bits)
+                else:
+                    self.assertEqual((code, stdout), (1, ""))
+                    self.assertIn("is not the canonical form", stderr)
+
+    def test_a_manifest_with_an_impossible_difficulty_is_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            manifest = launch.build_plan(1713579654, 537919488, 1712974854)
+            for wrong in (0x2010_0001, -1, 1 << 32):
+                bad = self._write_json(Path(tmp), "m.json", {**manifest, "genesis_n_bits": wrong})
+                code, stdout, stderr = self._run_cli(["plan", "--manifest", bad])
+                self.assertEqual((code, stdout), (1, ""))
+                self.assertIn(f"genesis_n_bits {wrong} ", stderr)
+
+    def test_plan_needs_every_input(self) -> None:
+        inputs = {
+            "--genesis-time": "1713579654",
+            "--genesis-n-bits": "537919488",
+            "--freeze-time": "1712974854",
+        }
+        for missing in inputs:
+            args = [text for name in inputs if name != missing for text in (name, inputs[name])]
+            code, _, stderr = self._run_cli(["plan", *args])
+            self.assertEqual(code, 1)
+            self.assertIn("all of --genesis-time", stderr)
+            code, _, stderr = self._run_cli(["plan", "--manifest", "m", missing, inputs[missing]])
+            self.assertEqual(code, 1)
+            self.assertIn("cannot be combined", stderr)
+
+    def test_the_id_depends_on_the_difficulty_in_the_manifest(self) -> None:
+        # Every other `check` here has the easiest difficulty. The ID is from an encoder that shares
+        # no code with launch.py (review of #652).
+        with tempfile.TemporaryDirectory() as tmp:
+            fx = self._write_valid_fixture(Path(tmp))
+            manifest = launch.build_plan(1713579654, 0x1D00_FFFF, 1712974854)
+            path = self._write_json(Path(tmp), "m.json", manifest)
+            nodes = [text for name in "abc" for text in ("--node", fx[f"node_{name}"])]
+            code, stdout, stderr = self._run_cli(
+                ["check", "--manifest", path, *nodes, "--drand", fx["drand"], "--now", "1713579700"]
+            )
+            self.assertEqual(code, 0, msg=stderr)
+        genesis = json.loads(stdout)["genesis"]
+        self.assertEqual(genesis["genesis_n_bits"], 0x1D00_FFFF)
+        self.assertEqual(
+            genesis["expected_genesis_id"],
+            "38a8c934c027087fb8bf3a668fc5e12a3211bfee58ae2a6174526e009980b0e4",
+        )
+
+    def test_the_files_that_the_node_tests_read_are_current(self) -> None:
+        vectors = (CRATES / "node/tests/fixtures/genesis_launch.txt").read_text(encoding="utf-8")
+        self.assertEqual("\n".join(node_vectors.lines()) + "\n", vectors)
+
+        # The answer for real Bitcoin blocks and a real drand round. `pqr-devnet rehearse` starts
+        # a node from this file. On a difference: check it, then write the new answer there.
+        with tempfile.TemporaryDirectory() as tmp:
+            fx = self._write_valid_fixture(Path(tmp))
+            nodes = [text for name in "abc" for text in ("--node", fx[f"node_{name}"])]
+            code, stdout, stderr = self._run_cli(
+                ["check", "--manifest", fx["manifest"], *nodes, "--drand", fx["drand"]]
+                + ["--now", "1713579700"]
+            )
+            self.assertEqual(code, 0, msg=stderr)
+        ready = (CRATES / "devnet/tests/fixtures/launch_ready.json").read_text(encoding="utf-8")
+        self.assertEqual(stdout, ready)
 
 
 class TestInputValidationAndResourceLimits(_CliTestMixin, unittest.TestCase):
@@ -1529,6 +1657,7 @@ class TestInputValidationAndResourceLimits(_CliTestMixin, unittest.TestCase):
         base_manifest = json.dumps(
             {
                 "genesis_time": 1713579654,
+                "genesis_n_bits": 537919488,
                 "freeze_time": 1712974854,
                 "btc_threshold": 1713558054,
                 "k_btc": 6,
@@ -1570,7 +1699,7 @@ class TestInputValidationAndResourceLimits(_CliTestMixin, unittest.TestCase):
             dup_path = folder / "dup.json"
             dup_path.write_text(
                 '{"genesis_time": 1713579654, "genesis_time": 1713579654, '
-                '"freeze_time": 1712974854, "btc_threshold": 1713558054, '
+                '"genesis_n_bits": 537919488, "freeze_time": 1712974854, "btc_threshold": 1713558054, '
                 '"k_btc": 6, "r_launch": 6925430, "outage_deadline": 1713583254, '
                 '"chain_hash": "52db9ba70e0cc0f6eaf7803dd07447a1f5477735fd3f661792ba94600c84e971"}',
                 encoding="utf-8",
@@ -1592,35 +1721,35 @@ class TestInputValidationAndResourceLimits(_CliTestMixin, unittest.TestCase):
                 (
                     "bool_k_btc",
                     '{"genesis_time": 1713579654, "freeze_time": 1712974854, '
-                    '"btc_threshold": 1713558054, "k_btc": true, "r_launch": 6925430, '
+                    '"genesis_n_bits": 537919488, "btc_threshold": 1713558054, "k_btc": true, "r_launch": 6925430, '
                     '"outage_deadline": 1713583254, '
                     '"chain_hash": "52db9ba70e0cc0f6eaf7803dd07447a1f5477735fd3f661792ba94600c84e971"}',
                 ),
                 (
                     "float_genesis",
                     '{"genesis_time": 1713579654.0, "freeze_time": 1712974854, '
-                    '"btc_threshold": 1713558054, "k_btc": 6, "r_launch": 6925430, '
+                    '"genesis_n_bits": 537919488, "btc_threshold": 1713558054, "k_btc": 6, "r_launch": 6925430, '
                     '"outage_deadline": 1713583254, '
                     '"chain_hash": "52db9ba70e0cc0f6eaf7803dd07447a1f5477735fd3f661792ba94600c84e971"}',
                 ),
                 (
                     "sci_float",
                     '{"genesis_time": 1e9, "freeze_time": 1712974854, '
-                    '"btc_threshold": 1713558054, "k_btc": 6, "r_launch": 6925430, '
+                    '"genesis_n_bits": 537919488, "btc_threshold": 1713558054, "k_btc": 6, "r_launch": 6925430, '
                     '"outage_deadline": 1713583254, '
                     '"chain_hash": "52db9ba70e0cc0f6eaf7803dd07447a1f5477735fd3f661792ba94600c84e971"}',
                 ),
                 (
                     "nan_const",
                     '{"genesis_time": NaN, "freeze_time": 1712974854, '
-                    '"btc_threshold": 1713558054, "k_btc": 6, "r_launch": 6925430, '
+                    '"genesis_n_bits": 537919488, "btc_threshold": 1713558054, "k_btc": 6, "r_launch": 6925430, '
                     '"outage_deadline": 1713583254, '
                     '"chain_hash": "52db9ba70e0cc0f6eaf7803dd07447a1f5477735fd3f661792ba94600c84e971"}',
                 ),
                 (
                     "neg_freeze",
                     '{"genesis_time": 1713579654, "freeze_time": -1, '
-                    '"btc_threshold": 1713558054, "k_btc": 6, "r_launch": 6925430, '
+                    '"genesis_n_bits": 537919488, "btc_threshold": 1713558054, "k_btc": 6, "r_launch": 6925430, '
                     '"outage_deadline": 1713583254, '
                     '"chain_hash": "52db9ba70e0cc0f6eaf7803dd07447a1f5477735fd3f661792ba94600c84e971"}',
                 ),
@@ -1629,7 +1758,7 @@ class TestInputValidationAndResourceLimits(_CliTestMixin, unittest.TestCase):
                     '{"genesis_time": '
                     + str(10**80)
                     + ', "freeze_time": 1712974854, '
-                    '"btc_threshold": 1713558054, "k_btc": 6, "r_launch": 6925430, '
+                    '"genesis_n_bits": 537919488, "btc_threshold": 1713558054, "k_btc": 6, "r_launch": 6925430, '
                     '"outage_deadline": 1713583254, '
                     '"chain_hash": "52db9ba70e0cc0f6eaf7803dd07447a1f5477735fd3f661792ba94600c84e971"}',
                 ),
@@ -1645,7 +1774,7 @@ class TestInputValidationAndResourceLimits(_CliTestMixin, unittest.TestCase):
 
             # Negative and huge node heights, plus < 3 `--node` files.
             valid_m = self._write_json(
-                folder, "valid_m.json", launch.build_plan(1713579654, 1712974854)
+                folder, "valid_m.json", launch.build_plan(1713579654, 537919488, 1712974854)
             )
             valid_n = self._write_json(
                 folder,
@@ -1683,10 +1812,10 @@ class TestInputValidationAndResourceLimits(_CliTestMixin, unittest.TestCase):
 
             # CLI negative, float, and huge integer rejections.
             for bad_cli in (
-                ["plan", "--genesis-time", "-3", "--freeze-time", "0"],
-                ["plan", "--genesis-time", "1713579654.5", "--freeze-time", "1712974854"],
-                ["plan", "--genesis-time", "1" + "0" * 50, "--freeze-time", "0"],
-                ["plan", "--genesis-time", "1713579654", "--freeze-time", "-1"],
+                ["plan", "--genesis-time", "-3", "--genesis-n-bits", "537919488", "--freeze-time", "0"],
+                ["plan", "--genesis-time", "1713579654.5", "--genesis-n-bits", "537919488", "--freeze-time", "1712974854"],
+                ["plan", "--genesis-time", "1" + "0" * 50, "--genesis-n-bits", "537919488", "--freeze-time", "0"],
+                ["plan", "--genesis-time", "1713579654", "--genesis-n-bits", "537919488", "--freeze-time", "-1"],
                 ["check", "--manifest", valid_m, "--node", valid_n, "--node", valid_n, "--node", valid_n, "--now", "-1"],
                 ["check", "--manifest", valid_m, "--node", valid_n, "--node", valid_n, "--node", valid_n, "--now", str(1 << 65)],
                 ["check", "--manifest", valid_m, "--node", valid_n, "--node", valid_n, "--node", valid_n, "--now", "1.5"],

@@ -1,6 +1,7 @@
 //! A simulated disk that can lose power, or fail, at any single operation, and an index that can fail.
 #![allow(dead_code)] // each test binary uses a part
 
+use core_types::Hash32;
 use node::archive::Position;
 use node::error::StoreError;
 use node::fs::ArchiveFs;
@@ -484,33 +485,54 @@ impl StorageBackend for SimBackend {
     }
 }
 
-/// A memory index that can fail one coin read or every commit, and counts its commits.
+/// A memory index that can fail one read of a coin, one other read or every commit, and counts its
+/// commits.
 #[derive(Debug, Default)]
 pub struct TestIndex {
     pub inner: MemoryIndex,
     pub reads_until_failure: Cell<Option<usize>>,
+    /// The same for reads about blocks and for undo data.
+    pub block_reads_until_failure: Cell<Option<usize>>,
     pub fail_commits: Cell<bool>,
     pub commits: usize,
+}
+
+/// Fails when the count of reads that still work is used up.
+fn count_read(left: &Cell<Option<usize>>) -> Result<(), StoreError> {
+    let before = left.get();
+    left.set(before.and_then(|n| n.checked_sub(1)));
+    match before {
+        Some(0) => Err(io::Error::other("injected read failure").into()),
+        _ => Ok(()),
+    }
 }
 
 impl UtxoIndex for TestIndex {
     fn state(&self) -> Result<Option<IndexState>, StoreError> {
         self.inner.state()
     }
-    fn blocks(&self) -> Result<Vec<BlockEntry>, StoreError> {
-        self.inner.blocks()
+    fn blocks(&self, from: u64, count: usize) -> Result<Vec<BlockEntry>, StoreError> {
+        count_read(&self.block_reads_until_failure)?;
+        self.inner.blocks(from, count)
+    }
+    fn block(&self, number: u64) -> Result<Option<BlockEntry>, StoreError> {
+        count_read(&self.block_reads_until_failure)?;
+        self.inner.block(number)
+    }
+    fn number(&self, id: &Hash32) -> Result<Option<u64>, StoreError> {
+        count_read(&self.block_reads_until_failure)?;
+        self.inner.number(id)
+    }
+    fn active(&self, height: u64) -> Result<Option<u64>, StoreError> {
+        count_read(&self.block_reads_until_failure)?;
+        self.inner.active(height)
     }
     fn coin(&self, outpoint: &OutPoint) -> Result<Option<Vec<u8>>, StoreError> {
-        match self.reads_until_failure.get() {
-            Some(0) => {
-                self.reads_until_failure.set(None);
-                return Err(io::Error::other("injected read failure").into());
-            }
-            left => self.reads_until_failure.set(left.map(|n| n - 1)),
-        }
+        count_read(&self.reads_until_failure)?;
         self.inner.coin(outpoint)
     }
     fn undo(&self, at: Position) -> Result<Option<CoinChanges>, StoreError> {
+        count_read(&self.block_reads_until_failure)?;
         self.inner.undo(at)
     }
     fn commit(&mut self, change: IndexChange<'_>) -> Result<(), StoreError> {

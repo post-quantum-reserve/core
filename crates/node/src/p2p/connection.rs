@@ -49,7 +49,9 @@ pub enum Closed {
     SendTime,
     /// An answer took too long (C13, or the `pong`).
     AnswerTime,
-    /// The peer closed the connection, or it could not be opened, or it failed.
+    /// Nobody answered the attempt to open it, so no other node has counted it.
+    Unreachable(std::io::Error),
+    /// The peer closed the connection, or it failed.
     Io(std::io::Error),
     /// Another connection took its place, or there was none for it (G1, G3).
     NoRoom,

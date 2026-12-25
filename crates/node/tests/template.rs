@@ -90,9 +90,11 @@ impl SpendRules for ToySpend {
         &self,
         genesis_id: &Hash32,
         height: u64,
-        txs: &[Transaction],
+        block: &[u8],
         coins: &mut Coins<'_>,
     ) -> Result<bool, StoreError> {
+        let block = Block::decode(block).unwrap();
+        let txs = block.txs.as_slice();
         let BaseTx::Coinbase(coinbase) = txs[0].base() else {
             return Ok(false);
         };

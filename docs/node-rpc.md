@@ -98,7 +98,7 @@ One answer holds about 2 MB. If there are more, `next` is a number, and passing 
 
 ### `getfeerate {blocks}`
 
-Gives `rate`, the least that a payment has to pay to be mined within this many blocks, in atoms for 1,000 units of weight. It assumes that nothing better comes and that all miners have the same transactions, so it is no promise. If the waiting transactions leave room, it is the lowest rate that the node accepts.
+Gives `rate`, the least that a payment with one input and two outputs has to pay to be mined within this many blocks, in atoms for 1,000 units of weight. It assumes that nothing better comes and that all miners have the same transactions, so it is no promise. A heavier payment can come later. If the waiting transactions leave room, it is the lowest rate that the node accepts.
 
 ### `getblock {height}`
 
@@ -144,5 +144,7 @@ target/release/pqr-devnet call getchaininfo
 ```
 
 The [wallet formats](./wallet-format.md#7-a-wallet-with-a-node) describe the wallet's commands.
+
+`pqr-devnet rehearse <answer> <directory>` runs the same node on the genesis block of a rehearsed launch. The answer is what the [launch tool](../tools/genesis-beacon/LAUNCH.md#from-the-answer-to-a-node) prints when a launch is ready. The node derives the block itself and stops if it does not have the ID in the answer. Give the wallet that ID.
 
 There is one node, and no connection to others yet. Deleting the directory starts a new chain. `mine` stops after 10,000 blocks and gives up on a block after 100,000 tries, so it is of no use as a real miner. [`AGENTS.md`](../AGENTS.md) §3 item 5 bans longer proof-of-work runs on hosted computers.
