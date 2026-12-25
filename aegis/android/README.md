@@ -1,14 +1,14 @@
-# Aegis Android debug app
+# Aegis Android app
 
-[Continuon Aegis](../README.md) · [Phone verifier specification](../phone-verifier.md) · Debug build, not for real funds
+[Continuon Aegis](../README.md) · [Phone verifier specification](../phone-verifier.md) · Not for real funds
 
-This is the first Android build of the phone verifier: Relay mode with QR signers (§3.1), on regtest, signet or testnet. Every decision comes from the Rust checker ([aegis-check](../../crates/aegis-check)); the app scans, shows, stores and reminds, and carries packets to a Trezor connected by USB. It is a **debug** app: it works on test networks only and is signed with a throwaway debug key. Its only network use is the Electrum server the owner sets.
+This is the first Android build of the phone verifier: Relay mode with QR signers (§3.1), on regtest, signet or testnet. Every decision comes from the Rust checker ([aegis-check](../../crates/aegis-check)); the app scans, shows, stores and reminds, and carries packets to a Trezor connected by USB. No app has been released. The debug build is signed with a throwaway debug key, and the [release build](#release-build) comes out unsigned. Both work on test networks only. Its only network use is the Electrum server the owner sets.
 
 ## What it does
 
 | Spec | In the app |
 | --- | --- |
-| §4.1 Account | Enroll a `wpkh([fp/84'/c'/a']xpub…)` or `tr([fp/86'/c'/a']xpub…)` descriptor by paste, or scan the account a signer or wallet shows: a UR account export in one or many frames, a descriptor (one line, or separate receive and change lines) in a plain QR or BBQr, or a bare `[fp/84'/c'/a']xpub…` key. If the code holds several accounts, the owner picks one, and the screen names any of a type version 1 does not support (44', 49'). A scan only fills in the descriptor; saving it needs an unlock. The key must be the account key at that path, on the chosen network. The enrollment screen and the bridge both refuse mainnet in this debug build. |
+| §4.1 Account | Enroll a `wpkh([fp/84'/c'/a']xpub…)` or `tr([fp/86'/c'/a']xpub…)` descriptor by paste, or scan the account a signer or wallet shows: a UR account export in one or many frames, a descriptor (one line, or separate receive and change lines) in a plain QR or BBQr, or a bare `[fp/84'/c'/a']xpub…` key. If the code holds several accounts, the owner picks one, and the screen names any of a type version 1 does not support (44', 49'). A scan only fills in the descriptor; saving it needs an unlock. The key must be the account key at that path, on the chosen network. The enrollment screen and the bridge both refuse mainnet. |
 | §4.2 Payee book | Add a payee by scanning their QR, or by typing with an out-of-band check of the first and last eight characters. Each address starts a cooling-off of at least 24 h. The owner's own addresses and types that Bitcoin has not activated are refused; a stored entry of such a type is marked unusable. Every change needs the biometric or device credential. |
 | §4.3 Rules | Fee rate, fee, per-payment, 24 h and 30-day caps, RBF, and both address windows (20 to 1,000, §5.3). Each payee in the payee book can also have caps of its own (§5.2). Tightening applies at once, loosening after 24 h. Every change needs authentication, and the changes that still wait are listed. |
 | §3.4, §4.1 Account from a Trezor | For a Safe 3 with a USB cable: the app reads the account key, checks the Trezor's receive address 0 against its own and shows that address first. The Trezor then shows the same one, and nothing can be saved until the owner says that both screens match. Saving needs an unlock. Other models are refused. The app says to use the Trezor only with the phone. **Not yet tried with a real Trezor.** |
@@ -63,7 +63,7 @@ The Rust layer flags a write whose config changed. The Kotlin store signs it onl
 
 The owner names an Electrum server on the **Chain and server** screen. [ElectrumLink.kt](app/src/main/java/org/continuon/aegis/ElectrumLink.kt) opens the connection, and [sync.rs](../../crates/aegis-jni/src/sync.rs) runs [aegis-chain](../../crates/aegis-chain/README.md) over it, which checks headers, proof of work, Merkle proofs and transaction hashes. The result is the snapshot described below, tagged with the account and the window it scanned: the bridge refuses it for another account, refuses an untagged one on signet and testnet, and treats it as never synced if the active window has grown past it or if it has no `unconfirmed` field (an older build synced it).
 
-* **When it syncs.** On the home screen and before a payment check or a repeated signing QR, if the data is over 10 minutes old; before every release, if it is over a minute old; and on **Sync now**. Confirm, adding a payee and loosening a rule need a sync from the last hour that this run of the app made. It is timed from the sync's first request by Android's time since boot, not the phone clock, so setting the clock back to the time of an old snapshot cannot date a record in the past (§3.1). Without one, the app syncs first. If that fails, for example offline, it says why, and nothing is confirmed, added or loosened. Tightening a rule never waits for a sync. There is no background sync. If a sync fails, the last snapshot stays and the checker holds the payment once it is too old. A release does not go on after a failed sync, or without a server except on regtest. **Stop** ends a sync at any point, also while it connects.
+* **When it syncs.** On the home screen and before a payment check or a repeated signing QR, if the data is over 10 minutes old; before every release, if it is over a minute old; and on **Sync now**. Confirm, adding a payee and loosening a rule need a sync from the last hour that this run of the app made. It is timed from the sync's first request by Android's time since boot, not the phone clock, so setting the clock back to the time of an old snapshot cannot date a record in the past (§3.1). Without one, the app syncs first. If that fails, for example offline, it says why, and nothing is confirmed, added or loosened. Tightening a rule never waits for a sync. There is no background sync. If a sync fails, the last snapshot stays and the checker holds the payment once it is too old. A release does not go on after a failed sync, or without a server, except on regtest in the debug build. **Stop** ends a sync at any point, also while it connects.
 * **Connection.** `ssl://host:port`, or `tcp://host:port` after a warning. With TLS, the phone's own authorities and the host name decide. If they do not vouch for the server, which is normal for one the owner runs, the app shows the certificate's SHA-256 fingerprint and accepts that one certificate only after the owner compares it. Each request has 15 seconds and a whole sync 10 minutes, enforced by closing the socket. There is no built-in Tor; a VPN-mode Tor app works.
 * **Settings.** The server, its accepted certificate, an optional checkpoint and an optional first-use height are bound to the account's network, and signed with the key that needs an unlock for every use, like the payee book. Someone holding the unlocked phone cannot switch the server without the credential.
 * **Networks.** Regtest, signet and testnet, where testnet means testnet4. The bridge refuses to sync mainnet in this build.
@@ -72,7 +72,7 @@ The owner names an Electrum server on the **Chain and server** screen. [Electrum
 
 ### Chain snapshot, and importing one on regtest
 
-A regtest account can also import a snapshot by hand, without a server. The app offers the import only on regtest, because it is trusted as it is. The checker uses the snapshot's median time past alongside the phone clock for payees, rule changes, holds and rolling windows, so sync before adding a payee or changing a rule.
+In the debug build, a regtest account can also import a snapshot by hand, without a server. The app offers the import only there, because it is trusted as it is. The release build has no screen for it. The checker uses the snapshot's median time past alongside the phone clock for payees, rule changes, holds and rolling windows, so sync before adding a payee or changing a rule.
 
 The checker needs the tip height, the median time past, the time of the sync, the used indices, and confirmations (§5.5). Txids are in display (reversed) order; scripts and transactions are hex.
 
@@ -115,6 +115,60 @@ ANDROID_NDK_HOME=… ANDROID_HOME=… aegis/android/build.sh
 adb install aegis/android/app/build/outputs/apk/debug/app-debug.apk
 ```
 
+### Release build
+
+```bash
+ANDROID_HOME=… aegis/android/build.sh release
+```
+
+This builds an unsigned release APK that anyone can rebuild byte for byte: `app/build/outputs/apk/release/app-release-unsigned.apk`. It needs x86_64 Linux, JDK 17, `rustup` and an Android SDK with platform 35, `cmdline-tools` and accepted licences.
+
+What keeps the bytes the same:
+
+* **Pinned tools.** [release-toolchain.env](release-toolchain.env) names the exact Rust and NDK versions, which the script installs if they are missing. Gradle is pinned by hash in [gradle.sh](gradle.sh), and every Maven artifact in `gradle/verification-metadata.xml`. The script accepts any JDK 17 and any revision of platform 35, because Google serves only the newest revision; it prints both. Use a Temurin or Zulu JDK, which gave the same bytes. A JDK from a Linux distribution may compress with the system's own zlib and give other bytes, so the check below would fail.
+* **No machine paths.** Rust panic messages carry source paths, so the checkout, cargo's home and an installed `rust-src` map to fixed names.
+* **A clean start.** The script removes earlier output, uses no Gradle build cache and drops environment settings that would change the compiled library. Your own cargo and Gradle settings can still change it. The script warns about the usual files in your home directory, but not about a `.cargo/config.toml` in or above the current directory, or scripts in `~/.gradle/init.d`. Such a setting can only make the check below fail, never pass wrongly.
+* **Nothing extra in the APK.** No git revision, and no dependency list encrypted to Google.
+
+The [release workflow](../../.github/workflows/aegis-android-release.yml) builds the APK twice, on two OS images with different paths, home directories, time zones, locales and umasks, and fails if one byte differs.
+
+### Check a published APK
+
+1. Check that the commit the release names is on `main`: `git fetch origin && git merge-base --is-ancestor COMMIT origin/main && echo yes`. GitHub also serves commits that exist only in a pull request. Then check it out and run `aegis/android/build.sh release`.
+2. Check out `main` again, which keeps the build output, and compare the published APK with your build:
+
+   ```bash
+   python3 scripts/verify_aegis_apk.py published.apk aegis/android/app/build/outputs/apk/release/app-release-unsigned.apk
+   ```
+
+   `SAME` means that the published APK is your build plus a signature. [verify_aegis_apk.py](../../scripts/verify_aegis_apk.py) allows only the signing block, the zero padding before it and the one offset that they move. `DIFFERENT` lists the files that differ.
+3. Check who signed it: `apksigner verify --print-certs published.apk` must print exactly one certificate, and its SHA-256 fingerprint must be the one that the project publishes.
+
+A match shows that the APK comes from this source. It does not show that the source is right, or that the pinned compilers and build tools are honest: both builds use the same ones.
+
+### Signing a release (maintainer)
+
+No release has been signed yet, and no key exists. The key never goes on a build machine or into this repository. The maintainer:
+
+1. Decides on the application id, `org.continuon.aegis`, before the first release. It cannot change afterwards without a new app.
+2. Creates the key on a computer they control, and keeps an offline backup. An update must be signed with the same key. If the key is lost, owners must uninstall the app, which deletes the payee book and the ledger.
+
+   ```bash
+   keytool -genkeypair -alias aegis -keystore aegis-release.p12 -storetype PKCS12 -keyalg RSA -keysize 4096 -validity 10000
+   ```
+3. Publishes the certificate's SHA-256 fingerprint in this file and in a second place.
+4. For each release: raises `versionCode` and `versionName`, tags the commit, builds it on their own computer, and runs the release workflow by hand on the tag, and checks that both give the same SHA-256. (A pull request's run builds the merge with `main`, not the commit itself.)
+5. Signs it with exactly these options. Without `--alignment-preserved`, apksigner may move the files inside the APK. Without `--v1-signing-enabled false`, it adds three files of the old signature scheme, which Android 11 and later (our minimum) do not need. Either way the check above fails.
+
+   ```bash
+   apksigner sign --alignment-preserved --v1-signing-enabled false --v4-signing-enabled false --ks aegis-release.p12 --out aegis.apk app-release-unsigned.apk
+   ```
+6. Runs `verify_aegis_apk.py` on the result, then publishes the APK, the commit and both SHA-256 values.
+
+[check-release-signing.sh](check-release-signing.sh) runs steps 5 and 6 in the workflow with a key it makes and throws away.
+
+**Where it is published matters.** Google Play takes an app bundle for a new app, then builds and signs the APKs itself, so an APK from Play will not pass this check. A signed APK published directly, for example on the GitHub release, will. The store choice, the developer account and Android's developer verification are open in the [roadmap](../roadmap.md#2-from-debug-app-to-v1-release).
+
 ### Gradle supply chain (issue #270)
 
 `cargo deny` sees only the Rust graph, so the Gradle side has its own gate. Both builds go through [gradle.sh](gradle.sh), which:
@@ -123,11 +177,11 @@ adb install aegis/android/app/build/outputs/apk/debug/app-debug.apk
 * runs [scripts/check_gradle_licences.py](../../scripts/check_gradle_licences.py) first: each project's `gradle/verification-metadata.xml` must exist with a SHA-256 for every artifact, and every component in it must have an entry in [gradle-licences.json](gradle-licences.json) that the [deny.toml](../../deny.toml) allowlist satisfies, or a named build-tool exception with a reason;
 * runs Gradle with strict dependency verification, so an artifact that is not listed, or whose hash differs, fails the build.
 
-After `assembleDebug`, `build.sh` writes every component on the app's compile and runtime classpaths (`:app:shippedComponents`) and checks them with `--shipped`: those must be allowlisted outright, with no exception. `jni-smoke/run.sh` does the same for the smoke test's classpaths. Today they are ZXing core, the Kotlin standard library and JetBrains annotations (app), and the Kotlin standard library, annotations and Robolectric's `android-all` (smoke test), all Apache-2.0. The check refuses an empty list, metadata with `trusted-artifacts`, `trusted-keys` or `ignored-keys`, and any artifact without its own SHA-256.
+After assembling the APK, `build.sh` writes every component on the app's compile and runtime classpaths (`:app:shippedComponents`) and checks them with `--shipped`: those must be allowlisted outright, with no exception. `jni-smoke/run.sh` does the same for the smoke test's classpaths. Today they are ZXing core, the Kotlin standard library and JetBrains annotations (app), and the Kotlin standard library, annotations and Robolectric's `android-all` (smoke test), all Apache-2.0. The check refuses an empty list, metadata with `trusted-artifacts`, `trusted-keys` or `ignored-keys`, and any artifact without its own SHA-256.
 
 The build tools themselves are not all permissive. The Android Gradle plugin and the Kotlin compiler pull in about 20 components under other licences (the Android SDK licence, LGPL-2.1, MPL-1.1, CDDL, EPL-2.0 BOMs, JDOM, and parent POMs with none). Each one is listed in `build_tool_exceptions` with its reason, and none of them can ship. The maintainer accepted this policy on 2026-12-21 ([decision record](https://github.com/post-quantum-reserve/core/pull/263#issuecomment-7907738186)): the shipped APK stays strict (`--shipped` allows no exception), and the build tools are allowed only by name. A new build-only component outside the allowlist needs its own named entry, and so its own review.
 
-To change a Gradle dependency: regenerate the metadata where Google's Maven repository is reachable with an empty Gradle home, so every POM and BOM is fetched and recorded (`GRADLE_USER_HOME=$(mktemp -d) gradle -Dorg.gradle.dependency.verification=lenient --write-verification-metadata sha256 assembleDebug :app:shippedComponents` in `aegis/android`, `… run` in `jni-smoke`), draft licences with `check_gradle_licences.py --from-cache ~/.gradle/caches/modules-2/files-2.1`, review every new entry by hand, and commit all three files. [test_check_gradle_licences.py](../../scripts/test_check_gradle_licences.py) fails if the scripts stop running the gate.
+To change a Gradle dependency: regenerate the metadata where Google's Maven repository is reachable with an empty Gradle home, so every POM and BOM is fetched and recorded (`GRADLE_USER_HOME=$(mktemp -d) gradle -Dorg.gradle.dependency.verification=lenient --write-verification-metadata sha256 assembleDebug assembleRelease :app:shippedComponents` in `aegis/android`, `… run` in `jni-smoke`), draft licences with `check_gradle_licences.py --from-cache ~/.gradle/caches/modules-2/files-2.1`, review every new entry by hand, and commit all three files. [test_check_gradle_licences.py](../../scripts/test_check_gradle_licences.py) fails if the scripts stop running the gate.
 
 ## Tests
 
@@ -137,6 +191,7 @@ To change a Gradle dependency: regenerate the metadata where Google's Maven repo
 | `cargo test -p aegis-jni` ([backup_check.rs](../../crates/aegis-jni/tests/backup_check.rs)) | The backup check by spare signer (§4.5): the BCR-2020-015 account QR, or an account descriptor as text, in BBQr, or split into receive and change lines, passes against its own account and fails against another, naming the differences; an unfinished scan records nothing; words, a SeedQR, seed URs and a private key are refused and not repeated; the last result is stored without an unlock and cleared when another account is enrolled; the recovery card's text. |
 | [jni-smoke/run.sh](jni-smoke/run.sh) | The app's own `Native.kt` against the host build of `libaegis_jni.so` on a desktop JVM: every export's name and signature (run.sh fails if the smoke test leaves one uncalled), an animated UR and a BBQr round trip through the Rust encoder and scanner, the store callback refusing, throwing and succeeding, receive addresses with and without a sync, a backup check, and reopening from the written bytes. [SyncSmoke.kt](jni-smoke/src/SyncSmoke.kt) runs the app's own `ElectrumLink.kt` and the Rust sync over real sockets against `aegis-chain`'s regtest chain: TLS with an accepted certificate, an unknown one, another one and one for the wrong host; plain TCP; silent, dripping and closing servers; cancel, also while connecting; and a store that cannot be saved. It also runs the app's own `SealedFile.kt`: altered, cut, swapped and mislabelled files do not open. [StartOverSmoke.kt](jni-smoke/src/StartOverSmoke.kt) runs the app's own `Aegis.kt` and `ChainSync.kt`, with plain files and a software key in place of `Vault.kt`: starting over drops the snapshot at once, also when stopped, and replaces the stored blocks only when it succeeds. It also stops the phone clock while the time since boot runs on, as when the clock is set back: a payee or a loosening dated on the old snapshot is refused, and a tightening still applies. So are an older sealed snapshot put back after a sync, and a sync that was paused for over an hour. |
 | `cargo test -p aegis-jni` ([electrum_sync.rs](../../crates/aegis-jni/tests/electrum_sync.rs)) | The sync itself against that chain's independent Python model: used indices, funding, confirmations and times; reuse of the kept store; a false Merkle proof and a silent server give no chain data; made-up unconfirmed transactions stay out of the snapshot; the exact limits on downloaded and kept transactions and on the snapshot; the backfill to a first-use height; binding to account, network and window; checkpoint and settings checks. |
+| [test_verify_aegis_apk.py](../../scripts/test_verify_aegis_apk.py) | The published-APK check accepts a signature and refuses a change to any byte outside the signing block, an added v3.1 signer, a second signer in a v2 or v3 block, unknown blocks, non-zero padding and malformed blocks. It does not look inside the one signer, so extra data there goes unnoticed. The app never reads it. |
 | `cargo test -p aegis-jni` ([trezor.rs](../../crates/aegis-jni/tests/trezor.rs)) | Enrollment through the bridge with a software Trezor: the account is stored only after both answers and the unlock, and only the account the owner confirmed; a wrong address, a No, a refusal on the device, another model and a lost connection store nothing. Signing, for P2WPKH and P2TR: a software Trezor that learns the payment only from the phone signs it; another wallet hears nothing of it; a held, spent or outdated payment starts no session; a broken signature is not handed over. It also writes [trezor_payment.json](../../crates/aegis-jni/tests/data/trezor_payment.json), which the next test replays. |
 | [TrezorSmoke.kt](jni-smoke/src/TrezorSmoke.kt), in `run.sh` | The app's own `TrezorRun.kt` and the bridge with a software Trezor written from the brief: a whole enrollment, second taps, a Yes that comes too soon, unplugging, silence, cancel with a late answer or none, and closing the screen. It also signs a payment, and is unplugged, declined and cancelled part-way. `TrezorUsb.kt` and the screens are not covered: they need Android. |
 | [Android process restart test](restart-test/README.md) | A separate test APK uses the production Kotlin, Keystore and JNI code. Eight processes exercise persisted intent, Cancel, release, signed return, rollback and recovery with a synthetic fixture. |
@@ -147,7 +202,7 @@ This test drives the storage and payment APIs directly. Phase 2 still needs the 
 
 1. **Rollback boundary.** The generation marker detects file-only rollback while the app’s Keystore survives. It is not a hardware monotonic counter. It cannot protect a whole-device rollback, a compromised process or erasure of both stores.
 2. **Debug signing key.** Each CI run signs with a fresh debug key, so installing a newer build over an older one needs an uninstall, which deletes the state.
-3. **Chain trust.** One server can leave transactions out (above). The regtest import is trusted as it is and must not be in a release build. The network code has not yet run on a device.
+3. **Chain trust.** One server can leave transactions out (above). The regtest import is trusted as it is, so only the debug build offers it. The network code has not yet run on a device.
 4. **Gradle build-tool exceptions.** The Gradle gate (above) records 23 build-only components outside the allowlist. They never ship. The maintainer accepted them by name on 2026-12-21 (strict APK, named build-tool exceptions); replacing any of them with a permissive alternative is still welcome.
 5. **Spends are seen only at a sync.** With no background sync, the app learns that an approved payment was replaced or mined the next time it syncs. Caps stay reserved until then.
 6. **Main-thread work.** Syncs run in the background, but checks, Keystore signing and the sealed write run on the main thread. So does the first read of the chain snapshot after a start or a sync; its age and tip are then kept in memory. They are fast on the fixtures; a large PSBT or a long history may stutter the UI. So may the check of a signed return, which verifies every earlier signature in the history.

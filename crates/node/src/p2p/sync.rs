@@ -15,7 +15,7 @@ use super::frame::deadline;
 use super::headers::{link, ChainEnd, HeaderRules, HeaderTree};
 use super::message::{GetHeaders, Headers, Message, MAX_ANNOUNCED_HEADERS, MAX_HEADERS};
 use super::network::{Hash, Verdict};
-use super::peers::{Group, PeerId};
+use super::peers::{Check, Group, Outbound, PeerId};
 use core_types::chainwork::ChainWork;
 use core_types::codec::{block_id, BlockHeader, HEADER_BYTES};
 use core_types::Hash32;
@@ -47,7 +47,6 @@ pub const MAX_DEFERRED_FUTURE: u64 = 7_200;
 /// Headers kept until their time comes: from one peer (C20) and in all (G12).
 pub const MAX_DEFERRED_PER_PEER: usize = 32;
 pub const MAX_DEFERRED: usize = 1_024;
-
 /// Messages to send, in this order.
 pub type Out = Vec<(PeerId, Message)>;
 
@@ -61,7 +60,16 @@ enum Purpose {
 
 struct Peer {
     outbound: bool,
+    /// Whether it is a temporary one, asked what lies beyond the validated blocks. The others are
+    /// asked what lies beyond the headers.
+    temporary: bool,
+    /// How many headers a temporary peer has shown after the first sync, and the work of its chain.
+    /// They are not in the tree, see [`HeaderSync::is_check`].
+    ahead: Option<(usize, ChainWork)>,
     ip: IpAddr,
+    /// The number of the last `getheaders`. If all peers shared one count, each could see when the
+    /// node asks somebody else.
+    requests: u32,
     /// The purpose of the outstanding `getheaders`.
     asked: Option<Purpose>,
     /// [`HeaderTree::inserted`] at the time of that request.
@@ -70,7 +78,7 @@ struct Peer {
     next: Option<Purpose>,
     /// When its last sync began, as a number that counts syncs. 0 for none.
     turn: u64,
-    /// The newest header the peer has shown to know.
+    /// The header with the most work that the peer has shown to know.
     known: Option<Hash32>,
 }
 
@@ -145,7 +153,6 @@ pub struct HeaderSync<R> {
     phase: Phase,
     review_at: Duration,
     turns: u64,
-    requests: u32,
     /// The last stored header of a sync that failed in its second pass.
     resume: Option<Hash32>,
     /// When the last sync with each address failed (C22), outbound and inbound apart. Otherwise an
@@ -157,7 +164,10 @@ pub struct HeaderSync<R> {
     /// By timestamp, then in the order they came, which puts parents before children.
     deferred: BTreeMap<(u64, u64), Deferred>,
     deferrals: u64,
-    /// The first sync has ended, blocks included, so that this node answers and announces.
+    /// Until every block of the chosen chain is connected.
+    first_sync: bool,
+    /// The first sync has ended, or there was nobody to ask, so that this node answers and
+    /// announces.
     serving: bool,
     /// Since when there is no outbound peer.
     alone_since: Option<Duration>,
@@ -176,12 +186,12 @@ impl<R: HeaderRules> HeaderSync<R> {
             phase: Phase::First,
             review_at: now.mono,
             turns: 0,
-            requests: 0,
             resume: None,
             failed: HashMap::new(),
             failed_inbound: VecDeque::new(),
             deferred: BTreeMap::new(),
             deferrals: 0,
+            first_sync: true,
             serving: false,
             alone_since: Some(now.mono),
             out: Vec::new(),
@@ -238,7 +248,8 @@ impl<R: HeaderRules> HeaderSync<R> {
         let headers: Vec<_> = new.filter_map(|id| self.tree.header(id).cloned()).collect();
         if self.serving && !headers.is_empty() {
             for (peer, state) in &self.peers {
-                if state.known.is_some_and(|k| self.tree.is_before(&id, &k)) {
+                let has_it = state.known.is_some_and(|k| self.tree.is_before(&id, &k));
+                if has_it || self.is_check(*peer) {
                     continue;
                 }
                 let announcement = Headers {
@@ -253,6 +264,7 @@ impl<R: HeaderRules> HeaderSync<R> {
 
     /// The first sync has ended: every block of the chosen chain is connected.
     pub fn first_sync_done(&mut self) {
+        self.first_sync = false;
         self.serving = true;
         // A node that starts with a recent chain asks all its outbound peers at once.
         if self.phase == Phase::First && self.syncs.is_empty() {
@@ -263,10 +275,14 @@ impl<R: HeaderRules> HeaderSync<R> {
     // ------------------------------------------------------------ connections
 
     /// A handshake is done.
-    pub fn connected(&mut self, id: PeerId, outbound: bool, ip: IpAddr, now: Now) -> Out {
+    pub fn connected(&mut self, id: PeerId, kind: Option<Outbound>, ip: IpAddr, now: Now) -> Out {
+        let outbound = kind.is_some();
         let peer = Peer {
             outbound,
+            temporary: kind == Some(Outbound::Temporary),
+            ahead: None,
             ip,
+            requests: 0,
             asked: None,
             asked_at: 0,
             // An inbound peer announces its blocks.
@@ -279,6 +295,25 @@ impl<R: HeaderRules> HeaderSync<R> {
             self.alone_since = None;
         }
         self.go_on(now)
+    }
+
+    /// This temporary peer is a full one from now on. What it has shown is no secret any more, so it
+    /// is asked again like the others.
+    pub fn keep(&mut self, id: PeerId, now: Now) -> Out {
+        if let Some(peer) = self.peers.get_mut(&id) {
+            peer.temporary = false;
+            peer.next = Some(Purpose::Probe);
+        }
+        self.go_on(now)
+    }
+
+    /// Whether this peer only shows whether the others hide blocks.
+    ///
+    /// Those must not notice, or they would pass the blocks on just in time. Every peer can find out
+    /// what this node takes for the best header, and later which blocks it requests. So nothing that
+    /// this peer sends is stored.
+    fn is_check(&self, id: PeerId) -> bool {
+        !self.first_sync && self.peers.get(&id).is_some_and(|p| p.temporary)
     }
 
     pub fn closed(&mut self, id: PeerId, now: Now) -> Out {
@@ -350,11 +385,43 @@ impl<R: HeaderRules> HeaderSync<R> {
     }
 
     fn shown(&mut self, id: PeerId, header: Hash32) {
-        if self.tree.contains(&header) {
-            if let Some(peer) = self.peers.get_mut(&id) {
-                peer.known = Some(header);
-            }
+        let (Some(work), Some(peer)) = (self.tree.work(&header), self.peers.get_mut(&id)) else {
+            return;
+        };
+        let before = peer.known.and_then(|known| self.tree.work(&known));
+        if before.is_none_or(|before| !self.rules.outworks(&before, &work)) {
+            peer.known = Some(header);
         }
+    }
+
+    /// How the chain of this peer compares with the validated blocks, as far as it is known.
+    pub fn compare(&self, id: PeerId) -> Check {
+        let Some(peer) = self.peers.get(&id) else {
+            return Check::Waiting;
+        };
+        if self.syncs.iter().any(|s| s.peer == id) {
+            return Check::Syncing;
+        }
+        let known = || {
+            let known = peer.known?;
+            let blocks = self.tree.beyond_active(known).count();
+            Some((blocks, self.tree.work(&known)?))
+        };
+        let ahead = peer.ahead.or_else(known);
+        if let Some((blocks, work)) = ahead.filter(|(_, work)| self.lacks(work)) {
+            return Check::Ahead(blocks, work);
+        }
+        if peer.asked.is_some() || peer.next.is_some() {
+            Check::Waiting
+        } else {
+            Check::Nothing
+        }
+    }
+
+    /// Whether a chain with this work has more than the validated blocks.
+    pub fn lacks(&self, work: &ChainWork) -> bool {
+        let active = self.tree.work(&self.tree.active());
+        active.is_some_and(|active| self.rules.outworks(work, &active))
     }
 
     // ------------------------------------------------------------ receiving
@@ -389,6 +456,10 @@ impl<R: HeaderRules> HeaderSync<R> {
 
     /// `None` in this and the next functions means that the peer broke a rule.
     fn announced(&mut self, id: PeerId, headers: Vec<BlockHeader>, now: Now) -> Option<Verdict> {
+        if self.is_check(id) {
+            // Only what it shows first counts.
+            return Some(Verdict::Keep);
+        }
         let parent = headers.first()?.prev_hash;
         let deferred = || {
             let mut deferred = self.deferred.values();
@@ -418,6 +489,10 @@ impl<R: HeaderRules> HeaderSync<R> {
             return Some(Verdict::Keep);
         };
         let checked = self.check(base.clone(), headers, now)?;
+        if self.is_check(id) {
+            self.peers.get_mut(&id)?.ahead = Some((checked.ok.len(), checked.end.work));
+            return Some(Verdict::Keep);
+        }
         let end = checked.end.clone();
         let enough = self.is_enough(&end.work);
         if !enough && !checked.more {
@@ -436,6 +511,8 @@ impl<R: HeaderRules> HeaderSync<R> {
         if enough {
             self.store(checked.ok, more && self.has_place(id));
             self.defer(id, checked.future);
+            // Its last header may be from the future, and then only the ones before it count.
+            self.shown(id, last);
         }
         if more && !self.has_place(id) {
             if let Some(peer) = self.peers.get_mut(&id) {
@@ -666,6 +743,9 @@ impl<R: HeaderRules> HeaderSync<R> {
 
     /// Whether G11 leaves a place for a sync with this peer.
     fn has_place(&self, id: PeerId) -> bool {
+        if self.is_check(id) {
+            return false;
+        }
         let outbound = self.peers.get(&id).is_some_and(|p| p.outbound);
         self.syncs.len() < MAX_SYNCS && (outbound || self.syncs.iter().all(|s| s.outbound))
     }
@@ -722,7 +802,13 @@ impl<R: HeaderRules> HeaderSync<R> {
                     Purpose::Sync if self.has_place(id) => self.start_sync(id, now),
                     Purpose::Sync => {}
                     Purpose::Probe => {
-                        let locator = self.tree.locator(&self.tree.best());
+                        let tip = if self.peers.get(&id).is_some_and(|p| p.temporary) {
+                            // Peers that hide blocks may still pass on their headers.
+                            self.tree.active()
+                        } else {
+                            self.tree.best()
+                        };
+                        let locator = self.tree.locator(&tip);
                         self.ask(id, Purpose::Probe, locator, [0; 32]);
                     }
                 }
@@ -801,9 +887,9 @@ impl<R: HeaderRules> HeaderSync<R> {
         peer.asked = Some(purpose);
         peer.asked_at = self.tree.inserted();
         peer.next = None;
-        self.requests = self.requests.checked_add(1).unwrap_or(1);
+        peer.requests = peer.requests.checked_add(1).unwrap_or(1);
         let request = GetHeaders {
-            request_id: self.requests,
+            request_id: peer.requests,
             locator,
             stop_id,
         };

@@ -6,7 +6,7 @@
 
 mod common;
 
-use common::{open_index, Cut, Fault, SimDisk, Skip, CUTS};
+use common::{open_index, Cut, Fault, SimDisk, Skip, TestIndex, CUTS};
 use core_types::asert::expand;
 use core_types::chainwork::{block_work, ChainWork};
 use core_types::Hash32;
@@ -19,7 +19,7 @@ use node::index::{
     UtxoIndex,
 };
 use node::redb_index::RedbIndex;
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 const SEGMENT_BYTES: u64 = 1_000;
@@ -715,43 +715,6 @@ fn recovers_from_an_io_error_during_recovery() {
         Ok(())
     })
     .unwrap();
-}
-
-/// A memory index that can fail one coin read, and counts its commits.
-#[derive(Debug, Default)]
-struct TestIndex {
-    inner: MemoryIndex,
-    reads_until_failure: Cell<Option<usize>>,
-    commits: usize,
-}
-
-impl UtxoIndex for TestIndex {
-    fn state(&self) -> Result<Option<IndexState>, StoreError> {
-        self.inner.state()
-    }
-    fn blocks(&self) -> Result<Vec<BlockEntry>, StoreError> {
-        self.inner.blocks()
-    }
-    fn coin(&self, outpoint: &OutPoint) -> Result<Option<Vec<u8>>, StoreError> {
-        match self.reads_until_failure.get() {
-            Some(0) => {
-                self.reads_until_failure.set(None);
-                return Err(std::io::Error::other("injected read failure").into());
-            }
-            left => self.reads_until_failure.set(left.map(|n| n - 1)),
-        }
-        self.inner.coin(outpoint)
-    }
-    fn undo(&self, at: Position) -> Result<Option<CoinChanges>, StoreError> {
-        self.inner.undo(at)
-    }
-    fn commit(&mut self, change: IndexChange<'_>) -> Result<(), StoreError> {
-        self.commits += 1;
-        self.inner.commit(change)
-    }
-    fn contents(&self) -> Result<IndexContents, StoreError> {
-        self.inner.contents()
-    }
 }
 
 /// Rules with a bug: they take a coin they could not read for a missing one.
