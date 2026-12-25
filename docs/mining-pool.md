@@ -21,9 +21,10 @@ One miner alone waits long for a block. A pool shares the reward of each block a
 
 | The operator can | What a miner can do |
 | --- | --- |
-| Refuse or ignore a share | The miner's program says how many shares were refused as too late. It fails if its own node still had the same tip, or if a refused share's block is in the chain. A pool that answers only when there is a newer block avoids this, so look at the number. The miner cannot prove to others that the shares were sent. Leave |
-| Hold back a block that a miner found | The audit says how many blocks the shares are worth, and how many of the pool's blocks are in the chain. If these are far fewer, leave (section 7) |
-| Mine for itself with real work, like everybody else, and write its own shares last on each block | They earn at most an eighth more if all of the pool's blocks are in the chain, and much more if few are (section 7). Look at the same two numbers |
+| Refuse or ignore a share | The miner's program says how many shares were refused as too late. It fails if its own node still had the same tip, if a refused share's block is in the chain, or if the answers took too long (section 7). The miner cannot prove to others that the shares were sent. Leave |
+| Hold back a block that a miner found | **Not if the miner has a node.** Its program sends each block to this node itself (section 7) |
+| Give out a job whose block no node takes | The miner's program has its own node check the whole block first, and does not work on it (section 7) |
+| Mine for itself with real work, like everybody else, and write its own shares last on each block | They earn at most an eighth more if all of the pool's blocks are in the chain, and more if few are (section 7) |
 | Choose the transactions of the blocks | See them (`getworkblock`), and leave. Section 9 names the remedy |
 | Stop, or start another log | **Work that later blocks should have paid is then lost** (section 3), and so is unpaid credit (section 4) |
 | Give each miner a log of its own | **No program shows this.** Compare the log with other miners (section 7) |
@@ -121,7 +122,7 @@ All lines form a hash chain. The digest after each line is a SHA3-256 hash of th
 
 **Blocks that leave the chain** paid nobody. The balances are always computed from the pool's blocks in the active chain, so they are undone, and return if the block does. While it runs, the pool looks back to 100 blocks below its last job, also if it stood still for longer. When it starts, it looks at all of them.
 
-**A miner can send a solved block to the network without telling the pool.** The block still pays everybody. The pool finds it in the chain and records it, also if the block joins the chain late, up to 100 blocks deep. Otherwise the same credit would be paid twice.
+**A miner sends a solved block to its own node, and not only to the pool.** The block pays everybody either way. The pool finds it in the chain and records it, also if the block joins the chain late, up to 100 blocks deep. Otherwise the same credit would be paid twice. If the block arrives before the share, the pool counts it as this share, as long as there is no newer job and it knows the miner.
 
 ## 7. Checking the pool
 
@@ -151,29 +152,48 @@ Each kind of line, and each way in which a block pays, is held to this as follow
 | An advance | Shares that are still in the window. It is deducted later |
 | The whole reward, before the first share | Nothing |
 
-**The checks cannot say what is not in the log.** The operator can refuse work, keep blocks back, choose the order within one block, and show others another log. The rest of this section gives the size of each.
+**The miner's program must also guarantee something that no log can show:**
 
-**Dishonest operators at random.** The test [`cheat.rs`](../crates/mining-pool/tests/cheat.rs) lets operators mix eleven tricks at random, against the real `mine` and `audit`: refuse work, answer late, keep blocks or shares back, hide that a block was found, give out jobs below the tip, and write jobs at any earlier place of the log. No operator without work got more than the first block unless a program reported a fault. With the older digest, which covered only the shares, and without the check for blocks of refused shares, the same test finds the trick with the free lines.
+5. **Every block that this miner solves reaches a node that the operator does not control.**
+6. **The miner works only on blocks that its own node would take next.** So its work is not lost, whatever the pool says.
+7. **The pool can waste at most 5 seconds and a twentieth of the miner's time** with jobs that are not on the tip, and with answers that refuse a share. Then the program stops.
 
-The same test measures operators that also work. Three miners did 300 shares each at once, and the operator a quarter of all work. All numbers are for the local network. This operator sends each block at once, so nine of ten found blocks reach the chain if it does nothing wrong `[measured, eight runs each]`:
+An earlier version had only the audit. An operator that kept the miners' blocks out of the chain, and worked for itself outside the pool, then got all coins with a quarter of the work, and no audit can close that. These three do, for miners with a node of their own.
+
+**The checks cannot say what is not in the log.** The operator can refuse work, choose the order within one block, and show others another log. The rest of this section gives the size of each.
+
+**Dishonest operators at random.** The test [`cheat.rs`](../crates/mining-pool/tests/cheat.rs) lets operators mix eleven tricks at random, against the real `mine` and `audit`: refuse work, answer late, keep blocks or shares back, hide that a block was found, give out jobs below the tip, and write jobs at any earlier place of the log. Three more are tried alone: jobs that are too hard, answers that wait for the next block, and honest work alone before the first miner comes. No operator without work got more than the first block unless a program reported a fault. With the older digest, which covered only the shares, and without the check for blocks of refused shares, the same test finds the trick with the free lines.
+
+The same test measures operators that also work. Three miners did up to 300 shares each at once, and the operator about a quarter of all work. All numbers are for the local network `[measured, eight runs each]`:
 
 | The operator | Its work | Its part of the work that was not refused | Its coins | A program reports a fault |
 | --- | --- | --- | --- | --- |
-| does nothing wrong | 25% | 28% | 28% | no |
-| writes its own shares last | 24% | 27% | 29% | no |
-| writes jobs into free lines at the start of the log | 25% | 26% | 26% | no, but the log cannot take these jobs |
-| answers late, to refuse more shares | 25% | 31% | 32% | no |
-| sends no block of the miners, and works outside the pool | 25% | 26% | **100%** | **no** |
-| gives out jobs below the tip, and works outside the pool | 25% | 26% | **100%** | **no** |
-| refuses the shares that solve a block, sends no block of them, and works outside the pool | 29% | 32% | **100%** | **no** |
-| refuses the shares that solve a block, and sends the blocks | 25% | 30% | 31% | always |
-| writes accepted shares down after the next job | 25% | 28% | 100% | always |
+| does nothing wrong | 26% | 28% | 28% | no |
+| writes its own shares last | 26% | 27% | 28% | no |
+| writes jobs into free lines at the start of the log | 27% | 28% | 28% | no, but the log cannot take these jobs |
+| answers up to 30 milliseconds late, to refuse more shares | 27% | 32% | 32% | no |
+| does both: answers late, and writes its own shares last | 26% | 31% | 33% | no |
+| sends no block of the miners, and works outside the pool | 26% | 28% | 27% | no |
+| does the same after it mined 500 blocks alone in its pool | 27% | 28% | 29% | no |
+| refuses the shares that solve a block, sends no block of them, and works outside the pool | 27% | 30% | 28% | always |
+| gives out one job in five below the tip, and works outside the pool | 31% | 46% | 31% | always |
+| gives out only jobs below the tip, and works outside the pool | the miners stop after 5 seconds | | | always |
+| gives out a job that is 65,536 times harder now and then (5%), and works outside the pool | the miners stop at the first one | | | always |
+| answers each share only when there is a newer block, and works in the meantime | 66% | 93% | 93% | always |
+| refuses the shares that solve a block, and sends the blocks | 26% | 30% | 30% | always |
+| writes accepted shares down after the next job | 26% | 28% | 72% | always |
 
-Of 160 random mixes, 60 were not noticed. The ten that gained most kept the miners' blocks out of the chain, with jobs below the tip or by not sending them. Six of these ten also refused shares that solve a block. **So this is the large gap that is left, and no audit can close it,** because a block that is not in the chain can also have lost honestly. The miner's program can: section 9 lists what it needs for this, before the public testnet.
+Before the miners sent their blocks themselves and had their node check each job, the operator got 100% of the coins, or nearly all, in the rows with work outside the pool. No program noticed it.
+
+Of 160 random mixes, 31 were not noticed. The best of them got 9 percentage points more of the coins than its part of the work `[measured, one run each, about 50 blocks]`. It answered every share late.
 
 ### How they work
 
-**A miner's program checks each job before working on it:** the coinbase is in the block, has the pool's form and pays at least the whole subsidy. The test miner refuses the job otherwise. With its own node, it also checks that the job is on a block of its chain. A pool could otherwise keep one block back and give out jobs on it. It could then refuse shares, and each refusal would look late. The test miner does not check that the miner itself is paid, or how much. That needs the log and a node, and only the audit does it, afterwards. After mining, the program looks for its own jobs and shares in the published log, and complains if one is missing. Only the miner can do this, because nobody else knows them. It then audits the same copy of the log with its own node. This matters: a pool could show the miner a log with its shares, and everybody else one without. The shares then contradict the jobs after them.
+**A miner's program checks each job before working on it.** The coinbase must be in the block, have the pool's form and pay at least the whole subsidy. Then the program fetches the whole block (`getworkblock`), compares it with the job, and has the miner's own node check it (`checktemplate`). The node checks everything except the proof of work: that the block is on its tip, and the difficulty, the transactions and the reward. The time must not be more than a minute ahead of this node. If the job is on another block than the tip, the program asks again. If something else is wrong, it stops.
+
+**When a share solves the block, the program sends the block to its own node at the same moment as the share goes to the pool.** It does not wait for the pool's answer.
+
+The test miner does not check that the miner itself is paid, or how much. That needs the log and a node, and only the audit does it, afterwards. After mining, the program looks for its own jobs and shares in the published log, and complains if one is missing. Only the miner can do this, because nobody else knows them. It then audits the same copy of the log with its own node. This matters: a pool could show the miner a log with its shares, and everybody else one without. The shares then contradict the jobs after them.
 
 **A pool could also show another log the next time,** one that goes on from before the miner came. Such a log has no fault. So `mine` and `audit` remember how many lines the log had, and the digest after them, in the file `pool-seen-<port>.json`. A later log must have the same digest at that place. This also covers the last few shares, which no job counts yet. Two people who audit the same pool can compare the digests that they are shown. Programs in the same directory copy and check the log one after the other. At the first run nobody remembers anything, so a new miner can still be given a log of its own (see below).
 
@@ -181,7 +201,7 @@ Of 160 random mixes, 60 were not noticed. The ten that gained most kept the mine
 
 - a log without its first line, also an empty one;
 - shares without real work, or counted twice;
-- jobs with a difficulty that is not the chain's, with a wrong height, or for a block more than 100 below an earlier job, where work can be much easier;
+- jobs that have a share, and a difficulty that is not the chain's; jobs with a wrong height, or for a block more than 100 below an earlier job, where work can be much easier;
 - pool blocks that are in the chain but not in the log;
 - jobs that pay anything else than the log says. A block is always for a job, so this covers what was paid;
 - blocks in the chain that name this log but are not in it. The pool hides them, or shows other people another log with the same start, or somebody copied its tag, which anybody can do. The audit warns of them without calling them a fault, and the miner who found the block can tell which it is.
@@ -192,15 +212,11 @@ It cannot see shares that the pool never wrote down. It does not know the exact 
 
 **Nothing shows that a log was made for one miner, also on the local test network.** An operator can open a new pool and work in it alone. The blocks that it finds pay it for this work in full. After eight blocks' worth it gives the pool to one new miner, and opens the next one. The miner's blocks then pay for the operator's work once more, until the miner alone has done eight blocks' worth. Each of these logs has a name of its own and no fault. In a test, 20 miners did 1.6 blocks' worth of work each. In one shared pool they got 32.5 rewards for it, and 1.4 with a pool for each. The operator got 209 rewards for 160 blocks' worth of work `[measured, one run each, unchanged code]`. It does not even need to work: before the first share there is nobody to pay, so the first job of a log pays whoever asked first, and its block can pay the operator alone. It can stretch this over more blocks: it refuses each share that solves a block as too late, after the next block is there, and sends the block itself. The log then has blocks and no shares, and every block pays the operator. `mine` fails if it finds the block of a refused share in the chain, but only at the end of its run, and only for its own shares. The only remedy today is that miners compare: `audit` in a directory with the file `pool-seen-<port>.json` of another miner fails if the pool shows another log than that miner saw.
 
-**A pool can hold back blocks that miners find.** Nobody is paid for these blocks. The operator loses its part of them too, but gains more if it also mines for itself outside the pool and the pool has much of the network's work. In a test on the local network it did a tenth of the work, sent only its own blocks, and got all coins. The audit said "374 blocks found, 0 in the chain" and reported no fault `[measured, one run]`.
+**A pool cannot hold back blocks that miners find, if the miners have a node.** Without one, nobody else learns of a block that the pool does not send. The operator gains from that if it also mines for itself outside the pool: it then gets nearly all coins, whatever part of the work it does. It can hide it too. It waits with its answer to a share that solves a block until there is a newer block, and says that the share came too late. So the audit also says how many blocks the shares are worth, next to those that were found and those in the chain. By chance alone, much work practically never finds no block (section 8). But an operator can mine alone and honestly in its own pool first, which is paid in full, and hide later blocks behind these. **So a miner without a node has to trust the operator to pass its blocks on.** `pqr-pool mine` always needs one.
 
-**The number of found blocks can be hidden too.** The operator waits with its answer to a share that solves a block until there is a newer block, says that the share came too late, and sends the block to nobody. The log then does not show that it was found. With three miners at once, such an operator got all coins in each of eight runs. It refused 114 of 900 shares, no more than an honest pool, which refused 126 `[measured, eight runs each]`. In the first run the audit said "0 blocks found, 0 in the chain". So it also says how many blocks the shares are worth, there 98.9. By chance alone, so much work practically never finds no block (section 8). And `mine` says how many of the refused shares were blocks.
+**A pool can refuse shares that came in time.** The operator can hold back its answer until there is a newer block, and then say that the share came too late. The miner loses the pay for this share, but not its blocks. In a test in which the operator did this with every share, and worked in the pool meanwhile, it did 66% of the work and got 93% of the coins until `mine` stopped with a fault, in each of eight runs, because of the time that it lost. An operator that waits only 30 milliseconds is not noticed on the local network, where blocks come many times a second. It refused 197 of 900 shares instead of 72, and got 32% of the coins for 27% of the work. On a public network a block comes every two minutes on average, so a wait that is worth it costs far more than a twentieth of the time.
 
-**So compare the worth of the shares with the blocks in the chain.** This proves nothing by itself on the local network. With three miners at once, an honest pool had only 33 of its 170 blocks in the chain, because blocks come faster than new jobs `[measured, one run]`. On a public network nearly all of them should be there. A miner can prevent it by sending its blocks to its own node (section 6), which the test miner does not do.
-
-**The pool chooses the order of the shares on one block.** Nothing shows when a share came. So the operator can keep its own shares back until a block is found, and write them down after all others. Each is then paid by one block more than others, and else by the same number. That number is on average eight if all of the pool's blocks reach the chain, so **the gain is at most an eighth.** If only a part *f* of its blocks reaches the chain, it is 8*f*, and the gain is at most 1/(8*f*) `[computed]`. In a test with all blocks in the chain, the operator did 10.0% of the work and got 11.1% of the coins, and 35.9% for 33.3% `[measured, 800 blocks, one run each]`. With three miners at once on the local network, about one block in six is in the chain. The operator then got 17% of the coins for 11.1% of the work, and 12% without this order. When it also kept each block back for 40 milliseconds, one block in 40 was in the chain, and it got 61% to 63% `[measured, 4,500 shares, three runs each]`. `mine` and the audit report no fault. The worth of the shares, compared with the blocks in the chain, shows it. No audit can close this, because the operator can always say that the share came last.
-
-**A pool can also give out jobs on the block below the tip.** The test miner accepts them, because its node has that block. The miners' blocks then come second at their height, also if the miners send them themselves. In a test on the local network, the operator again did a tenth of the work, only for itself, and got all coins. `mine` reported nothing in 40 runs, and the audit said "350 blocks found, 0 in the chain" `[measured, one run]`.
+**The pool chooses the order of the shares on one block.** Nothing shows when a share came. So the operator can keep its own shares back until a block is found, and write them down after all others. Each is then paid by one block more than others, and else by the same number. That number is on average eight if all of the pool's blocks reach the chain, so **the gain is at most an eighth.** If only a part *f* of its blocks reaches the chain, it is 8*f*, and the gain is at most 1/(8*f*) `[computed]`. In a test with all blocks in the chain, the operator did 10.0% of the work and got 11.1% of the coins, and 35.9% for 33.3% `[measured, 800 blocks, one run each]`. With three miners at once on the local network, about one block in six was in the chain in an earlier version. The operator then got 17% of the coins for 11.1% of the work, and 12% without this order `[measured, 4,500 shares, three runs each, before the miners sent their blocks themselves]`. When it also kept each block back, it got far more, because fewer blocks reached the chain. It cannot do this any more. `mine` and the audit report no fault. No audit can close this, because the operator can always say that the share came last.
 
 ## 8. Miners who hide blocks
 
@@ -213,11 +229,10 @@ What a pool can do is count. Work worth *U* blocks finds no block with a probabi
 **Before the public testnet:**
 
 - **Connections from outside.** It listens only on the same computer, on the node's simple interface, with eight connections. A protocol for remote miners needs encryption, limits for each sender, and new jobs pushed to miners instead of fetched.
-- **Honest refusals.** `mine` calls it a fault if the pool refuses a share as too late while the miner's own node still has the same tip, and it stops at a job on a block that this node does not have. On the local network both use the same node. On a public network a block reaches one of them first now and then. The miner must then wait for the block, and a few such refusals must be allowed. A share for a job that is more than 16 jobs old is refused as well, although the tip is the same. That takes about 80 seconds, which the test miner never needs.
+- **Honest refusals.** `mine` calls it a fault if the pool refuses a share as too late while the miner's own node still has the same tip, or if the block of a refused share is in the chain later. On the local network both use the same node. On a public network a block reaches one of them first now and then, and one of two blocks at the same height can win late. A few such refusals must be allowed. A share for a job that is more than 16 jobs old is refused as well, although the tip is the same. That takes about 80 seconds, which the test miner never needs.
 - **One log for all miners.** A miner cannot tell whether others are shown the same log (section 7). The latest digests must stand where all miners see the same, for example with several people who audit the pool.
-- **Blocks sent by the miner.** The miner's program must send a block that it finds to its own node as well, so that the pool cannot hold it back. **This is not enough alone:** a job can be for a block that no node takes, for example with a time in the future, a wrong transaction or too high a reward. `mine` looks only at the header and the coinbase, and the audit finds no fault either. So the program must first fetch the whole block (`getworkblock`) and have its own node check it, with the time, which `checktemplate` does not compare with the clock.
-- **Jobs on the tip.** The miner's program must refuse a job that stays on an older block than the tip of its own node (section 7). Now and then a job is behind for a moment, so it must ask again first.
-- **Late answers.** A pool can keep its answer to a share until there is a newer block, and then refuse the share (section 1). In a test with six miners at once, it refused 271 to 280 of the 300 shares of each this way. The operator did half of the work and got 90% of the coins, and `mine` reported no fault. An honest pool refused 53 to 71 of 300 `[measured, one run each]`. The miner must treat an answer that takes longer than a few seconds like a refusal without a reason.
+- **The cost of the miner's check.** Its node checks each new job in full, twice: once to learn the time, and once for the job. With a full block this has not been measured. A miner that has seen the transactions before need not check their signatures again.
+- **Miners without a node** must trust the operator to pass their blocks on (section 7). They could send them to several public nodes.
 - **The GPU miner.** `pqr-pool mine` is a small test miner that gives up after 100,000 hashes.
 - **Work for its own transactions.** Miners cannot choose the transactions. A remedy is a job that a miner proposes and the pool only checks for its coinbase, as in Stratum V2's job declaration.
 - **Work measured in hashes.** A share counts as a part of a block at the difficulty of its own job. It must count by its hashes, compared with the difficulty of the block that pays for it. Otherwise an operator can start logs with easy work on old blocks (section 7).
@@ -227,7 +242,7 @@ What a pool can do is count. Work worth *U* blocks finds no block with a probabi
 
 **Smaller limits:**
 
-- If the pool crashes between finding a block and sending it, the block is lost, unless the miner sent it as well.
+- If a miner's program sends a block and the pool crashes before it has the share, the pool finds the block at its next start. It counts as the miner's share only if there is no newer job and the log already names the miner.
 - A reorganization of more than 100 blocks needs a restart of the pool. If the pool's node loses more than 100 blocks, the audit calls the next jobs a fault for good, and only a new log helps.
 - A coinbase with more than about 434 payees leaves no room for the heaviest cluster of waiting transactions (1,875,000), which then waits for a block of somebody else `[computed]`.
 - The first eight blocks' worth of work is shared by fewer people and is therefore paid better.

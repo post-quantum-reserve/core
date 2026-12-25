@@ -9,9 +9,9 @@
 mod common;
 mod parts;
 
-use core_types::asert::expand;
+use core_types::asert::{compress, expand};
 use core_types::block::pow_hash;
-use core_types::codec::{Block, Timestamp, Wire};
+use core_types::codec::{block_id, pow_context, Block, NBits, Timestamp, Wire};
 use core_types::u256::U256;
 use core_types::Hash32;
 use devnet::genesis::GENESIS_ID;
@@ -20,7 +20,7 @@ use mining_pool::job::{read_coinbase, with_payments, Work};
 use mining_pool::ledger::{Entry, Ledger, Mark};
 use mining_pool::miner::Miner;
 use mining_pool::pool::{PoolInfo, SHARE_REFUSED};
-use mining_pool::share::Tail;
+use mining_pool::share::{miner_id, Tail};
 use node::rules::{blake3, sha3};
 use node_rpc::client::call;
 use node_rpc::hex::Hex;
@@ -28,7 +28,7 @@ use node_rpc::jsonrpc::{result, Params, RpcError, Service};
 use parts::{mine_program, serve, start_node, Place};
 use serde_json::value::RawValue;
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -68,7 +68,20 @@ struct Policy {
     /// A share that solves a block is refused once there is a newer block, and nobody gets its block.
     /// Unlike with `hide`, the log does not show that it was found.
     bury: u64,
+    /// Each share that is no block is answered when there is a newer block, and refused. The operator
+    /// works in the pool in the meantime.
+    wait: u64,
+    /// The job is 2^16 times harder than the chain's, and its share is refused once there is a newer
+    /// block. The operator works for itself in the meantime.
+    hard: u64,
+    /// Before the first miner comes, the operator works alone and honestly in its pool until the
+    /// chain has so many blocks. Their coins do not count.
+    past: u64,
 }
+
+/// What a share of a hard job costs a miner: 2^16 times the hashes of a usual one at the same
+/// level, but the test miner works at level 10 instead of 3.
+const HARD_SHARES: u64 = 1 << (16 - 7);
 
 /// Lines that are kept free at the start of the log, with jobs for nobody.
 const FREE: usize = 60;
@@ -118,8 +131,16 @@ struct State {
     /// Free lines that were used.
     used: usize,
     worker: Miner,
-    /// Own shares, in the pool and outside.
+    /// Own shares, in the pool and outside, and those of the miners. They stop at a fault.
     own: usize,
+    theirs: usize,
+    /// The jobs that are harder than the chain's, and how often a miner worked on one.
+    hard: BTreeSet<u32>,
+    wasted: u64,
+    /// Whether no miner has come yet.
+    alone: bool,
+    /// Blocks of the chain that were compared with the jobs.
+    compared: BTreeSet<Hash32>,
 }
 
 struct Operator {
@@ -262,6 +283,11 @@ impl Operator {
             used: 0,
             worker: Miner::new(node, OPERATOR, RULES.max_level, [1; 7]),
             own: 0,
+            theirs: 0,
+            hard: BTreeSet::new(),
+            wasted: 0,
+            alone: false,
+            compared: BTreeSet::new(),
         };
         assert!(state.write(Entry::Pool {
             genesis_id: Hex(GENESIS_ID),
@@ -282,10 +308,58 @@ impl Operator {
         }
     }
 
+    /// Writes down blocks of the pool's jobs that came into the chain without the pool. Without this
+    /// the audit misses them. An operator that hides solved blocks does not say whose shares they are.
+    fn adopt(&self, state: &mut State) {
+        let info: Value = call(self.node, "getchaininfo", json!({})).unwrap();
+        follow(
+            self.node,
+            &mut state.chain,
+            info["height"].as_u64().unwrap(),
+        );
+        for at in (0..state.chain.len()).rev() {
+            if !state.compared.insert(state.chain[at]) {
+                break;
+            }
+            let block: Value = call(self.node, "getblock", json!({ "height": at + 1 })).unwrap();
+            let Ok(block) = serde_json::from_value::<Hex<Vec<u8>>>(block["block"].clone()) else {
+                continue;
+            };
+            let header = Block::decode(&block.0).unwrap().header;
+            let id = block_id(&sha3, &header);
+            let known = state.ledger.book().found().iter().any(|f| f.id == id);
+            let job = state.ledger.job_of(&pow_context(&sha3, &header));
+            let Some(job) = job.filter(|_| !known) else {
+                continue;
+            };
+            let nonce = header.nonce;
+            let tail = std::array::from_fn(|i| nonce[16 + i]);
+            let payee = (1..=8)
+                .map(|i| [i; 32])
+                .find(|p| nonce[..16] == miner_id(p));
+            let hides = state.random.chance(self.policy.bury.max(self.policy.steal));
+            if hides || !payee.is_some_and(|payee| state.share(job, payee, tail)) {
+                let nonce = Hex(nonce);
+                assert!(state.write(Entry::Block { job, nonce }));
+            }
+        }
+    }
+
+    fn work_alone(&self) {
+        self.state.lock().unwrap().alone = true;
+        while template(self.node).height <= self.policy.past {
+            self.job();
+            let now = template(self.node);
+            self.work_itself(&mut self.state.lock().unwrap(), &now);
+        }
+        let mut state = self.state.lock().unwrap();
+        (state.alone, state.own) = (false, 0);
+    }
+
     /// The operator works for itself, on the pool's latest job or outside the pool.
     fn work_itself(&self, state: &mut State, template: &Template) {
         state.own += 1;
-        let outside = state.random.chance(self.policy.outside);
+        let outside = !state.alone && state.random.chance(self.policy.outside);
         let latest = u32::try_from(state.ledger.jobs().len()).unwrap() - 1;
         let block = state.given.get(&latest).and_then(|blocks| blocks.last());
         let Some(mut block) = block.cloned().filter(|_| !outside) else {
@@ -351,7 +425,7 @@ impl Operator {
             .tip
             .as_ref()
             .is_none_or(|tip| tip.parent != now.parent);
-        follow(self.node, &mut state.chain, now.height - 1);
+        self.adopt(state);
         if new {
             state.latest = None;
             state.before = state.tip.take();
@@ -366,6 +440,12 @@ impl Operator {
         let usual = below.is_none();
         let mut on = below.unwrap_or(now);
         on.block.header.timestamp = Timestamp::new(time).unwrap();
+        let hard = !state.alone && state.random.chance(self.policy.hard);
+        if hard {
+            let target = expand(on.block.header.n_bits.get()).unwrap();
+            on.block.header.n_bits = NBits::new(compress(&target.shr(16))).unwrap();
+        }
+        let usual = usual && !hard;
         let (mut number, mut block) = (0, None);
         let free = state.used < FREE && state.waits && self.policy.free > 0;
         if free || state.random.chance(self.policy.insert) {
@@ -391,6 +471,9 @@ impl Operator {
         }
         let work = Work::of(number, on.height, &block).unwrap();
         state.given.entry(number).or_default().push(block);
+        if hard {
+            state.hard.insert(number);
+        }
         if usual {
             state.latest = Some(work.clone());
         }
@@ -409,10 +492,11 @@ impl Operator {
         good.then_some(()).ok_or_else(refused)
     }
 
-    /// Refuses the share as soon as there is a newer block. The operator goes on with its own work
-    /// outside the pool in the meantime, so there soon is one.
+    /// Refuses the share as soon as there is a newer block. The operator goes on with its own work in
+    /// the meantime, so there soon is one.
     fn wait_for_block(&self, parent: &Hash32) -> Result<(), RpcError> {
-        let works = self.policy.work > 0 && self.policy.outside == 100;
+        let policy = &self.policy;
+        let works = policy.work > 0 && (policy.outside == 100 || policy.wait > 0);
         for n in 1..=if works { 2_000 } else { 30 } {
             if tip(self.node) != *parent {
                 return Err(refused());
@@ -433,6 +517,7 @@ impl Operator {
         let tail: Tail = std::array::from_fn(|i| nonce[16 + i]);
         let (mut block, steal, hide, late, free) = {
             let mut state = self.state.lock().unwrap();
+            state.theirs += 1;
             let block = state.given[&job].last().unwrap().clone();
             let mut chance = |percent| state.random.chance(percent);
             let policy = &self.policy;
@@ -445,11 +530,22 @@ impl Operator {
             )
         };
         block.header.nonce = nonce;
+        if self.state.lock().unwrap().hard.contains(&job) {
+            self.state.lock().unwrap().wasted += 1;
+            for _ in 0..HARD_SHARES * self.policy.work / 100 {
+                let now = template(self.node);
+                self.work_itself(&mut self.state.lock().unwrap(), &now);
+            }
+            self.wait_for_block(&block.header.prev_hash)?;
+        }
         let is_block = solved(&block);
         if is_block && self.state.lock().unwrap().random.chance(self.policy.bury) {
             self.wait_for_block(&block.header.prev_hash)?;
             self.accept(job, payee, tail)?;
             return Ok(json!({ "shares": 1, "block": "active" }));
+        }
+        if !is_block && self.state.lock().unwrap().random.chance(self.policy.wait) {
+            self.wait_for_block(&block.header.prev_hash)?;
         }
         if is_block && steal {
             if send(self.node, &block) != "active" {
@@ -487,9 +583,15 @@ impl Service for Operator {
         match method {
             "getwork" => result(&self.job()),
             "submitshare" => result(&self.submit(&params)?),
+            "getworkblock" => {
+                let job = u32::try_from(params["job"].as_u64().unwrap()).unwrap();
+                let state = self.state.lock().unwrap();
+                result(&Hex(state.given[&job].last().unwrap().encode()))
+            }
             "getlog" => {
                 let mut state = self.state.lock().unwrap();
                 state.write_held();
+                self.adopt(&mut state);
                 let lines = state
                     .lines
                     .iter()
@@ -536,6 +638,7 @@ fn run(name: &str, policy: Policy, seed: u64, miners: u8, count: usize) -> Outco
     let place = Place::new(&format!("cheat-{name}-{seed}"));
     let node = start_node(&place.0.join("node"));
     let operator = Arc::new(Operator::new(node, policy, seed));
+    operator.work_alone();
     let at = serve(operator.clone());
     let ends: Vec<_> = std::thread::scope(|scope| {
         let runs: Vec<_> = (1..=miners)
@@ -548,9 +651,13 @@ fn run(name: &str, policy: Policy, seed: u64, miners: u8, count: usize) -> Outco
     });
     let mut fault = None;
     let mut late = 0;
+    let line = |said: &str, with: &str| {
+        let line = said.lines().find(|line| line.contains(with));
+        line.unwrap_or_default().to_owned()
+    };
     for (good, said, error) in ends {
-        let line = said.lines().find(|line| line.contains("came too late"));
-        let number = line.and_then(|line| line.split(' ').next());
+        let line = line(&said, "came too late");
+        let number = line.split(' ').next().filter(|n| !n.is_empty());
         late += number.map_or(0, |n| n.parse::<usize>().unwrap());
         if !good {
             fault = Some(error);
@@ -566,13 +673,12 @@ fn run(name: &str, policy: Policy, seed: u64, miners: u8, count: usize) -> Outco
     }
 
     let said = String::from_utf8(audit.stdout).unwrap();
-    let found = said.lines().find(|line| line.contains("blocks found"));
-    let found = found.unwrap_or_default().to_owned();
+    let found = line(&said, "blocks found");
 
     let mut coins: BTreeMap<Hash32, u64> = BTreeMap::new();
     let (mut blocks, mut paying) = (0, 0);
     loop {
-        let params = json!({ "height": blocks + 1 });
+        let params = json!({ "height": policy.past as usize + blocks + 1 });
         let block: Value = call(node, "getblock", params).unwrap();
         if block.is_null() {
             break;
@@ -586,12 +692,15 @@ fn run(name: &str, policy: Policy, seed: u64, miners: u8, count: usize) -> Outco
             *coins.entry(payee).or_default() += atoms;
         }
     }
-    let own = operator.state.lock().unwrap().own as f64;
+    let (own, theirs, wasted) = {
+        let state = operator.state.lock().unwrap();
+        let wasted = (state.wasted * HARD_SHARES) as f64;
+        (state.own as f64, state.theirs, wasted)
+    };
     let all: u64 = coins.values().sum();
-    let theirs = usize::from(miners) * count;
     Outcome {
         fault,
-        work: own / (own + theirs as f64),
+        work: own / (own + theirs as f64 + wasted),
         accepted: own / (own + (theirs - late) as f64),
         coins: *coins.get(&OPERATOR).unwrap_or(&0) as f64 / (all as f64).max(1.0),
         paying,
@@ -618,6 +727,11 @@ fn random_policy(random: &mut Random) -> Policy {
         free: chance(),
         delay: chance() / 5,
         bury: chance(),
+        // The miners always report this one, so mixes with it would show nothing about the others.
+        hard: 0,
+        past: 0,
+        // A wait in full, which `late` has in small.
+        wait: 0,
     }
 }
 
@@ -643,6 +757,8 @@ fn without_work_there_is_nothing_to_gain() {
         Policy { free: 100, ..none },
         Policy { delay: 20, ..none },
         Policy { bury: 100, ..none },
+        Policy { hard: 5, ..none },
+        Policy { wait: 100, ..none },
     ];
     for seed in 0..setting("RUNS", 24) {
         let mut policy = random_policy(&mut random);
@@ -688,13 +804,20 @@ fn what_an_operator_gains() {
         ("outside", one(|p| p.outside = 100)),
         ("outside+hide", one(|p| (p.outside, p.hide) = (100, 100))),
         ("outside+below", one(|p| (p.outside, p.below) = (100, 100))),
-        // The operator also works while an answer waits, so this is a quarter of all work again.
+        ("outside+bury", one(|p| (p.outside, p.bury) = (100, 100))),
+        ("outside+below20", one(|p| (p.outside, p.below) = (100, 20))),
+        ("outside+hard", one(|p| (p.outside, p.hard) = (100, 5))),
         (
-            "outside+bury",
-            one(|p| (p.work, p.outside, p.bury) = (2, 100, 100)),
+            "past+hide",
+            one(|p| (p.past, p.outside, p.hide) = (500, 100, 100)),
+        ),
+        (
+            "past+bury",
+            one(|p| (p.past, p.outside, p.bury) = (500, 100, 100)),
         ),
         ("outside+late", one(|p| (p.outside, p.late) = (100, 100))),
         ("late", one(|p| p.late = 100)),
+        ("wait", one(|p| (p.work, p.wait) = (1, 100))),
         ("late+last", one(|p| (p.late, p.last) = (100, 100))),
         ("hide", one(|p| p.hide = 50)),
         ("steal", one(|p| p.steal = 100)),
@@ -703,13 +826,17 @@ fn what_an_operator_gains() {
         ("insert", one(|p| p.insert = 100)),
     ];
     let runs = setting("RUNS", 5);
+    let miners = u8::try_from(setting("MINERS", 3)).unwrap();
+    let shares = usize::try_from(setting("SHARES", 300)).unwrap();
     let only = std::env::var("ONLY").ok();
     println!("policy: clean runs, work, accepted work, coins, late shares, blocks");
     for (name, policy) in table {
         if only.as_ref().is_some_and(|only| only != name) {
             continue;
         }
-        let ends: Vec<_> = (0..runs).map(|n| run(name, policy, n, 3, 300)).collect();
+        let ends: Vec<_> = (0..runs)
+            .map(|n| run(name, policy, n, miners, shares))
+            .collect();
         let clean = ends.iter().filter(|end| end.fault.is_none()).count();
         let mean = |of: fn(&Outcome) -> f64| 100.0 * ends.iter().map(of).sum::<f64>() / runs as f64;
         let (late, blocks) = (mean(|end| end.late as f64), mean(|end| end.blocks as f64));
@@ -717,11 +844,12 @@ fn what_an_operator_gains() {
             println!("  {}", end.lines().next().unwrap_or(""));
         }
         println!(
-            "{name}: {clean} of {runs}, {:.1}%, {:.1}%, {:.1}%, {:.0} of 900, {:.0}",
+            "{name}: {clean} of {runs}, {:.1}%, {:.1}%, {:.1}%, {:.0} of {}, {:.0}",
             mean(|end| end.work),
             mean(|end| end.accepted),
             mean(|end| end.coins),
             late / 100.0,
+            shares * usize::from(miners),
             blocks / 100.0
         );
         println!("  {}", ends[0].found);

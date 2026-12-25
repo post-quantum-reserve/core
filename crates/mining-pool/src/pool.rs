@@ -99,6 +99,8 @@ struct State {
     unsent: Vec<Vec<u8>>,
     /// The number of lines after the last job, and the template that it was made from.
     latest: Option<(usize, Vec<u8>)>,
+    /// Who asked for work on this tip, by the start of their nonces.
+    asked: BTreeMap<[u8; 16], Hash32>,
     /// Who asked for work first, also before a new start. Paid while there are no shares.
     first: Option<Hash32>,
     /// The log could not be written, so memory and file may differ.
@@ -344,6 +346,7 @@ impl Pool {
                 compared: BTreeSet::new(),
                 unsent: Vec::new(),
                 latest: None,
+                asked: BTreeMap::new(),
                 first,
                 broken: false,
             }),
@@ -471,6 +474,7 @@ impl Pool {
         state.sync()?;
         if state.parent != template.parent.0 {
             state.live.clear();
+            state.asked.clear();
             state.parent = template.parent.0;
         }
         state.active = active;
@@ -481,8 +485,10 @@ impl Pool {
         Ok(Tried::Done)
     }
 
-    /// Records blocks of the pool's jobs that are in the chain without a share. A miner can send a
-    /// block to the network itself. Its payments are real, so the balances must know them.
+    /// Records blocks of the pool's jobs that are in the chain without a share. A miner sends its
+    /// blocks to its own node as well. Its payments are real, so the balances must know them. If
+    /// there is no newer job yet, the block counts as the share that it is: the share itself may come
+    /// after the block, and would be refused.
     ///
     /// Looks from the tip down to the first block that an earlier call has seen, because such a
     /// block can also lose at first and join the chain later. Returns what it has compared.
@@ -517,8 +523,21 @@ impl Pool {
             let mut state = self.state()?;
             let known = state.ledger.book().found().iter().any(|f| f.id == id);
             if let Some(job) = state.ledger.job_of(&context).filter(|_| !known) {
-                let nonce = Hex(block.header.nonce);
-                state.record(&Entry::Block { job, nonce })?;
+                let nonce = block.header.nonce;
+                let tail: Tail = std::array::from_fn(|i| nonce[16 + i]);
+                let payee = state.asked.get(&nonce[..16]).copied().or_else(|| {
+                    // After a new start, nobody has asked yet.
+                    let mut miners = state.ledger.miners().iter();
+                    miners.find(|payee| miner_id(payee) == nonce[..16]).copied()
+                });
+                let payee = payee.filter(|payee| state.ledger.judge(job, payee, &tail).is_ok());
+                if let Some(payee) = payee {
+                    let miner = state.payee_known(&payee)?;
+                    state.record(&Entry::Share(job, miner, Hex(tail)))?;
+                } else {
+                    let nonce = Hex(nonce);
+                    state.record(&Entry::Block { job, nonce })?;
+                }
                 state.sync()?;
             }
         }
@@ -583,7 +602,7 @@ impl Pool {
         })
     }
 
-    /// The latest job.
+    /// The latest job, on the node's tip if possible. A miner does not work on another one.
     pub fn work(&self, payee: &Hash32) -> Result<Work, PoolError> {
         let start = {
             let mut state = self.state()?;
@@ -595,8 +614,12 @@ impl Pool {
         };
         if start {
             self.refresh()?;
+        } else if matches!(self.up_to_date(), Ok(false)) {
+            // If this fails, the old job goes out, and the next look at the node says why.
+            let _ = self.refresh();
         }
-        let state = self.state()?;
+        let mut state = self.state()?;
+        state.asked.insert(miner_id(payee), *payee);
         let latest = state.live.last_key_value();
         let latest = latest.ok_or(PoolError::Other("there is no job yet"))?;
         Ok(latest.1.work.clone())

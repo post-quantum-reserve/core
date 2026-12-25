@@ -3,29 +3,83 @@
 //! It gives up after a fixed number of hashes, so it is of no use as a real miner (`AGENTS.md` §3
 //! item 5).
 
-use crate::job::Work;
+use crate::job::{Checked, Work};
 use crate::journal::parse;
 use crate::ledger::{Entry, HeaderRest};
 use crate::pool::Accepted;
 use crate::share::{nonce, share_target, tail, Tail};
 use core_types::block::pow_hash;
-use core_types::codec::{block_id, BlockHeader};
+use core_types::codec::{block_id, Block, BlockHeader, Wire};
 use core_types::u256::U256;
 use core_types::Hash32;
 use node::rules::{blake3, sha3};
 use node_rpc::client::{call, CallError};
 use node_rpc::hex::Hex;
 use serde::de::IgnoredAny;
+use serde::Deserialize;
 use serde_json::json;
 use std::collections::BTreeSet;
 use std::net::SocketAddr;
+use std::time::{Duration, Instant};
+
+/// How long a miner waits in all for jobs on its own tip and for answers that refuse a share: this,
+/// and a part of the time it has run. A block reaches the pool's node or the miner's first, so an
+/// honest job can be behind for a moment. A pool that waits for the next block with its answer, to
+/// call the share late, takes much longer.
+const PATIENCE: Duration = Duration::from_secs(5);
+const PATIENCE_PART: u32 = 20;
+
+/// Between two questions for a better job.
+const PAUSE: Duration = Duration::from_millis(20);
+
+/// Seconds that a job's time can be ahead of the miner's node. All nodes refuse 900.
+const AHEAD: u64 = 60;
 
 /// Hashes for one share. The test network needs 15 for a whole block.
 const TRIES: u64 = 100_000;
 
+#[derive(Deserialize)]
+struct ChainInfo {
+    tip: Hex<Hash32>,
+}
+
+#[derive(Deserialize)]
+struct Template {
+    block: Hex<Vec<u8>>,
+}
+
+#[derive(Deserialize)]
+struct CheckedBlock {
+    valid: bool,
+}
+
+#[derive(Deserialize)]
+struct Submitted {
+    status: String,
+}
+
+fn tip(node: SocketAddr) -> Result<Hash32, String> {
+    let info: Result<ChainInfo, _> = call(node, "getchaininfo", json!({}));
+    info.map(|info| info.tip.0).map_err(|e| e.to_string())
+}
+
+fn send(node: SocketAddr, block: &Block) -> Result<(), String> {
+    let params = json!({ "block": Hex(block.encode()) });
+    let sent: Submitted = call(node, "submitblock", params).map_err(|e| e.to_string())?;
+    // Another block can have come first.
+    if ["active", "side_branch"].contains(&sent.status.as_str()) {
+        return Ok(());
+    }
+    Err(format!(
+        "your node did not take a solved block: {}",
+        sent.status
+    ))
+}
+
 pub struct Miner {
     pub pool: SocketAddr,
-    /// The miner's own node. If it is set, the miner works only on blocks that this node has.
+    /// The miner's own node. If it is set, the miner works only on blocks that this node would take
+    /// next, and sends it each one that it solves. So a pool cannot keep them out of the chain.
     pub node: Option<SocketAddr>,
     pub payee: Hash32,
     /// The level to work at, if the target allows it. A lower one gives fewer and larger shares.
@@ -34,9 +88,13 @@ pub struct Miner {
     pub machine: [u8; 7],
     /// The block that the last job was on.
     pub parent: Hash32,
-    /// The last share's block, if it solved one.
-    pub solved: Option<Hash32>,
     counter: u64,
+    /// The last job that the miner's node accepted.
+    good: Option<(HeaderRest, Block)>,
+    started: Option<Instant>,
+    waited: Duration,
+    /// Solved blocks whose shares the pool did not accept.
+    refused: Vec<(Hash32, (u32, Tail))>,
     /// What the pool asked for and accepted. [`Miner::check_log`] looks for it.
     jobs: BTreeSet<(u32, HeaderRest)>,
     shares: BTreeSet<(u32, Tail)>,
@@ -51,37 +109,32 @@ impl Miner {
             level,
             machine,
             parent: [0; 32],
-            solved: None,
             counter: 0,
+            good: None,
+            started: None,
+            waited: Duration::ZERO,
+            refused: Vec::new(),
             jobs: BTreeSet::new(),
             shares: BTreeSet::new(),
         }
     }
 
-    /// The latest job, and why this miner should not work on it, if so.
+    /// The pool's latest job.
     pub fn work(&self) -> Result<Work, CallError> {
         let params = json!({ "locking_digest": Hex(self.payee) });
         call(self.pool, "getwork", params)
     }
 
-    /// Gets a job, finds one share for it and sends it.
+    /// Gets a job, finds one share for it and sends it. If the share solves the block, the miner's
+    /// own node gets the block at the same time, whatever the pool does.
     pub fn step(&mut self) -> Result<Accepted, String> {
-        let work = self.work().map_err(|e| e.to_string())?;
-        let checked = work
-            .check()
-            .map_err(|e| format!("the pool's job is wrong: {e}"))?;
-        self.parent = checked.header.prev_hash;
-        self.solved = None;
-        if !self.parent_known()? {
-            return Err("the pool's job is on a block that your node does not have".into());
-        }
+        let (work, checked, block) = self.job()?;
         let found = self.search(&checked.header, &checked.target);
         let nonce = found.ok_or("the target is too hard for this test miner")?;
         let mut header = checked.header;
         header.nonce = nonce;
         let hash = pow_hash(&sha3, &blake3, &header);
         let solves = U256::from_be_bytes(&hash) <= checked.target;
-        self.solved = solves.then(|| block_id(&sha3, &header));
         // A pool could give out two jobs under one number, so both are kept.
         self.jobs.insert((work.job, work.header.0));
         let share = json!({
@@ -89,17 +142,110 @@ impl Miner {
             "locking_digest": Hex(self.payee),
             "nonce": Hex(nonce),
         });
-        let accepted = call(self.pool, "submitshare", share).map_err(|e| e.to_string())?;
-        self.shares
-            .insert((work.job, std::array::from_fn(|i| nonce[16 + i])));
-        Ok(accepted)
+        let own = self.node.zip(block).filter(|_| solves);
+        let asked = Instant::now();
+        let (sent, accepted) = std::thread::scope(|scope| {
+            let sent = own.map(|(node, mut block)| {
+                block.header.nonce = nonce;
+                scope.spawn(move || send(node, &block))
+            });
+            let accepted = call(self.pool, "submitshare", share).map_err(|e| e.to_string());
+            let failed = |_| Err("your node did not get a solved block".to_owned());
+            let sent = sent.map_or(Ok(()), |sent| sent.join().unwrap_or_else(failed));
+            (sent, accepted)
+        });
+        let share = (work.job, std::array::from_fn(|i| nonce[16 + i]));
+        if accepted.is_ok() {
+            self.shares.insert(share);
+            sent?;
+            return accepted;
+        }
+        if solves {
+            self.refused.push((block_id(&sha3, &header), share));
+        }
+        sent?;
+        self.wasted(asked)?;
+        accepted
     }
 
-    /// Whether the job is on a block of the miner's own chain. A pool could otherwise keep a block
-    /// back and give out jobs on it. Each refusal would look late, and nobody could check yet what
-    /// the jobs pay.
-    fn parent_known(&self) -> Result<bool, String> {
-        self.in_chain(&self.parent)
+    /// A job to work on. With a node, it is one whose block this node would take next. The miner asks
+    /// again for a while if the pool's jobs are on another block than the tip.
+    fn job(&mut self) -> Result<(Work, Checked, Option<Block>), String> {
+        self.started.get_or_insert_with(Instant::now);
+        loop {
+            let asked = Instant::now();
+            let work = self.work().map_err(|e| e.to_string())?;
+            let checked = work
+                .check()
+                .map_err(|e| format!("the pool's job is wrong: {e}"))?;
+            self.parent = checked.header.prev_hash;
+            let Some(node) = self.node else {
+                return Ok((work, checked, None));
+            };
+            if let Some(block) = self.accepted_by(node, &work, checked.header.timestamp.get())? {
+                return Ok((work, checked, Some(block)));
+            }
+            std::thread::sleep(PAUSE);
+            self.wasted(asked)?;
+        }
+    }
+
+    /// Counts the time since `asked` as lost because of the pool.
+    fn wasted(&mut self, asked: Instant) -> Result<(), String> {
+        self.waited += asked.elapsed();
+        let run = self.started.map_or(Duration::ZERO, |at| at.elapsed());
+        if self.waited > PATIENCE + run / PATIENCE_PART {
+            let message =
+                "the pool cost this miner too much time, with jobs that are not on the tip \
+                           of your node or with late refusals";
+            return Err(message.into());
+        }
+        Ok(())
+    }
+
+    /// The job's whole block, if the miner's node would take it next. `None` if it is on another
+    /// block than the node's tip, or if the pool has a newer job. The node checks what the header
+    /// does not show: the difficulty, the transactions and the reward.
+    fn accepted_by(
+        &mut self,
+        node: SocketAddr,
+        work: &Work,
+        time: u64,
+    ) -> Result<Option<Block>, String> {
+        let failed = |e: CallError| e.to_string();
+        if tip(node)? != self.parent {
+            return Ok(None);
+        }
+        if let Some((_, block)) = self.good.as_ref().filter(|good| good.0 == work.header.0) {
+            return Ok(Some(block.clone()));
+        }
+        let params = json!({ "job": work.job });
+        let whole: Option<Hex<Vec<u8>>> =
+            call(self.pool, "getworkblock", params).map_err(failed)?;
+        let Some(whole) = whole else {
+            return Ok(None);
+        };
+        if whole.0.get(32..144) != Some(&work.header.0[..]) {
+            return Err("the pool's block is not the one of its job".into());
+        }
+        let block = Block::decode(&whole.0).map_err(|_| "the pool's block does not decode")?;
+        let params = json!({ "locking_digest": Hex(self.payee) });
+        let own: Template = call(node, "getblocktemplate", params).map_err(failed)?;
+        let own = Block::decode(&own.block.0).map_err(|_| "your node's block does not decode")?;
+        // The check does not look at the clock, and a block from the future is refused at first.
+        if time > own.header.timestamp.get().saturating_add(AHEAD) {
+            return Err("the time of the pool's job is ahead of your node's".into());
+        }
+        let params = json!({ "block": whole });
+        let checked: CheckedBlock = call(node, "checktemplate", params).map_err(failed)?;
+        if !checked.valid {
+            if tip(node)? != self.parent {
+                return Ok(None);
+            }
+            return Err("your node refuses the block of the pool's job".into());
+        }
+        self.good = Some((work.header.0, block.clone()));
+        Ok(Some(block))
     }
 
     /// Whether a block is in the chain of the miner's own node. Without a node, nobody can say no.
@@ -115,11 +261,13 @@ impl Miner {
 
     /// Whether the pool's log has every job that this miner worked on, and every share that was
     /// accepted. Only a miner can know this: a pool that hides a job hides what its block pays.
-    pub fn check_log(&self, log: &str) -> Result<(), String> {
+    /// Gives the solved blocks whose shares are not in the log.
+    pub fn check_log(&self, log: &str) -> Result<Vec<Hash32>, String> {
         if log.is_empty() {
             return Err("the pool's log is empty".into());
         }
         let (mut jobs, mut shares) = (self.jobs.clone(), self.shares.clone());
+        let mut refused = self.refused.clone();
         let (mut number, mut payees) = (0, Vec::new());
         for line in log.lines() {
             match parse(line).map_err(|e| format!("the pool's log: {e}"))? {
@@ -131,13 +279,14 @@ impl Miner {
                 Entry::Share(job, miner, tail) => {
                     if payees.get(miner as usize) == Some(&self.payee) {
                         shares.remove(&(job, tail.0));
+                        refused.retain(|(_, share)| *share != (job, tail.0));
                     }
                 }
                 Entry::Pool { .. } | Entry::Block { .. } => {}
             }
         }
         if jobs.is_empty() && shares.is_empty() {
-            return Ok(());
+            return Ok(refused.into_iter().map(|(block, _)| block).collect());
         }
         let (jobs, shares) = (jobs.len(), shares.len());
         Err(format!(

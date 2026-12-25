@@ -152,7 +152,7 @@ fn mine(to: &str, count: u16, port: u16, node: u16) -> Result<()> {
     let mut miner = Miner::new(local(port), payee, Rules::DEFAULT.max_level, machine);
     miner.node = Some(local(node));
     let (mut shares, mut blocks, mut problem) = (0, 0, None);
-    let (mut late, mut refused, mut solved) = (0, 0, Vec::new());
+    let (mut late, mut refused) = (0, 0);
     for _ in 0..count {
         match miner.step() {
             Ok(accepted) => {
@@ -164,7 +164,6 @@ fn mine(to: &str, count: u16, port: u16, node: u16) -> Result<()> {
                 let info: ChainInfo = call(local(node), "getchaininfo", json!({}))?;
                 late += 1;
                 refused += usize::from(info.tip.0 == miner.parent);
-                solved.extend(miner.solved);
             }
             // The log is still checked: a pool that hides a job could answer with an error.
             Err(e) => {
@@ -175,16 +174,14 @@ fn mine(to: &str, count: u16, port: u16, node: u16) -> Result<()> {
     }
     println!(
         "Found {shares} share(s), {blocks} of them blocks.\n\
-         {late} more came too late, says the pool, {} of them blocks. It does not pay for them.",
-        solved.len()
+         {late} more came too late, says the pool. It does not pay for them."
     );
     let copy = Copied::get(port, node)?;
-    miner.check_log(&copy.log)?;
+    let unpaid = miner.check_log(&copy.log)?;
     println!("The pool's log has all of them, and every job.");
     // The same copy. A pool could show this miner another log than the auditors.
     judge(&copy, port, node)?;
-    // Asked at the end: a pool can also send the block after its answer.
-    for block in &solved {
+    for block in &unpaid {
         if miner.in_chain(block)? {
             let message = "The pool refused a share as out of date, but its block is in the chain.";
             return Err(message.into());
