@@ -532,6 +532,51 @@ fn mined(f: &Value, height: u32, txs: &[Tx]) -> (Fake, Vec<Header>) {
     (l, chain)
 }
 
+/// §3.1: an honest sync, then a server that withholds the newest two days of
+/// blocks while the phone clock is set back to its tip, with Start over (no
+/// stored headers). Everything about that sync is right but its age.
+#[test]
+fn withheld_blocks_and_a_clock_set_back_date_no_record() {
+    const PAYEE: &str = "bcrt1qrp33g0q5c5txsp9arysrx4k6zdkfs4nce4xj0gdcccefvpysxf3qzf4jry";
+    let f = fixture();
+    let t = now(&f);
+    let (mut honest, headers) = mined(&f, 400, &[]);
+    let mut state = f["servers"]["A"].clone();
+    state["headers"] = headers[..=100].iter().map(|h| hex(&h.serialize())).collect();
+    (state["txs"], state["merkle"], state["history"]) = (json!({}), json!({}), json!({}));
+    let back = u64::from(headers[100].time) + 600;
+    assert_eq!(t - back, 300 * 600, "two days and two hours");
+
+    let import = |a: &mut App, l: &mut Fake, now: u64| {
+        let r = sync(l, &plan(a), &settings(), None, now);
+        assert_eq!(r["result"], "ok", "{r}");
+        let c = a.chain(&r["chain"].to_string(), now).unwrap();
+        assert_eq!(a.observe_chain(&mut Yes, &c, now)["result"], "ok");
+        c
+    };
+    let withholding = || {
+        let mut l = Fake::new(&f, "A");
+        l.server = FakeServer::new(&state);
+        l
+    };
+    let add = |a: &mut App, c: &aegis_jni::codec::ChainInput, now: u64| {
+        a.add_payee(&mut Yes, "Bob", PAYEE, Method::Scanned, 86_400, now, c.chain.mtp, c.highest_used)
+    };
+
+    // A phone that never synced before cannot tell.
+    let mut fresh = app(Network::Regtest);
+    let c = import(&mut fresh, &mut withholding(), back);
+    assert_eq!(add(&mut fresh, &c, back)["result"], "ok");
+    // One that did refuses, and works again with the honest server and clock.
+    let mut a = app(Network::Regtest);
+    import(&mut a, &mut honest, t);
+    let c = import(&mut a, &mut withholding(), back);
+    assert_eq!(add(&mut a, &c, back)["error"], "ClockBehind");
+    assert!(a.state.payees.is_empty());
+    let c = import(&mut a, &mut mined(&f, 400, &[]).0, t);
+    assert_eq!(add(&mut a, &c, t)["result"], "ok");
+}
+
 #[test]
 fn many_tiny_confirmed_payments_cannot_fill_the_phone() {
     let f = fixture();

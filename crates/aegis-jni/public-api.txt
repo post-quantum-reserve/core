@@ -4,6 +4,7 @@ pub struct aegis_jni::app::App
 pub aegis_jni::app::App::backup: core::option::Option<aegis_jni::codec::BackupRecord>
 pub aegis_jni::app::App::enroll: core::option::Option<aegis_jni::codec::EnrollRecord>
 pub aegis_jni::app::App::extras: alloc::vec::Vec<aegis_jni::codec::Extra>
+pub aegis_jni::app::App::latest_seen: u64
 pub aegis_jni::app::App::public_keys: alloc::vec::Vec<aegis_check::rules::Bytes>
 pub aegis_jni::app::App::signed_nonces: alloc::vec::Vec<aegis_check::signed::SignedNonce>
 pub aegis_jni::app::App::state: aegis_check::state::State
@@ -180,7 +181,8 @@ pub fn aegis_jni::codec::config_encode(&aegis_jni::codec::Config) -> alloc::vec:
 pub fn aegis_jni::codec::hex(&[u8]) -> alloc::string::String
 pub fn aegis_jni::codec::ledger_backup(&[u8]) -> aegis_jni::codec::R<core::option::Option<aegis_jni::codec::BackupRecord>>
 pub fn aegis_jni::codec::ledger_decode(&[u8]) -> aegis_jni::codec::R<aegis_jni::codec::Ledger>
-pub fn aegis_jni::codec::ledger_encode(&[aegis_check::state::ApprovalRecord], &[aegis_check::rules::Txid], &[aegis_check::rules::Bytes], &[aegis_jni::codec::Extra], core::option::Option<&aegis_jni::codec::BackupRecord>, &[aegis_check::rules::Bytes], &[aegis_check::signed::SignedNonce]) -> alloc::vec::Vec<u8>
+pub fn aegis_jni::codec::ledger_encode(&[aegis_check::state::ApprovalRecord], &[aegis_check::rules::Txid], &[aegis_check::rules::Bytes], &[aegis_jni::codec::Extra], core::option::Option<&aegis_jni::codec::BackupRecord>, &[aegis_check::rules::Bytes], &[aegis_check::signed::SignedNonce], u64) -> alloc::vec::Vec<u8>
+pub fn aegis_jni::codec::ledger_latest_seen(&[u8]) -> aegis_jni::codec::R<u64>
 pub fn aegis_jni::codec::ledger_public_keys(&[u8]) -> aegis_jni::codec::R<alloc::vec::Vec<aegis_check::rules::Bytes>>
 pub fn aegis_jni::codec::ledger_signed_nonces(&[u8]) -> aegis_jni::codec::R<alloc::vec::Vec<aegis_check::signed::SignedNonce>>
 pub fn aegis_jni::codec::method_parse(&str) -> aegis_jni::codec::R<aegis_check::state::Method>

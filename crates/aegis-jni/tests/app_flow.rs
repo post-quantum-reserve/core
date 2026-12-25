@@ -1387,6 +1387,134 @@ fn a_phone_clock_far_ahead_of_the_chain_is_refused() {
     assert_eq!(r["result"], "ok", "{r}");
 }
 
+/// BIP 350's P2TR example, as a second address of Alice.
+const ALICE_TOO: &str = "bc1p0xlxvlhemja6c4dqv22uapctqupfhlxm9h8z3k2e72q4k9hcz7vqzk5jj0";
+
+/// The records that carry a date, each as the owner would make it with the
+/// phone clock at `now` and the synced median time past at `mtp`.
+fn date_records(app: &mut App, m: &mut Mem, now: u64, mtp: u64) -> [Value; 4] {
+    let mut c = chain(now);
+    c.chain.mtp = mtp;
+    let loosen = parse_setting(r#"{"kind": "fee_rate_cap", "value": 80}"#).unwrap();
+    [
+        app.add_payee(m, "Bob", BOB, Method::Scanned, DAY, now, mtp, UNUSED),
+        app.add_payee(m, "Alice", ALICE_TOO, Method::Scanned, DAY, now, mtp, UNUSED),
+        app.set_rule(m, loosen, now, mtp),
+        app.confirm(m, &wallet_psbt(ALICE_SCRIPT, 5_000, 161).0, &c, now, None),
+    ]
+}
+
+#[test]
+fn a_clock_set_back_with_a_server_that_withholds_blocks_dates_nothing() {
+    // Two days back: a cooling-off, a hold or a loosening dated then is over now.
+    let back = NOW - 2 * DAY;
+    // The two agree, so without an earlier sync the phone cannot tell.
+    let (mut app, mut m) = enrolled();
+    assert_eq!(app.observe_chain(&mut m, &chain(back), back)["result"], "ok");
+    for r in date_records(&mut app, &mut m, back, back - 3600) {
+        assert!(r["result"] == "ok" || r["result"] == "show", "{r}");
+    }
+
+    let (mut app, mut m) = enrolled();
+    assert_eq!(app.observe_chain(&mut m, &chain(NOW), NOW)["result"], "ok");
+    // The record outlives a restart and the old snapshot's import.
+    let mut app = reopen(&m);
+    assert_eq!(app.observe_chain(&mut m, &chain(back), back)["result"], "ok");
+    let before = app.state.clone();
+    let writes = m.writes.len();
+    for r in date_records(&mut app, &mut m, back, back - 3600) {
+        assert_eq!(r["error"], "ClockBehind", "{r}");
+        assert!(r["message"].as_str().unwrap().contains("Check the date and time"), "{r}");
+    }
+    assert_eq!((&app.state, m.writes.len()), (&before, writes), "nothing was recorded");
+    // Tightening a rule and removing a payee date nothing and still work.
+    let tight = parse_setting(r#"{"kind": "payment_cap", "value": 1000}"#).unwrap();
+    assert_eq!(app.set_rule(&mut m, tight, back, back - 3600)["result"], "ok");
+    assert_eq!(app.remove_payee(&mut m, "Alice", back)["result"], "ok");
+}
+
+#[test]
+fn a_record_may_be_dated_at_the_latest_time_seen_but_not_before() {
+    let (mut app, mut m) = enrolled();
+    assert_eq!(app.observe_chain(&mut m, &chain(NOW), NOW)["result"], "ok");
+    let seen = NOW - 3600;
+    for r in date_records(&mut app, &mut m, seen - 1, seen - 1) {
+        assert_eq!(r["error"], "ClockBehind", "{r}");
+    }
+    for r in date_records(&mut app, &mut m, seen, seen) {
+        assert!(r["result"] == "ok" || r["result"] == "show", "{r}");
+    }
+}
+
+#[test]
+fn records_dated_before_a_later_sync_stop_no_later_change() {
+    let (mut app, mut m) = enrolled();
+    let then = NOW - 2 * 3600;
+    for r in date_records(&mut app, &mut m, then, then) {
+        assert!(r["result"] == "ok" || r["result"] == "show", "{r}");
+    }
+    assert_eq!(app.observe_chain(&mut m, &chain(NOW), NOW)["result"], "ok");
+    assert!(app.latest_seen > then && app.state.pending.len() == 1);
+    let tight = parse_setting(r#"{"kind": "payment_cap", "value": 1000}"#).unwrap();
+    assert_eq!(app.set_rule(&mut m, tight, NOW, NOW - 3600)["result"], "ok");
+}
+
+#[test]
+fn a_reorganization_that_lowers_the_median_time_stops_nothing() {
+    let (mut app, mut m) = enrolled();
+    assert_eq!(app.observe_chain(&mut m, &chain(NOW), NOW)["result"], "ok");
+    // A minute later the median time past is half an hour lower.
+    let (now, mtp) = (NOW + 60, NOW - 5400);
+    let mut c = chain(now);
+    c.chain.mtp = mtp;
+    assert_eq!(app.observe_chain(&mut m, &c, now)["result"], "ok");
+    for r in date_records(&mut app, &mut m, now, mtp) {
+        assert!(r["result"] == "ok" || r["result"] == "show", "{r}");
+    }
+}
+
+#[test]
+fn a_server_with_blocks_from_the_future_does_not_lock_the_owner_out() {
+    let (mut app, mut m) = enrolled();
+    let mut c = chain(NOW);
+    c.chain.mtp = NOW + 3650 * DAY;
+    assert_eq!(app.observe_chain(&mut m, &c, NOW)["result"], "ok");
+    let mut app = reopen(&m);
+    // Back on an honest server, the clock never having been wrong.
+    let now = NOW + 60;
+    assert_eq!(app.observe_chain(&mut m, &chain(now), now)["result"], "ok");
+    for r in date_records(&mut app, &mut m, now, now - 3600) {
+        assert!(r["result"] == "ok" || r["result"] == "show", "{r}");
+    }
+}
+
+#[test]
+fn the_latest_time_seen_is_written_once_and_read_strictly() {
+    let (mut app, mut m) = enrolled();
+    // A write that fails is not remembered, so the next import tries again.
+    m.fail = true;
+    assert_eq!(app.observe_chain(&mut m, &chain(NOW), NOW)["result"], "error");
+    assert_eq!(app.latest_seen, 0);
+    m.fail = false;
+    assert_eq!(app.observe_chain(&mut m, &chain(NOW), NOW)["result"], "ok");
+    let writes = m.writes.len();
+    assert_eq!(app.observe_chain(&mut m, &chain(NOW), NOW)["result"], "ok");
+    assert_eq!(app.observe_chain(&mut m, &chain(NOW - DAY), NOW)["result"], "ok");
+    assert_eq!(m.writes.len(), writes, "nothing later, nothing written");
+    let (c, changed, l) = m.last();
+    assert!(!changed, "it needs no unlock");
+    let c: Value = serde_json::from_slice(c).unwrap();
+    let mut l: Value = serde_json::from_slice(l).unwrap();
+    assert_eq!(l["latest_seen"], NOW - 3600);
+    for bad in [serde_json::json!(-1), serde_json::json!("1"), Value::Null] {
+        l["latest_seen"] = bad;
+        assert!(open_docs(&c, &l).is_err(), "{l}");
+    }
+    // A ledger from before the record.
+    l.as_object_mut().unwrap().remove("latest_seen");
+    assert_eq!(open_docs(&c, &l).unwrap().latest_seen, 0);
+}
+
 #[test]
 fn the_view_settles_a_loosening_only_once_both_clocks_pass() {
     let (mut app, mut m) = enrolled();
@@ -1899,6 +2027,8 @@ fn a_key_is_recorded_as_public_only_on_lasting_evidence() {
     };
     // Invented, with no key: it shows while listed, and leaves no trace.
     let (mut app, mut m) = enrolled();
+    // The time of this snapshot is on record already (§3.1).
+    assert_eq!(app.observe_chain(&mut m, &before, NOW)["result"], "ok");
     let writes = m.writes.len();
     let invented = history(NOW, &[&funding], &[&spend(&["3000"])]);
     assert_eq!(split(&app, &invented), (60_000, 40_000));

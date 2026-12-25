@@ -808,6 +808,19 @@ pub fn ledger_signed_nonces(b: &[u8]) -> R<Vec<SignedNonce>> {
     Ok(list)
 }
 
+/// The latest time a chain snapshot proved to this phone (§3.1). A ledger
+/// written before it was kept has no such field and reads as 0; the next sync
+/// fills it.
+pub fn ledger_latest_seen(b: &[u8]) -> R<u64> {
+    let v: Value = serde_json::from_slice(b).map_err(|e| format!("ledger: {e}"))?;
+    let o = obj(&v, "ledger")?;
+    if !o.contains_key("latest_seen") {
+        return Ok(0);
+    }
+    u64_of(o, "latest_seen")
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn ledger_encode(
     approvals: &[ApprovalRecord],
     spent: &[Txid],
@@ -816,6 +829,7 @@ pub fn ledger_encode(
     backup: Option<&BackupRecord>,
     public_keys: &[Bytes],
     signed_nonces: &[SignedNonce],
+    latest_seen: u64,
 ) -> Vec<u8> {
     json!({
         "v": LEDGER_VERSION,
@@ -829,6 +843,7 @@ pub fn ledger_encode(
         "backup": backup.map(backup_json),
         "public_keys": public_keys.iter().map(|s| hex(s)).collect::<Vec<_>>(),
         "signed_nonces": signed_nonces.iter().map(|n| hex(&[n.nonce, n.digest].concat())).collect::<Vec<_>>(),
+        "latest_seen": latest_seen,
     })
     .to_string()
     .into_bytes()
