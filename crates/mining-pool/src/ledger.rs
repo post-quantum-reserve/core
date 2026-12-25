@@ -198,6 +198,11 @@ impl Ledger {
         self.heads.first()
     }
 
+    /// The digest after each number of shares. Empty before the first line.
+    pub fn heads(&self) -> &[Hash32] {
+        &self.heads
+    }
+
     /// What a block says that pays for the first `shares` shares.
     pub fn mark(&self, shares: usize) -> Option<Mark> {
         Some(Mark {

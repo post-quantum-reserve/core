@@ -1072,8 +1072,9 @@ fn a_hidden_job_cannot_borrow_a_number() {
 
 const VICTIM: Hash32 = [0x99; 32];
 
-/// Runs `pqr-pool mine` for three shares. Returns whether it succeeds, and what it prints.
-fn run_miner(pool: SocketAddr, node: SocketAddr) -> (bool, String, String) {
+/// Runs `pqr-pool mine` for three shares in the directory. Returns whether it succeeds, and what it
+/// prints.
+fn run_miner(pool: SocketAddr, node: SocketAddr, dir: &Path) -> (bool, String, String) {
     let address = wallet::text::Address {
         network: wallet::keys::Network::Regtest,
         locking_digest: VICTIM,
@@ -1082,7 +1083,8 @@ fn run_miner(pool: SocketAddr, node: SocketAddr) -> (bool, String, String) {
     let mut program = std::process::Command::new(env!("CARGO_BIN_EXE_pqr-pool"));
     program
         .args(["mine", &address.to_string(), "3"])
-        .args(ports);
+        .args(ports)
+        .current_dir(dir);
     let out = program.output().unwrap();
     let text = |bytes: Vec<u8>| String::from_utf8(bytes).unwrap();
     (out.status.success(), text(out.stdout), text(out.stderr))
@@ -1093,10 +1095,10 @@ fn run_miner(pool: SocketAddr, node: SocketAddr) -> (bool, String, String) {
 fn a_miner_checks_the_log_after_an_error() {
     let net = network("error");
     let pool = two_faced(&net, true);
-    let (good, _, fault) = run_miner(pool, net.node);
+    let (good, _, fault) = run_miner(pool, net.node, &net.place.0);
     assert!(!good && fault.contains("lacks 1 job(s)"), "{fault}");
     // With nothing hidden, the error itself remains.
-    let (good, said, fault) = run_miner(pool, net.node);
+    let (good, said, fault) = run_miner(pool, net.node, &net.place.0);
     assert!(said.contains("every job pays what the log says"), "{said}");
     assert!(!good && fault.contains("something failed"), "{fault}");
 }
@@ -1182,7 +1184,7 @@ fn a_miner_audits_its_own_copy_of_the_log() {
         hidden,
         shown: AtomicBool::new(false),
     }));
-    let (good, said, fault) = run_miner(two, node);
+    let (good, said, fault) = run_miner(two, node, &net.place.0);
     assert!(
         said.contains("The pool's log has all of them"),
         "{said}{fault}"
@@ -1195,7 +1197,7 @@ fn a_miner_audits_its_own_copy_of_the_log() {
     assert_eq!(net.audit().faults, [""; 0]);
 
     // From the honest pool, the same program finds nothing wrong.
-    let (good, _, fault) = run_miner(net.at, node);
+    let (good, _, fault) = run_miner(net.at, node, &net.place.0);
     assert!(good, "{fault}");
 }
 
@@ -1303,8 +1305,95 @@ fn a_block_can_come_while_the_log_is_copied() {
     net.mine(&mut miners, 3);
     let height = chain_height(net.node).unwrap();
     net.mine(&mut miners, 1);
-    miners[0].step().unwrap();
+    // No block, so that the last job stays the one for block 5.
+    let work = miners[0].work().unwrap();
+    let nonce = no_block(&mut miners[0], &work);
+    net.submit(work.job, [1; 32], nonce).unwrap();
     let report = audit(RULES, &net.log(), net.node, height).unwrap();
     assert_eq!((report.log_height, report.chain_height), (5, 3));
     assert_eq!(report.faults, [""; 0]);
+}
+
+/// One address for a pool that can be replaced, and that can refuse every share as late.
+struct Swapped {
+    pool: Mutex<Arc<Pool>>,
+    refuse: AtomicBool,
+}
+
+impl Service for Swapped {
+    fn call(&self, method: &str, params: Params<'_>) -> Result<Box<RawValue>, RpcError> {
+        if method == "submitshare" && self.refuse.load(Ordering::SeqCst) {
+            let late = Fault::Stale.to_string();
+            return Err(RpcError::new(SHARE_REFUSED, late));
+        }
+        let pool = self.pool.lock().unwrap().clone();
+        pool.call(method, params)
+    }
+}
+
+/// After a miner's run, the pool goes on from its log of before, without the miner's shares. That
+/// log has no fault, and only who has seen the other one can notice.
+#[test]
+fn a_miner_remembers_the_log() {
+    let net = network("other-log");
+    let mut miners: Vec<_> = (1..=2).map(|i| net.miner([i; 32], 3)).collect();
+    net.mine(&mut miners, 3);
+    let copy = net.place.0.join("copy");
+    std::fs::create_dir(&copy).unwrap();
+    std::fs::write(copy.join(LOG_NAME), net.log()).unwrap();
+
+    let swapped = Arc::new(Swapped {
+        pool: Mutex::new(net.pool.clone()),
+        refuse: AtomicBool::new(false),
+    });
+    let at = serve(swapped.clone());
+    for _ in 0..2 {
+        let (good, said, fault) = run_miner(at, net.node, &net.place.0);
+        assert!(good, "{said}{fault}");
+    }
+    let digest = Hex(*parse_all(&net.log()).heads().last().unwrap());
+    let digest = json!(digest).as_str().unwrap().to_owned();
+    let (_, said, _) = run_miner(at, net.node, &net.place.0);
+    assert!(!said.contains(&digest), "three more shares");
+
+    let other = Arc::new(Pool::open(&copy, net.node, RULES).unwrap());
+    *swapped.pool.lock().unwrap() = other;
+    let (good, said, fault) = run_miner(at, net.node, &net.place.0);
+    assert!(said.contains("every job pays what the log says"), "{said}");
+    assert!(!good && fault.contains("another log"), "{fault}");
+    // It does not get used to the new one.
+    let (good, _, fault) = run_miner(at, net.node, &net.place.0);
+    assert!(!good && fault.contains("another log"), "{fault}");
+    // Somebody who sees it for the first time finds nothing.
+    let elsewhere = net.place.0.join("elsewhere");
+    std::fs::create_dir(&elsewhere).unwrap();
+    let (good, _, fault) = run_miner(at, net.node, &elsewhere);
+    assert!(good, "{fault}");
+    // With the first log, all is well again.
+    *swapped.pool.lock().unwrap() = net.pool.clone();
+    let (good, _, fault) = run_miner(at, net.node, &net.place.0);
+    assert!(good, "{fault}");
+}
+
+fn parse_all(log: &str) -> Ledger {
+    let mut ledger = Ledger::new(&GENESIS_ID, RULES);
+    for line in log.lines() {
+        ledger.apply(&parse(line).unwrap()).unwrap();
+    }
+    ledger
+}
+
+/// A pool says that every share came too late, although there is no newer block.
+#[test]
+fn a_miner_counts_refused_shares() {
+    let net = network("refusals");
+    net.mine(&mut [net.miner([1; 32], 3)], 1);
+    let swapped = Swapped {
+        pool: Mutex::new(net.pool.clone()),
+        refuse: AtomicBool::new(true),
+    };
+    let at = serve(Arc::new(swapped));
+    let (good, said, fault) = run_miner(at, net.node, &net.place.0);
+    assert!(said.contains("3 more came too late"), "{said}");
+    assert!(!good && fault.contains("refused 3 share(s)"), "{fault}");
 }

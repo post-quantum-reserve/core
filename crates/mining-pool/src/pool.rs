@@ -586,7 +586,9 @@ impl Pool {
     }
 
     fn log(&self, from: u64) -> Result<LogPage, PoolError> {
-        let state = self.state()?;
+        let mut state = self.state()?;
+        // Readers remember what they saw, so a loss of power must not take it back.
+        state.sync()?;
         let text = state.journal.read(from, LOG_PAGE)?;
         Ok(LogPage {
             next: from + text.len() as u64,

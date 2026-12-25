@@ -14,11 +14,20 @@ use node::rules::sha3;
 use node_rpc::client::{call, CallError};
 use node_rpc::hex::Hex;
 use serde::de::IgnoredAny;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
+
+/// What to remember of a log: its number of shares, and the digest after them. A log that goes on
+/// has the same digest at that place for ever, so nothing that was shown once can be left out later.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Seen {
+    pub shares: usize,
+    pub head: Hex<Hash32>,
+}
 
 /// What an audit found. The pool kept its promises if `faults` is empty.
 #[derive(Debug, Default)]
@@ -42,6 +51,22 @@ pub struct Report {
     /// before something that it wants to hide.
     pub log_height: u64,
     pub chain_height: u64,
+    /// The digest after each number of shares, from 0 on. Empty if the log does not replay.
+    pub heads: Vec<Hash32>,
+}
+
+impl Report {
+    /// What to remember of this log.
+    pub fn seen(&self) -> Option<Seen> {
+        let head = Hex(*self.heads.last()?);
+        let shares = self.heads.len() - 1;
+        Some(Seen { shares, head })
+    }
+
+    /// Whether this log goes on from an earlier one.
+    pub fn continues(&self, earlier: &Seen) -> bool {
+        self.heads.get(earlier.shares) == Some(&earlier.head.0)
+    }
 }
 
 /// A reorganization can bring a pool to a lower height, but never by this much.
@@ -187,6 +212,7 @@ pub fn audit(
         }
     }
     let book = ledger.book();
+    report.heads = ledger.heads().to_vec();
     report.shares = book.shares();
     report.log_height = ledger.jobs().last().map_or(0, |job| job.height);
     report.chain_height = chain.height;

@@ -16,15 +16,15 @@ One miner alone waits long for a block. A pool shares the reward of each block a
 | Take part of a reward without being seen | The audit (section 7) compares every job with the published log, also those that won nothing. Each miner's program checks that the log has every job it worked on, and audits the same copy, so a job with other payments cannot be hidden from those who mine it |
 | Mine for itself and have the same work paid by the pool | The log shows that the header of each job has the pool's payments. A block for it pays the miners, whoever finds it |
 | Count one piece of work in several logs without being seen | Each block names the log that it pays for. If people are shown different logs with the same start, each finds the others' blocks in the chain |
-| Invent work, or change it later | Each share in the log is a proof of work that anybody can check. Each block commits to the log before it is mined |
+| Invent work, or change it later | Each share in the log is a proof of work that anybody can check. Each block commits to the log before it is mined. The programs remember the log that they saw, and say so if the pool shows another one later |
 | Steal a miner's share | The miner's payout digest is part of the hashed nonce |
 
 | The operator can | What a miner can do |
 | --- | --- |
-| Refuse or ignore a share | The miner sees that it is missing in the log, but cannot prove to others that it was sent. Leave |
+| Refuse or ignore a share | The miner's program says how many shares were refused as too late, and fails if its own node still had the same tip. It cannot prove to others that they were sent. Leave |
 | Mine for itself with real work, like everybody else | Nothing is lost by it |
 | Choose the transactions of the blocks | See them (`getworkblock`), and leave. Section 9 names the remedy |
-| Stop | **Unpaid credit is then lost** (section 4) |
+| Stop, or start another log | **Work that later blocks should have paid is then lost** (section 3), and so is unpaid credit (section 4) |
 
 **Credit is a record, not a coin.** It says that later blocks should pay a miner more. Nobody holds coins for it, so nobody can be made to pay it. If the pool stops, or finds no more blocks, open credit is worth nothing. The pool therefore keeps credits small and publishes them.
 
@@ -50,7 +50,8 @@ A share counts only for one of the 16 latest jobs, all on the current tip, and o
 **A block pays for the latest work before it, up to eight blocks' worth.** Shares are counted back from the newest one until their worth adds up to 8, wherever a block was found in between. Each miner earns the part of the reward that its work is of this window. This is pay-per-last-N-shares, in the form that Rosenfeld calls [unit-PPLNS](https://bitcoil.co.il/pool_analysis.pdf).
 
 - A share earns the same on average whenever it comes, so joining only at good moments ("hopping") gains nothing.
-- A miner that leaves is still paid for the work in the window.
+- A miner that leaves is still paid for the work in the window, as long as the pool goes on.
+- **If the pool stops, or starts another log, the work in the window is not paid any more.** A full window would still have earned four blocks' rewards, for all miners together. This is far more than all credit. A new miner has most to lose, because the window is full of others' work when it comes. If it does all the work from then on, it has been paid a sixteenth of a reward after one block's worth of work, and four rewards after eight.
 - The pool bears no risk. In bad luck everybody is paid less for the same work, in good luck more.
 - There is no fee for the operator. One would be an ordinary output that every miner sees.
 
@@ -121,7 +122,9 @@ All shares form a hash chain that starts with the first line. Its latest digest 
 
 ## 7. Checking the pool
 
-**A miner's program checks each job before working on it:** the coinbase is in the block, has the pool's form and pays at least the whole subsidy. The test miner refuses the job otherwise. It does not check that the miner itself is paid, or how much. That needs the log and a node, and only the audit does it, afterwards. After mining, the program looks for its own jobs and shares in the published log, and complains if one is missing. Only the miner can do this, because nobody else knows them. It then audits the same copy of the log with its own node. This matters: a pool could show the miner a log with its shares, and everybody else one without. The shares then contradict the jobs after them. The last few shares, which no job counts yet, can still be hidden.
+**A miner's program checks each job before working on it:** the coinbase is in the block, has the pool's form and pays at least the whole subsidy. The test miner refuses the job otherwise. It does not check that the miner itself is paid, or how much. That needs the log and a node, and only the audit does it, afterwards. After mining, the program looks for its own jobs and shares in the published log, and complains if one is missing. Only the miner can do this, because nobody else knows them. It then audits the same copy of the log with its own node. This matters: a pool could show the miner a log with its shares, and everybody else one without. The shares then contradict the jobs after them.
+
+**A pool could also show another log the next time,** one that goes on from before the miner came. Such a log has no fault. So `mine` and `audit` remember how many shares the log had, and the digest after them, in the file `pool-seen-<port>.json`. A later log must have the same digest at that place. This also covers the last few shares, which no job counts yet. Two people who audit the same pool can compare the digests that they are shown. At the first run nobody remembers anything, so a new miner can still be given a log of its own (see below).
 
 **`pqr-pool audit` replays the whole log against a node that the auditor trusts.** It reports:
 

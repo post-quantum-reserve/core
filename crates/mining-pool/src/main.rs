@@ -1,15 +1,17 @@
 //! `pqr-pool`: a mining pool for the local test network, a miner for it, and its auditor.
 #![forbid(unsafe_code)]
 
-use mining_pool::audit::{audit, chain_height};
+use mining_pool::audit::{audit, chain_height, Seen};
 use mining_pool::book::Rules;
 use mining_pool::miner::Miner;
 use mining_pool::pool::{AccountInfo, LogPage, Pool, PoolInfo};
 use node_rpc::client::call;
 use node_rpc::hex::Hex;
 use node_rpc::server::Server;
+use serde::Deserialize;
 use serde_json::json;
 use std::error::Error;
+use std::io::ErrorKind;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::Path;
 use std::process::ExitCode;
@@ -31,6 +33,9 @@ test network, whose coins have no value. Pre-launch: no coin exists yet.
       Shows an address's work in the window, and its credit or advance.
   audit [port] [node port]
       Checks the pool's whole log against the chain of a node that you trust.
+
+mine and audit remember the log in the file pool-seen-<port>.json of the current directory. The
+next time, the pool must still show what it showed then.
 ";
 
 const POOL_PORT: u16 = 19333;
@@ -130,6 +135,11 @@ fn digest_of(address: &str, port: u16) -> Result<[u8; 32]> {
     Ok(address.locking_digest)
 }
 
+#[derive(Deserialize)]
+struct ChainInfo {
+    tip: Hex<[u8; 32]>,
+}
+
 fn mine(to: &str, count: u16, port: u16, node: u16) -> Result<()> {
     if count > 10_000 {
         return Err("at most 10,000 shares".into());
@@ -139,14 +149,19 @@ fn mine(to: &str, count: u16, port: u16, node: u16) -> Result<()> {
     let machine = std::array::from_fn(|i| process.get(i).copied().unwrap_or(0));
     let mut miner = Miner::new(local(port), payee, Rules::DEFAULT.max_level, machine);
     let (mut shares, mut blocks, mut problem) = (0, 0, None);
+    let (mut late, mut refused) = (0, 0);
     for _ in 0..count {
         match miner.step() {
             Ok(accepted) => {
                 shares += 1;
                 blocks += usize::from(accepted.block.is_some());
             }
-            // Another miner's block came first.
-            Err(e) if e.contains("out of date") => {}
+            // Another miner's block came first. Or the pool only says so, to count less work.
+            Err(e) if e.contains("out of date") => {
+                let info: ChainInfo = call(local(node), "getchaininfo", json!({}))?;
+                late += 1;
+                refused += usize::from(info.tip.0 == miner.parent);
+            }
             // The log is still checked: a pool that hides a job could answer with an error.
             Err(e) => {
                 problem = Some(e);
@@ -154,13 +169,22 @@ fn mine(to: &str, count: u16, port: u16, node: u16) -> Result<()> {
             }
         }
     }
-    println!("Found {shares} share(s), {blocks} of them blocks.");
+    println!(
+        "Found {shares} share(s), {blocks} of them blocks.\n\
+         {late} more came too late, says the pool. It does not pay for them."
+    );
     let height = chain_height(local(node))?;
     let log = whole_log(port)?;
     miner.check_log(&log)?;
     println!("The pool's log has all of them, and every job.");
     // The same copy. A pool could show this miner another log than the auditors.
     judge(&log, height, port, node)?;
+    if refused > 0 {
+        let message = format!(
+            "The pool refused {refused} share(s) as out of date, but your node still had the same tip."
+        );
+        return Err(message.into());
+    }
     problem.map_or(Ok(()), |problem| Err(problem.into()))
 }
 
@@ -233,9 +257,32 @@ fn judge(log: &str, height: u64, port: u16, node: u16) -> Result<()> {
             report.not_in_log
         );
     }
-    if report.faults.is_empty() {
-        println!("Every share is real work, and every job pays what the log says.");
-        return Ok(());
+    if !report.faults.is_empty() {
+        return Err(report.faults.join("\n").into());
     }
-    Err(report.faults.join("\n").into())
+    println!("Every share is real work, and every job pays what the log says.");
+    let Some(seen) = report.seen() else {
+        return Ok(());
+    };
+    println!(
+        "Others who audit this pool must have the same digest after {} shares: {}",
+        seen.shares,
+        node_rpc::hex::encode(&seen.head.0)
+    );
+    let name = format!("pool-seen-{port}.json");
+    let earlier = match std::fs::read(&name) {
+        Ok(text) => Some(serde_json::from_slice::<Seen>(&text)?),
+        Err(e) if e.kind() == ErrorKind::NotFound => None,
+        Err(e) => return Err(e.into()),
+    };
+    if let Some(earlier) = earlier.filter(|earlier| !report.continues(earlier)) {
+        let message = format!(
+            "This is another log than the one of {} shares that the pool showed before ({name}). \
+             Work in that one is not paid any more.",
+            earlier.shares
+        );
+        return Err(message.into());
+    }
+    std::fs::write(&name, serde_json::to_vec(&seen)?)?;
+    Ok(())
 }
