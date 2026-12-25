@@ -808,6 +808,19 @@ pub fn ledger_signed_nonces(b: &[u8]) -> R<Vec<SignedNonce>> {
     Ok(list)
 }
 
+/// The latest time a chain snapshot proved to this phone (§3.1). A ledger
+/// written before it was kept has no such field and reads as 0; the next sync
+/// fills it.
+pub fn ledger_latest_seen(b: &[u8]) -> R<u64> {
+    let v: Value = serde_json::from_slice(b).map_err(|e| format!("ledger: {e}"))?;
+    let o = obj(&v, "ledger")?;
+    if !o.contains_key("latest_seen") {
+        return Ok(0);
+    }
+    u64_of(o, "latest_seen")
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn ledger_encode(
     approvals: &[ApprovalRecord],
     spent: &[Txid],
@@ -816,6 +829,7 @@ pub fn ledger_encode(
     backup: Option<&BackupRecord>,
     public_keys: &[Bytes],
     signed_nonces: &[SignedNonce],
+    latest_seen: u64,
 ) -> Vec<u8> {
     json!({
         "v": LEDGER_VERSION,
@@ -829,6 +843,7 @@ pub fn ledger_encode(
         "backup": backup.map(backup_json),
         "public_keys": public_keys.iter().map(|s| hex(s)).collect::<Vec<_>>(),
         "signed_nonces": signed_nonces.iter().map(|n| hex(&[n.nonce, n.digest].concat())).collect::<Vec<_>>(),
+        "latest_seen": latest_seen,
     })
     .to_string()
     .into_bytes()
@@ -918,6 +933,10 @@ pub fn ledger_decode(b: &[u8]) -> R<Ledger> {
 #[derive(Clone, Debug)]
 pub struct ChainInput {
     pub chain: ChainState,
+    /// The phone clock at the sync, as stored. `chain.synced_at` reads as 0 in
+    /// a snapshot no check may use; this still says when it was made, for the
+    /// time it proves (§3.1).
+    pub clock: u64,
     /// Spends of the owner's coins the chain source saw: (outpoint, spending
     /// txid, confirmations). They void or settle approvals (§5.2, §5.3).
     pub spends: Vec<(OutPoint, Txid, u64)>,
@@ -1171,6 +1190,7 @@ fn chain_value(v: &Value) -> R<ChainInput> {
     let o = obj(v, "chain")?;
     let hu = obj(field(o, "highest_used")?, "highest_used")?;
     let c = ChainInput {
+        clock: u64_of(o, "synced_at")?,
         chain: ChainState {
             tip: u64_of(o, "tip")?,
             synced_at: u64_of(o, "synced_at")?,

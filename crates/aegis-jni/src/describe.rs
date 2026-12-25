@@ -308,3 +308,66 @@ pub(crate) fn request_error(e: aegis_qr::bip21::Bip21Error) -> &'static str {
         Size | Syntax | PercentEncoding => "This payment request cannot be read.",
     }
 }
+
+/// `t` as "25 December 2026, 08:10 UTC". Later than the year 9999 reads as its end.
+fn utc(t: u64) -> String {
+    const MONTHS: [(&str, u64); 12] = [
+        ("January", 31), ("February", 28), ("March", 31), ("April", 30), ("May", 31), ("June", 30),
+        ("July", 31), ("August", 31), ("September", 30), ("October", 31), ("November", 30), ("December", 31),
+    ];
+    let t = t.min(253_402_300_799);
+    let (mut days, mut year) = (t / 86_400, 1970);
+    let leap = |y: u64| u64::from(y.is_multiple_of(4) && (!y.is_multiple_of(100) || y.is_multiple_of(400)));
+    while days >= 365 + leap(year) {
+        days -= 365 + leap(year);
+        year += 1;
+    }
+    let mut month = 0;
+    loop {
+        let len = MONTHS[month].1 + if month == 1 { leap(year) } else { 0 };
+        if days < len {
+            break;
+        }
+        days -= len;
+        month += 1;
+    }
+    format!("{} {} {year}, {:02}:{:02} UTC", days + 1, MONTHS[month].0, t / 3600 % 24, t / 60 % 60)
+}
+
+/// Why nothing may be dated before `seen` now, and what the owner can do
+/// (§3.1). Someone who set the clock back would like the owner to install Aegis
+/// again, so it warns of that, and compares with another device: by this
+/// phone's own date, `seen` is always still to come.
+pub fn clock_behind(seen: u64) -> String {
+    let date = utc(seen);
+    format!(
+        "Aegis has on record that it was already {date}. This phone's clock now shows an earlier time. If someone told you to \
+         change the date or the server, or to install Aegis again, stop: it may be a scam. Set the date and time to automatic, \
+         sync from a server you trust, then try again.\n\n\
+         Only if another device also shows that {date} is still to come: this phone's date was wrong during an earlier sync, \
+         and Aegis refuses this until then. Waiting is the safe way. Installing Aegis again would clear the record, but it also \
+         erases the payees, limits, payments on hold and other records, and with them the check that stopped this. Your coins \
+         are not affected: their keys are in your signer."
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::utc;
+
+    /// Expected dates from `date -u -d @<t>` of GNU coreutils.
+    #[test]
+    fn dates_match_the_calendar() {
+        for (t, d) in [
+            (0, "1 January 1970, 00:00 UTC"),
+            (951_782_400, "29 February 2000, 00:00 UTC"),
+            (1_798_186_212, "25 December 2026, 08:10 UTC"),
+            (1_830_297_599, "31 December 2027, 23:59 UTC"),
+            (1_835_395_200, "29 February 2028, 00:00 UTC"),
+            (4_107_542_400, "1 March 2100, 00:00 UTC"),
+            (u64::MAX, "31 December 9999, 23:59 UTC"),
+        ] {
+            assert_eq!(utc(t), d);
+        }
+    }
+}
