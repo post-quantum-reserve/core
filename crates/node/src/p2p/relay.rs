@@ -195,10 +195,13 @@ impl<T> Ids<T> {
     }
 
     fn remove(&mut self, ids: &[Hash32]) {
+        let before = self.notes.len();
         for id in ids {
             self.notes.remove(id);
         }
-        self.order.retain(|id| self.notes.contains_key(id));
+        if self.notes.len() < before {
+            self.order.retain(|id| self.notes.contains_key(id));
+        }
     }
 
     fn clear(&mut self) {
@@ -289,6 +292,8 @@ pub struct Relay {
     /// What the caller is checking.
     checking: Option<Hash32>,
     refused: Ids<()>,
+    /// Waiting transactions that perhaps no other node has. Some may have left the mempool since.
+    unheard: Ids<()>,
     /// G16, for inbound and for outbound peers.
     signatures: [Bucket; 2],
     /// G23, and what each address group has used since when.
@@ -340,6 +345,7 @@ impl Relay {
             orphans: VecDeque::new(),
             checking: None,
             refused: Ids::new(MAX_REFUSED),
+            unheard: Ids::new(MAX_KNOWN),
             signatures: [signatures(), signatures()],
             useless: Bucket::new(16 << 20, 2_621_440, now),
             groups: HashMap::new(),
@@ -384,7 +390,7 @@ impl Relay {
             true => Owner::Outbound(new.id),
             false => Owner::Inbound(Payer::of(new.ip), Group::of(new.ip)),
         };
-        let peer = Peer {
+        let mut peer = Peer {
             sender: Sender {
                 peer: new.id,
                 owner,
@@ -403,6 +409,9 @@ impl Relay {
             announce_at: now + random_delay(&mut self.rng, DELAY_OUTBOUND),
             told: None,
         };
+        if peer.takes {
+            peer.queue.clone_from(&self.unheard.order);
+        }
         self.peers.insert(new.id, peer);
     }
 
@@ -416,6 +425,9 @@ impl Relay {
             return;
         };
         (peer.takes, peer.gives) = (takes, gives);
+        if takes {
+            peer.queue.clone_from(&self.unheard.order);
+        }
         let wtxids: Vec<_> = peer.known.order.iter().copied().collect();
         self.announced(id, &wtxids, pool, now);
     }
@@ -488,6 +500,7 @@ impl Relay {
         for wtxid in wtxids {
             peer.known.insert(*wtxid, Known::Theirs);
         }
+        self.unheard.remove(wtxids);
         if !self.is_ready || !peer.gives {
             return;
         }
@@ -872,6 +885,7 @@ impl Relay {
     /// The best block has changed. `mined` are the transactions of the blocks that joined.
     pub fn new_tip(&mut self, mined: &[Hash32], now: Now) {
         self.refused.clear();
+        self.unheard.remove(mined);
         for wtxid in mined {
             // Others may still announce it.
             self.refused.insert(*wtxid, ());
@@ -912,8 +926,23 @@ impl Relay {
         }
     }
 
+    /// Perhaps no other node has this one: it is from the node's own user, or from a block that the
+    /// chain has lost. It is announced to every peer that does not know it, also to those that come
+    /// later, until one of them asks for it or announces it.
+    pub fn nobody_has(&mut self, wtxid: &Hash32) {
+        self.unheard.insert(*wtxid, ());
+        for peer in self.peers.values_mut() {
+            if peer.takes && !peer.known.contains(wtxid) {
+                peer.add_to_queue(*wtxid);
+            }
+        }
+    }
+
     /// The node's own user has sent a waiting transaction again.
     pub fn announce_again(&mut self, wtxid: &Hash32) {
+        if !self.peers.values().any(|peer| peer.takes) {
+            self.unheard.insert(*wtxid, ());
+        }
         for peer in self.peers.values_mut().filter(|peer| peer.takes) {
             peer.known.remove(&[*wtxid]);
             if !peer.queue.contains(wtxid) {
@@ -936,14 +965,14 @@ impl Relay {
     /// time. `None` if the node has not announced it on this connection, or has forgotten that.
     pub fn serve(&mut self, id: PeerId, wtxid: &Hash32) -> Option<bool> {
         let known = self.peers.get_mut(&id)?.known.notes.get_mut(wtxid)?;
-        match *known {
-            Known::Announced => {
-                *known = Known::Sent;
-                Some(true)
-            }
-            Known::Sent => Some(false),
-            Known::Theirs | Known::Delivered => None,
-        }
+        let is_first = match *known {
+            Known::Announced => true,
+            Known::Sent => false,
+            Known::Theirs | Known::Delivered => return None,
+        };
+        *known = Known::Sent;
+        self.unheard.remove(&[*wtxid]);
+        Some(is_first)
     }
 
     /// Takes the steps that are due.

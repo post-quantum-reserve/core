@@ -170,14 +170,22 @@ where
     }
 }
 
+/// What the last change of the active chain meant for transactions, each by its `wtxid`.
+pub struct Followed {
+    /// The blocks that joined contain them.
+    pub mined: Vec<Hash32>,
+    /// They were in blocks that the chain has lost.
+    pub returned: Vec<Hash32>,
+}
+
 /// The mempool, as the relay of transactions uses it. The calls come from several threads.
 pub trait Waiting: Send + Sync + 'static {
     /// Checks a transaction and keeps it. An error is a failure of this node, never a verdict. `now`
     /// is in seconds since 1970.
     fn add(&self, tx: &Transaction, now: u64) -> Result<Result<(), Refused>, StoreError>;
 
-    /// Catches up with the active chain. Returns the `wtxid` of what the last blocks contain.
-    fn follow(&self, now: u64) -> Result<Vec<Hash32>, StoreError>;
+    /// Catches up with the active chain, and says what its last change brought.
+    fn follow(&self, now: u64) -> Result<Followed, StoreError>;
 
     /// Shows what waits. The caller must not call anything else here meanwhile.
     fn read(&self, look: &mut dyn FnMut(&crate::pool::Pool));
@@ -203,11 +211,14 @@ where
         Ok(added.map(drop))
     }
 
-    fn follow(&self, now: u64) -> Result<Vec<Hash32>, StoreError> {
+    fn follow(&self, now: u64) -> Result<Followed, StoreError> {
         let store = lock(&self.store);
         let mut mempool = lock(&self.mempool);
         mempool.follow(&store, now)?;
-        Ok(mempool.mined().to_vec())
+        Ok(Followed {
+            mined: mempool.mined().to_vec(),
+            returned: mempool.returned().to_vec(),
+        })
     }
 
     fn read(&self, look: &mut dyn FnMut(&crate::pool::Pool)) {

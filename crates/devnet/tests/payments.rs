@@ -578,7 +578,13 @@ fn payments_for_later_blocks() {
 
     let mut peer = Raw::connect(&node);
     time.until(&all, || node.service.network().connections() == 1);
-    time.pass(&all, 2);
+    // The payment that it took before it had a peer.
+    let mut heard = Vec::new();
+    while heard.is_empty() {
+        time.pass(&all, 1);
+        heard = peer.heard();
+    }
+    assert_eq!(heard, [Message::TxInv(ids(&[&from(731)]))]);
     let twist = Twist {
         min_spend_height: 732,
         ..SOUND
@@ -664,4 +670,36 @@ fn payments_do_not_show_a_check() {
         heard.extend(hides.heard());
     }
     assert_eq!(heard, [Message::TxInv(ids(&[&theirs]))]);
+}
+
+/// A payment that the node took while it had no peer reaches the first one, and so does one from a
+/// block that the chain has lost.
+#[test]
+fn payments_that_nobody_has_are_passed_on() {
+    let miner = TestNode::new("unheard-miner");
+    let blocks = miner.grow(&owner(), 730);
+    let coin = coins(&blocks);
+    let [early, lost] = [0, 1].map(|n| spend(&[coin[n]], FEE, 1, SOUND));
+    let rival = TestNode::new("unheard-rival");
+    for block in &blocks {
+        assert_eq!(rival.submit(block), "active");
+    }
+    let rivals = rival.grow(&[9; 32], 2);
+    assert!(miner.send(&lost));
+    let (block, _) = miner.mine(&owner());
+
+    let time = Time::new();
+    let alone = Peer::new(&time, "alone", &blocks, &[]);
+    alone.service.add_block(&block).unwrap();
+    assert_eq!(alone.pay(&early), Ok(()));
+    time.pass(&[&alone], 60);
+    // This one never has the block that is lost.
+    let theirs = [&blocks[..], &rivals[..1]].concat();
+    let other = Peer::new(&time, "other", &theirs, &[alone.address]);
+    let all = [&alone, &other];
+    time.until(&all, || other.has(&early));
+    assert!(!other.has(&lost));
+    other.service.add_block(&rivals[1]).unwrap();
+    time.until(&all, || other.has(&lost));
+    assert!(alone.has(&early) && alone.has(&lost));
 }

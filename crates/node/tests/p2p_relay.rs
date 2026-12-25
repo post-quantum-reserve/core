@@ -173,7 +173,7 @@ impl Node {
         self.relay.new_tip(&ids, at(self.now));
     }
 
-    /// The node's own user sends this.
+    /// The mempool has this from now on.
     fn own(&mut self, tx: &Transaction) {
         let payment = read(tx);
         self.pool.add(payment.clone(), 0).unwrap();
@@ -1088,6 +1088,89 @@ fn parents_are_announced_first_and_once() {
     assert_eq!(seen, [(1, vec![id(&child)]), (2, ids(&[child]))]);
 }
 
+/// What perhaps nobody else has is announced to each new peer, until one asks for it.
+#[test]
+fn a_payment_nobody_has_waits_for_a_peer() {
+    let mut node = Node::new();
+    let [own, resent, theirs, mined, gone] = [1, 2, 3, 4, 5].map(simple);
+    for tx in [&own, &resent, &theirs, &mined, &gone] {
+        node.own(tx);
+    }
+    for tx in [&own, &mined, &gone] {
+        node.relay.nobody_has(&id(tx));
+    }
+    node.relay.announce_again(&id(&resent));
+    node.tip(std::slice::from_ref(&mined));
+    node.pool.remove([read(&gone).txid]);
+    let both = ids(&[own.clone(), resent.clone()]);
+
+    // The first peer goes without asking, and the second one asks for one of them.
+    let first = node.outbound(1);
+    node.pass(1_000);
+    assert_eq!(node.announcements(), [(1, both.clone())]);
+    node.close(first);
+    let second = node.inbound(2);
+    node.pass(1_000);
+    assert_eq!(node.announcements(), [(2, both)]);
+    assert_eq!(node.relay.serve(second, &id(&own)), Some(true));
+    let third = node.outbound(3);
+    node.pass(1_000);
+    assert_eq!(node.announcements(), [(3, vec![id(&resent)])]);
+
+    // Whoever announces a payment has it.
+    node.announce(third, std::slice::from_ref(&resent));
+    node.outbound(4);
+    node.pass(1_000);
+    assert_eq!(node.announcements(), []);
+
+    // Sent again while there are peers, it goes to them alone.
+    node.relay.announce_again(&id(&theirs));
+    node.pass(1_000);
+    assert_eq!(node.announcements().len(), 3);
+    node.outbound(5);
+    node.pass(1_000);
+    assert_eq!(node.announcements(), []);
+}
+
+/// A payment from a lost block goes to those who do not know it, and to nobody twice.
+#[test]
+fn a_returned_payment_is_announced() {
+    let mut node = Node::new();
+    let (knows, _) = (node.outbound(1), node.outbound(2));
+    let tx = simple(1);
+    node.announce(knows, std::slice::from_ref(&tx));
+    node.pool.add(read(&tx), 0).unwrap();
+    for _ in 0..2 {
+        node.relay.nobody_has(&id(&tx));
+    }
+    node.pass(1_000);
+    assert_eq!(node.announcements(), [(2, vec![id(&tx)])]);
+}
+
+/// A temporary peer hears of none of them until it is kept.
+#[test]
+fn a_temporary_peer_hears_nothing_of_them() {
+    let mut node = Node::new();
+    let tx = simple(1);
+    node.own(&tx);
+    node.relay.nobody_has(&id(&tx));
+    let new = NewPeer {
+        id: PeerId(1),
+        outbound: true,
+        ip: IpAddr::V4(Ipv4Addr::new(10, 1, 0, 1)),
+        takes: true,
+        gives: true,
+        is_temporary: true,
+        budgets: Arc::new(Mutex::new(Budgets::new(node.now))),
+    };
+    node.relay.connected(new, at(node.now));
+    node.pass(1_000);
+    assert_eq!(node.announcements(), []);
+    node.relay.keep(PeerId(1), &node.pool, at(node.now));
+    node.pass(1_000);
+    assert_eq!(node.announcements(), [(1, vec![id(&tx)])]);
+}
+
 /// A peer that may not know a waiting parent hears of it before the child. Else nobody would hear of
 /// the child, because it is announced only once.
 #[test]
@@ -1779,4 +1862,163 @@ fn payments_reach_every_node() {
     }
     assert!(asked.values().all(|times| *times == 1));
     assert_eq!(asked.len(), (NODES - 1) * all.len());
+}
+
+/// Numbers from a seed. They need not be good.
+struct Dice(u64);
+
+impl Dice {
+    fn below(&mut self, n: u64) -> u64 {
+        self.0 = self.0.wrapping_mul(6_364_136_223_846_793_005) + 1;
+        (self.0 >> 33) % n
+    }
+}
+
+/// Whatever the relay puts off or drops has to reach every node in the end. So here nodes sync for a
+/// while, filters rise and fall, messages cannot be sent, connections begin as temporary ones, and
+/// one node makes payments before it has a peer.
+#[test]
+fn random_networks_lose_no_payment() {
+    (0..40).for_each(random_network);
+}
+
+fn random_network(seed: u64) {
+    const NODES: u64 = 6;
+    const ALONE: u64 = NODES;
+    // In tenths of a second. At first there is trouble, and then every filter has time to fall.
+    const TROUBLE: u64 = 3_000;
+    const END: u64 = TROUBLE + 14_000;
+    let mut dice = Dice(seed);
+    (0..9).for_each(|_| _ = dice.below(2));
+    let mut nodes: Vec<_> = (0..=NODES).map(|n| Node::with_seed(n as u8)).collect();
+    // Who has connected to whom. The first ones hold the network together, and the others begin as
+    // temporary connections of the one who made them.
+    let ring = (0..NODES).map(|a| (a, (a + 1) % NODES));
+    let across = [(0, 3), (1, 4)];
+    for (a, b) in ring {
+        nodes[a as usize].outbound(b);
+        nodes[b as usize].inbound(a);
+    }
+    for (a, b) in across {
+        let node = &mut nodes[a as usize];
+        let new = NewPeer {
+            id: PeerId(b),
+            outbound: true,
+            ip: IpAddr::V4(Ipv4Addr::new(10, b as u8, 0, 1)),
+            takes: true,
+            gives: true,
+            is_temporary: true,
+            budgets: Arc::new(Mutex::new(Budgets::new(node.now))),
+        };
+        node.relay.connected(new, at(node.now));
+        nodes[b as usize].inbound(a);
+    }
+    let kept_at = dice.below(TROUBLE);
+    let connected_at = dice.below(TROUBLE);
+    let mut syncs = vec![false; nodes.len()];
+    let mut line: VecDeque<(u64, u64, Message)> = VecDeque::new();
+    let (mut made, mut last) = (Vec::new(), Vec::new());
+    for tenth in 0..END {
+        let is_trouble = tenth < TROUBLE;
+        // The end goes in steps of a second.
+        if !is_trouble && tenth % 10 != 0 {
+            continue;
+        }
+        if tenth == kept_at {
+            for (a, b) in across {
+                let node = &mut nodes[a as usize];
+                node.relay.keep(PeerId(b), &node.pool, at(node.now));
+            }
+        }
+        if tenth == connected_at {
+            nodes[ALONE as usize].outbound(0);
+            nodes[0].inbound(ALONE);
+        }
+        if is_trouble && dice.below(10) == 0 {
+            let n = dice.below(NODES + 1);
+            // A payment often spends the last one that its node has made or got.
+            let node = &mut nodes[n as usize];
+            let tx = match last.pop() {
+                Some((at, tx)) if at == n && dice.below(4) > 0 => child_of(&tx, FEE),
+                _ => simple(tenth),
+            };
+            if read(&tx)
+                .spends
+                .iter()
+                .all(|coin| is_mined(coin) || node.pool.get(&coin.txid).is_some())
+                && node.pool.check(&read(&tx), 0).is_ok()
+            {
+                node.own(&tx);
+                node.relay.nobody_has(&id(&tx));
+                made.push(tx.clone());
+                last.push((n, tx));
+            }
+        }
+        for n in 0..=NODES {
+            let node = &mut nodes[n as usize];
+            let syncs = &mut syncs[n as usize];
+            if *syncs && (!is_trouble || dice.below(200) == 0) {
+                *syncs = false;
+                node.set_ready(true);
+            } else if is_trouble && dice.below(600) == 0 {
+                *syncs = true;
+                node.set_ready(false);
+            }
+            if tenth == TROUBLE || is_trouble && dice.below(300) == 0 {
+                let rate = if is_trouble {
+                    1_000 << dice.below(6)
+                } else {
+                    0
+                };
+                for peer in 0..=NODES {
+                    line.push_back((n, peer, Message::FeeFilter(rate)));
+                }
+            }
+        }
+        for (from, to, message) in std::mem::take(&mut line) {
+            let node = &mut nodes[to as usize];
+            let peer = PeerId(from);
+            match message {
+                Message::TxInv(ids) => node.relay.announced(peer, &ids, &node.pool, at(node.now)),
+                Message::FeeFilter(rate) => node.relay.filter(peer, rate),
+                Message::Tx(tx) => node.arrive(peer, &tx),
+                Message::GetTx(ids) => {
+                    for wtxid in ids {
+                        assert!(node.relay.serve(peer, &wtxid).is_some());
+                        let payment = node.pool.by_wtxid(&wtxid).unwrap();
+                        let tx = Transaction::decode(&payment.bytes).unwrap();
+                        line.push_back((to, from, Message::Tx(tx)));
+                    }
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+        for (n, node) in nodes.iter_mut().enumerate() {
+            if is_trouble {
+                node.pass(1);
+            } else {
+                node.now += millis(900);
+                node.pass(1);
+            }
+            while node.check().is_some() {}
+            for action in node.relay.take_out() {
+                match action {
+                    // The filters above take the place of these.
+                    Action::Send(_, Message::FeeFilter(_)) | Action::WasUseful(_) => {}
+                    Action::Send(to, message) if is_trouble && dice.below(10) == 0 => {
+                        node.relay.unsent(to, &message, at(node.now));
+                    }
+                    Action::Send(to, message) => line.push_back((n as u64, to.0, message)),
+                    Action::Disconnect(peer) => panic!("{n} disconnects {peer:?}"),
+                }
+            }
+        }
+    }
+    assert!(made.len() > 100, "{}", made.len());
+    for (n, node) in nodes[..NODES as usize].iter().enumerate() {
+        let lacks = made
+            .iter()
+            .filter(|tx| node.pool.by_wtxid(&id(tx)).is_none());
+        assert_eq!(lacks.count(), 0, "seed {seed}: node {n} lacks payments");
+    }
 }

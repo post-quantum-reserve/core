@@ -108,6 +108,7 @@ The messages are in the [peer protocol](./p2p-wire.md) and do not change. This s
 - **While the node syncs** it asks for nothing. Once it has caught up, it asks each peer for the newest 1,000 that this one has announced meanwhile, because nobody will announce them again.
 - **Refused ones** are remembered by `wtxid` until the best block changes (G18), and not requested again.
 - **A payment from the node's own user** is announced like any other. If a wallet sends it again, also with new signatures, the one that waits is announced again. The node does not repeat it on its own, because only the first sender would do that.
+- **A payment that perhaps nobody else has.** That is one from the node's own user, or one that is back from a lost block. The node also announces it to each peer that connects later, until one of them asks for it or announces it. Else a payment sent before the first connection would never leave the node. The node remembers the last 2,048 of these, and forgets them at a restart. If no peer has asked for a payment by then, the user has to send it again.
 
 **No packages.** A parent below the lowest rate is refused even if a child would pay for it, because the parent comes alone. Its sender has to replace it. Bitcoin Core also accepts [one parent with one child](https://en.bitcoin.it/wiki/Cluster_mempool) as a pair. We can add that later without a new message, since the child waits in the orphan pool anyway. It matters most for payments that are signed long before they are sent, and Testnet v0 has no contracts that need it.
 

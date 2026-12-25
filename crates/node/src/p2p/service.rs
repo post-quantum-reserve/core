@@ -34,7 +34,7 @@ use super::peers::{InboundPeer, Outbound, PeerId};
 use super::relay;
 use super::served::{Charge, Served, RECENT_BLOCKS};
 use super::session::Received;
-use super::storage::{check_body, BlockAnswer, Body, Storage, Waiting};
+use super::storage::{check_body, BlockAnswer, Body, Followed, Storage, Waiting};
 use super::sync::{HeaderSync, Out};
 use super::Violation;
 use crate::archive::MAX_BLOCK_BYTES;
@@ -395,7 +395,12 @@ impl<R: HeaderRules> Service<R> {
         let added = waiting.add(tx, joined.now().unix)?;
         let id = txid(&joined.hash, tx.base());
         match added {
-            Ok(()) => lock(payments).accepted(&wtxid(&joined.hash, tx), &id),
+            Ok(()) => {
+                let mut relay = lock(payments);
+                let wtxid = wtxid(&joined.hash, tx);
+                relay.accepted(&wtxid, &id);
+                relay.nobody_has(&wtxid);
+            }
             Err(Refused::Unwanted(Refusal::Known)) => joined.with_relay(|relay, pool, _| {
                 // It may wait with another signature.
                 if let Some(payment) = pool.get(&id) {
@@ -582,8 +587,11 @@ impl<R: HeaderRules> Joined<R> {
             return;
         };
         match waiting.follow(self.now().unix) {
-            Ok(mined) => {
-                self.with_relay(|relay, _, now| relay.new_tip(&mined, now));
+            Ok(Followed { mined, returned }) => {
+                self.with_relay(|relay, _, now| {
+                    relay.new_tip(&mined, now);
+                    returned.iter().for_each(|wtxid| relay.nobody_has(wtxid));
+                });
                 self.send_check();
             }
             // It catches up at the next call.
