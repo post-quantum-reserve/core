@@ -108,12 +108,10 @@ fn run(network: &NetworkConfig, dir: &str, port: u16) -> Result<()> {
         "Test network only: these coins have no value.\nListening on {}, height {height}.",
         server.address()?
     );
-    server.serve(Arc::new(Node::new(
-        "regtest",
-        network.expected_genesis_id,
-        store,
-        now,
-    )))
+    let node = Node::new("regtest", network.expected_genesis_id, store, now);
+    server.serve(Arc::new(
+        node.keep_waiting_in(Path::new(dir).join("waiting"))?,
+    ))
 }
 
 #[derive(Deserialize)]

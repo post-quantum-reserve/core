@@ -349,6 +349,14 @@ impl Pool {
         entries
     }
 
+    /// All transactions with the times at which they came, parents first.
+    pub fn with_times(&self) -> Vec<(&Payment, u64)> {
+        let mut entries: Vec<_> = self.entries.values().collect();
+        entries.sort_by_key(|entry| entry.arrival);
+        let entries = entries.into_iter();
+        entries.map(|e| (&e.payment, e.since)).collect()
+    }
+
     /// The waiting transaction that spends `coin`.
     pub fn spender(&self, coin: &OutPoint) -> Option<&Payment> {
         self.get(self.spent.get(coin)?)

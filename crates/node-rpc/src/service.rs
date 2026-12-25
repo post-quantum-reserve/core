@@ -25,7 +25,9 @@ use node::template::TemplateRules;
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use std::borrow::Cow;
-use std::sync::{Mutex, MutexGuard};
+use std::io;
+use std::path::PathBuf;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 pub struct Node<F, I, R> {
     network: &'static str,
@@ -182,6 +184,14 @@ impl<F: ArchiveFs, I: UtxoIndex, R: TemplateRules> Node<F, I, R> {
                 fault: false,
             }),
         }
+    }
+
+    /// Keeps the waiting transactions in this file, so that a restart does not lose them.
+    pub fn keep_waiting_in(mut self, path: impl Into<PathBuf>) -> io::Result<Self> {
+        let state = self.state.get_mut();
+        let state = state.unwrap_or_else(PoisonError::into_inner);
+        state.mempool.keep_in(path)?;
+        Ok(self)
     }
 
     fn state(&self) -> Result<MutexGuard<'_, State<F, I, R>>, RpcError> {

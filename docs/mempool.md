@@ -2,7 +2,7 @@
 
 - **Status:** Draft for Testnet v0 ([#86](https://github.com/post-quantum-reserve/core/issues/86) slice N4, item T3 of the [testnet work list](./roadmap.md#testnet-work-list), OPEN-7 of the [peer protocol](./p2p-wire.md)). Pre-launch: no coin exists yet.
 - **Scope:** which transactions a node keeps while they wait for a block (its *mempool*), which it gives up, which it mines first, and how it passes them on. None of this is a consensus rule. Every node can choose differently, and a block may contain what its neighbours would not have kept.
-- **Code:** [`crates/node/src/pool.rs`](../crates/node/src/pool.rs) implements sections 2 to 5 and [`crates/node/src/mempool.rs`](../crates/node/src/mempool.rs) section 6, except the file for a restart. The [node interface](./node-rpc.md#sendtransaction-transaction) uses both on the local test network. Section 9 lists what is left.
+- **Code:** [`crates/node/src/pool.rs`](../crates/node/src/pool.rs) implements sections 2 to 5 and [`crates/node/src/mempool.rs`](../crates/node/src/mempool.rs) section 6, with the file for a restart in [`crates/node/src/saved.rs`](../crates/node/src/saved.rs). The [node interface](./node-rpc.md#sendtransaction-transaction) uses both on the local test network. Section 9 lists what is left.
 
 A payment here means one input and two outputs: 8,970 units of weight ([`ARCHITECTURE.md`](../ARCHITECTURE.md) §4.3). A block holds 233 of them. A *rate* is a fee in atoms for 1,000 units of weight, as in the `feefilter` message.
 
@@ -89,7 +89,7 @@ A payment can come back too heavy for a child, or as the ninth of its cluster, b
 
 **A block for a miner** still passes the full check, signatures included, before the miner sees it. If that check refuses, one of the two checks has a fault. The miner gets a block without transactions at once. When a miner asks next, a few seconds later, the node looks for the shortest beginning of the chosen list that is refused, by halving: 8 checks for 233 payments, and at most 12 for any block. The miner gets the longest beginning that passed. Each beginning is a valid choice, because parents come first. The last transaction in it is the one to blame, and it leaves with all that depends on it. Dropping all waiting transactions instead would let one that finds such a fault empty every node, and since each is announced only once, the good ones would not come back.
 
-**After a restart** the node reads the waiting transactions from a file, which it writes when it stops and every 10 minutes. It treats them like new ones. Checking 28,000 signatures takes 30 seconds on one core at the slowest measured speed `[estimate]`, so blocks come first.
+**After a restart** the waiting payments are back, with the times at which they came. The node adds each payment that it accepts to a file at once, with a checksum, so a crash loses none that the operating system has got. After a power failure the last few seconds may be missing. When the chain changes, the node writes the file anew if more than 16 MiB and a quarter of what waits is of no use, or if payments from lost blocks are not in it. At a start it reads up to the first damaged record. The payments pass steps 3 and 4 again, but not the signatures: this node has checked them, and a block for a miner still passes the full check. Whoever can change the file can change the node's coins too, so it needs no more protection than those. If the file cannot be written, the node goes on without it.
 
 ## 7. Passing them on
 
@@ -123,7 +123,7 @@ These are working defaults that Claude chose. Each can change in a release, befo
 
 ## 9. What is left
 
-The file for a restart. No program runs the connections yet, so the methods of `node-rpc` still use a mempool of their own.
+No program runs the connections yet, so the methods of `node-rpc` still use a mempool of their own.
 
 ## 10. Tests
 
