@@ -996,6 +996,8 @@ struct Setting {
     blocks: usize,
     /// How many of the ten peers never answer. If one goes, another one of its kind comes.
     silent: usize,
+    /// Those answer `notfound` after 90 s instead, and show a header so that they are asked again.
+    refuses: bool,
     /// Bytes of a block.
     size: f64,
 }
@@ -1010,6 +1012,8 @@ struct Upload {
     from: f64,
     /// When its current frame began (C3).
     began: Option<f64>,
+    /// When it answers `notfound` for all it was asked.
+    refuses_at: Option<f64>,
     /// Its share of the line, against that of others.
     weight: f64,
 }
@@ -1041,6 +1045,7 @@ fn first_sync(setting: &Setting, seed: u64) -> Result {
                 left: 0.0,
                 from: now + random.within(0.0, 5.0),
                 began: None,
+                refuses_at: None,
                 weight: random.within(0.7, 1.3),
             });
             node.full(count, 0);
@@ -1063,6 +1068,28 @@ fn first_sync(setting: &Setting, seed: u64) -> Result {
             peer.queue
                 .extend(ids.iter().map(|id| (*id, now + limit(all))));
             assert!(peer.queue.len() <= 16, "C12");
+            if peer.silent && setting.refuses {
+                peer.refuses_at.get_or_insert(now + 90.0);
+            }
+        }
+        let due = |p: &&mut Upload| p.refuses_at.is_some_and(|at| now >= at - 1e-9);
+        let mut refused = false;
+        for peer in peers.iter_mut().filter(due) {
+            let ids: Vec<_> = peer.queue.drain(..).map(|(id, _)| id).collect();
+            peer.refuses_at = None;
+            refused = true;
+            let at = node.now();
+            node.blocks.not_found(&node.headers, peer.id, &ids, at);
+            let tip = Headers {
+                request_id: 0,
+                headers: vec![node.chains[0].headers[setting.blocks].clone()],
+            };
+            let out = node.headers(peer.id, tip, at);
+            node.send(out);
+        }
+        if refused {
+            node.go_on();
+            continue;
         }
         if node.height() == setting.blocks as u64 {
             return Result {
@@ -1118,6 +1145,9 @@ fn first_sync(setting: &Setting, seed: u64) -> Result {
         for (at, _) in &coming {
             next = next.min(at.max(now));
         }
+        for at in peers.iter().filter_map(|p| p.refuses_at) {
+            next = next.min(at.max(now));
+        }
         for (i, peer) in peers.iter_mut().enumerate() {
             if let Some(rate) = rates.get(&i) {
                 peer.began.get_or_insert(now);
@@ -1163,6 +1193,7 @@ fn table(blocks: usize, silent: usize) -> Setting {
         up: 20.0,
         blocks,
         silent,
+        refuses: false,
         size: f64::from(FULL),
     }
 }
@@ -1207,14 +1238,25 @@ fn slow_lines() {
     }
 }
 
-/// Silent peers must not hold the few places that a slow line has.
+/// Peers that deliver nothing must not hold the few places that a slow line has, whether they are
+/// silent or answer `notfound` just in time.
 #[test]
 fn silent_peers_on_a_slow_line() {
-    let lines = [(0.75, 2), (0.9, 3), (1.0, 2), (1.05, 2)];
-    let run = |(down, silent)| {
+    let lines = [
+        (0.75, 2, false),
+        (0.9, 3, false),
+        (1.0, 2, false),
+        (1.05, 2, false),
+        (0.5, 3, true),
+        (0.75, 2, true),
+        (1.0, 2, true),
+        (1.2, 4, true),
+    ];
+    let run = |(down, silent, refuses)| {
         move || {
             let setting = Setting {
                 down,
+                refuses,
                 ..table(300, silent)
             };
             let result = worst(&setting, 1..=3);

@@ -465,6 +465,38 @@ fn raw_is_done(raw: &mut Raw) {
     while raw.next().unwrap() != Message::Pong(9) {}
 }
 
+/// A peer that sends a header it was asked for in vain has the block by now.
+#[test]
+fn a_block_that_comes_later() {
+    let chain = Blocks::new().grow(3, b"a");
+    let (_time, _node, mut raw, _socket, ids) = asked_by_hand(&chain);
+    ids.iter()
+        .for_each(|id| raw.send(&Message::NotFound(NotFound::Blocks(vec![*id]))));
+    raw.send(&Message::Headers(Headers {
+        request_id: 0,
+        headers: vec![chain.blocks[3].header.clone()],
+    }));
+    assert_eq!(raw.serve_headers(&chain), Some(ids));
+}
+
+/// If a waiting block cannot be written, it is requested again after a while.
+#[test]
+fn a_directory_that_is_gone_for_a_while() {
+    let chain = Blocks::new().grow(1, b"a");
+    let (time, node, mut raw, _socket, ids) = asked_by_hand(&chain);
+    let dir = &node.disk.bodies.0;
+    std::fs::remove_dir_all(dir).unwrap();
+    raw.send(&Message::Block(chain.blocks[1].clone()));
+    raw_is_done(&mut raw);
+    assert!(node.service.last_failure().is_some());
+    std::fs::create_dir(dir).unwrap();
+    time.pass(10);
+    node.service.network().tick();
+    assert_eq!(raw.serve_headers(&chain), Some(ids));
+    raw.send(&Message::Block(chain.blocks[1].clone()));
+    until(&time, &[&node], || node.tip() == chain.tip());
+}
+
 /// If this node's disk fails, the block is tried again after a while. No peer is to blame.
 #[test]
 fn a_disk_that_fails_once() {

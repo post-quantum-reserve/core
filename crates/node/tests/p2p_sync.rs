@@ -313,6 +313,35 @@ fn first_sync_and_the_other_peers() {
     assert_eq!(told_all(&node), [false, true, true]);
 }
 
+/// A block that came after the node had caught up, and before its first sync ended, is announced
+/// then to those that do not have it.
+#[test]
+fn the_end_of_the_first_sync_announces_the_tip() {
+    let main = chain().grow(4, EASY, 1);
+    let old = main.clone().cut(3);
+    let mut node = Node::new(0);
+    node.connect(1, true, ip(1));
+    node.serve_all(1, &old);
+    node.connect(2, false, ip(2));
+    node.own(&old);
+    // The node makes block 4.
+    assert!(node.sync.add_own(main.headers[4].clone()));
+    let (_, out) = node.sync.activate(main.tip()).unwrap();
+    assert_eq!(out.len(), 0);
+    node.receive(2, 0, &main.headers[1..=4]);
+    node.sync.first_sync_done();
+    let out = node.sync.take_out();
+    node.out(out);
+    let news = Headers {
+        request_id: 0,
+        headers: vec![main.headers[4].clone()],
+    };
+    assert_eq!(node.announced, [(PeerId(1), news)]);
+    // Only once.
+    node.sync.first_sync_done();
+    assert_eq!(node.sync.take_out().len(), 0);
+}
+
 /// A peer that does not answer delays the choice of a chain by 60 s at most.
 #[test]
 fn silent_peers_delay_the_choice_for_a_minute() {

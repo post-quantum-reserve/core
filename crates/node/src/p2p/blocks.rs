@@ -126,10 +126,23 @@ struct Peer {
     /// It let a new block wait. It is asked last until it delivers one.
     is_late: bool,
     last_block: Duration,
+    /// How long it had owed blocks since its last one when it last sent a `notfound`, and when that
+    /// was.
+    waited: (Duration, Duration),
     /// How long its last block took.
     took: Option<Duration>,
     /// The node is about to disconnect it.
     is_leaving: bool,
+}
+
+impl Peer {
+    /// How long it has owed blocks since it delivered one. A `notfound` does not start this again, or
+    /// a peer could keep its place for ever.
+    fn waits(&self, now: Now) -> Duration {
+        let (before, at) = self.waited;
+        let since = self.owes.first().map(|o| o.since.max(at));
+        before + since.map_or(Duration::ZERO, |since| now.mono.saturating_sub(since))
+    }
 }
 
 /// The first missing block holds up the sync.
@@ -316,6 +329,7 @@ impl BlockSync {
             one_at_a_time: false,
             is_late: false,
             last_block: now.mono,
+            waited: (Duration::ZERO, now.mono),
             took: None,
             is_leaving: false,
         };
@@ -375,6 +389,7 @@ impl BlockSync {
             peer.took = Some(now.mono.saturating_sub(since));
         }
         peer.last_block = now.mono;
+        peer.waited = (Duration::ZERO, now.mono);
         peer.is_late = false;
         peer.one_at_a_time &= !peer.owes.is_empty();
     }
@@ -435,6 +450,7 @@ impl BlockSync {
         let Some(peer) = self.peers.get_mut(&id) else {
             return;
         };
+        peer.waited = (peer.waits(now), now.mono);
         peer.owes.retain(|o| !ids.contains(&o.id));
         // That was an answer.
         self.stall.take_if(|s| s.peer == id);
@@ -854,10 +870,7 @@ impl BlockSync {
         // have all of them, because C3 ends only the others. The limit for a silent peer with
         // 16 blocks (C13) is 18 minutes.
         if self.at_once < MAX_AT_ONCE {
-            let is_silent = |p: &Peer| {
-                let since = p.owes.first().map(|o| o.since.max(p.last_block));
-                since.is_some_and(|since| now.mono >= since + SILENT_FOR)
-            };
+            let is_silent = |p: &Peer| !p.owes.is_empty() && p.waits(now) >= SILENT_FOR;
             let silent = self.peers.iter().filter(|(_, p)| is_silent(p));
             for id in silent.map(|(id, _)| *id).collect::<Vec<_>>() {
                 self.disconnect(id);
