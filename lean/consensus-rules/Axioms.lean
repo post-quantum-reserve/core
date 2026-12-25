@@ -84,7 +84,15 @@ def lockedTriples : List (Name × Name × Name) := [
   (`ConsensusRules.Spend.replay_steps, `ConsensusRules.Spend.ReplayStmt, `ConsensusRules.SpendSpec),
   (`ConsensusRules.Spend.one_burn, `ConsensusRules.Spend.OneBurnStmt, `ConsensusRules.SpendSpec),
   (`ConsensusRules.Spend.burn_bytes, `ConsensusRules.Spend.BurnBytesStmt, `ConsensusRules.SpendSpec),
-  (`ConsensusRules.Spend.maturity, `ConsensusRules.Spend.MaturityStmt, `ConsensusRules.SpendSpec)]
+  (`ConsensusRules.Spend.maturity, `ConsensusRules.Spend.MaturityStmt, `ConsensusRules.SpendSpec),
+  (`ConsensusRules.ValidBlock.block_exact, `ConsensusRules.ValidBlock.BlockExactStmt, `ConsensusRules.ValidBlockSpec),
+  (`ConsensusRules.ValidBlock.genesis_exact, `ConsensusRules.ValidBlock.GenesisExactStmt, `ConsensusRules.ValidBlockSpec),
+  (`ConsensusRules.ValidBlock.chain_steps, `ConsensusRules.ValidBlock.ChainStepsStmt, `ConsensusRules.ValidBlockSpec),
+  (`ConsensusRules.ValidBlock.chain_parts, `ConsensusRules.ValidBlock.ChainPartsStmt, `ConsensusRules.ValidBlockSpec),
+  (`ConsensusRules.ValidBlock.chain_supply, `ConsensusRules.ValidBlock.ChainSupplyStmt, `ConsensusRules.ValidBlockSpec),
+  (`ConsensusRules.ValidBlock.block_limits, `ConsensusRules.ValidBlock.BlockLimitsStmt, `ConsensusRules.ValidBlockSpec),
+  (`ConsensusRules.ValidBlock.best_chain, `ConsensusRules.ValidBlock.BestChainStmt, `ConsensusRules.ValidBlockSpec),
+  (`ConsensusRules.ValidBlock.reorg, `ConsensusRules.ValidBlock.ReorgStmt, `ConsensusRules.ValidBlockSpec)]
 
 /-- Locked statements that are not a locked predicate applied to one locked
 definition (`AsertRangeFor asertNextTarget`), each with the reason it needs no
