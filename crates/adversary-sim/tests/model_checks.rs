@@ -182,6 +182,24 @@ fn assert_orphan_row(
     );
 }
 
+/// `docs/threat-model.md` quotes two ratios of these rows. A change of the rows must reach it.
+#[test]
+fn threat_model_quotes_the_efficiency_leads_of_the_chip_row() {
+    let doc = include_str!("../../../docs/threat-model.md");
+    let p = reference_profiles();
+    let per_watt = |i: usize| p[i].gh_per_sec / p[i].watts;
+    let lead = |i: usize| (per_watt(3) / per_watt(i)).round();
+    for text in [
+        format!(
+            "about {} times the hashes per watt of an RTX 4090 GPU",
+            lead(0)
+        ),
+        format!("about {} times those of a tuned FPGA miner", lead(2)),
+    ] {
+        assert!(doc.contains(&text), "docs/threat-model.md must say: {text}");
+    }
+}
+
 #[test]
 fn reference_profiles_match_documented_estimates() {
     // Source: documented `[estimate]` input table in `a1_rental::reference_profiles`:

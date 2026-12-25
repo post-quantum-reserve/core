@@ -8,9 +8,10 @@
 //! 4. **Algorithm-sharing scenario** (borrowing hashrate from a larger chain sharing single `SHA3-256`
 //!    vs. a unique two-family hash `SHA3-256(BLAKE3)` with zero external ASIC overhang)
 //!
-//! All hardware figures below are explicitly tagged `[estimate]`. The ASIC row is derived from vendor
-//! figures for other chips (see [`reference_profiles`]); the rental rows are not sourced yet
-//! and were not re-derived for one full PoW hash.
+//! All hardware figures below are explicitly tagged `[estimate]`. The ASIC row and the speed and power
+//! of the FPGA row are derived from published figures for other coins (see [`reference_profiles`]).
+//! The speed and power of the GPU rows, and all rental prices, unit counts and rental card prices,
+//! are not sourced yet.
 
 /// Hardware class parameters for mining `pow_hash` (`wave2` §2.2: `BLAKE3` of the header inside
 /// `0x07`-tagged `SHA3-256`, with a `0x08` context digest computed once per template) (`[estimate]`).
@@ -118,14 +119,23 @@ pub struct AlgoSharingRow {
 ///   second and 4.82 nJ each
 ///   (<https://www.nicehash.com/profitability-calculator/osprey-electronics-e300-vu35p>).
 ///
-/// One PoW hash takes `3 * 4.82 + 10.06 = 24.5` nJ, or 0.041 GH/J. The E200 is taken as two VU13P,
-/// because one chip could not reach twice the SHA3x rate per LUT of the other Osprey boxes. A
-/// VU13P (1,728K LUTs) then does 20.88 G permutations or, scaled from the VU35P (872K LUTs), 88.3 G
-/// compressions per second, and `1 / (1/20.88 + 3/88.3) = 12.2` GH/s at 299 W. The row rounds this.
+/// One PoW hash takes `3 * 4.82 + 10.06 = 24.5` nJ, or 0.041 GH/J. An E200 holds two VU13P (vendor's
+/// product page, as quoted in the review of #653). A VU13P (1,728K LUTs) then does 20.88 G
+/// permutations or, scaled from the VU35P (872K LUTs), 88.3 G compressions per second, and
+/// `1 / (1/20.88 + 3/88.3) = 12.2` GH/s at 299 W. The row rounds this.
 ///
-/// These boxes run below the normal core voltage of 0.85 V and are well tuned, so the row is a high
-/// estimate per watt. Post-layout energy figures at normal voltage (Sugier, IJET 72(3), 2026,
-/// <https://doi.org/10.24425/ijet.2026.1716>) give 66 to 80 nJ per hash, about 0.01 GH/J for a board.
+/// The row describes a tuned mining box and is near the top of the published range, which gives 14 to
+/// 80 nJ per hash (0.070 to 0.013 GH/J):
+/// - Low end: one developer claims 9 GH/s at 90 to 100 W on Alephium for a VU13P card at 0.615 V
+///   (<https://github.com/asof/ALPH-FPGA>). With the E200 for Keccak that is 14.3 to 14.8 nJ. It is
+///   self-reported without a method, so the row does not use it.
+/// - High end: post-layout figures at normal voltage give 59 to 80 nJ, dynamic power only (Sugier,
+///   IJET 72(3), 2026, <https://doi.org/10.24425/ijet.2026.1716>).
+///
+/// For a rented class this model reads the speed and never the watts. 12 GH/s is a deliberate upper
+/// figure, which favours the attacker. A rented cloud card is probably nearer 3 to 5 GH/s
+/// `[estimate]`. Below
+/// 9.375 GH/s (at these prices) the RTX 4090 row becomes the cheapest class.
 pub fn reference_profiles() -> [HardwareProfile; 4] {
     [
         HardwareProfile {
