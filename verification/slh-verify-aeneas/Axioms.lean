@@ -39,6 +39,12 @@ instance : MonadEnv EnvM where
 def moduleOf? (env : Environment) (n : Name) : Option Name :=
   (env.getModuleIdxFor? n).map fun i => env.header.moduleNames[i.toNat]!
 
+/-- Checks every axiom that `n` depends on, also through other packages. -/
+def checkAxioms (env : Environment) (n : Name) : IO (List String) := do
+  let used := ((collectAxioms n : EnvM (Array Name)).run' env).toList
+  IO.println s!"'{n}' depends on axioms: {used}"
+  return used.filter (!allowedAxioms.contains ·) |>.map (s!"{n} uses the non-standard axiom {·}")
+
 def checkClaim (env : Environment) (c : Claim) : IO (List String) := do
   let mut errors : List String := []
   match env.find? c.thm with
@@ -51,11 +57,7 @@ def checkClaim (env : Environment) (c : Claim) : IO (List String) := do
     if moduleOf? env n != some mod then errors := s!"{n} is not defined in {mod}" :: errors
     unless ((env.find? c.stmt).bind (·.value?)).any (·.getUsedConstants.contains n) do
       errors := s!"{c.stmt} does not mention {n}" :: errors
-  let used := ((collectAxioms c.thm : EnvM (Array Name)).run' env).toList
-  IO.println s!"'{c.thm}' depends on axioms: {used}"
-  for a in used do
-    unless allowedAxioms.contains a do errors := s!"non-standard axiom {a}" :: errors
-  return errors
+  return errors ++ (← checkAxioms env c.thm)
 
 def main : IO UInt32 := do
   initSearchPath (← findSysroot)
@@ -63,7 +65,8 @@ def main : IO UInt32 := do
   let mut errors : List String := []
   for c in claims do errors := errors ++ (← checkClaim env c)
   for n in required do
-    unless (env.find? n matches some (.thmInfo _)) do errors := s!"{n} is not a theorem" :: errors
+    if env.find? n matches some (.thmInfo _) then errors := errors ++ (← checkAxioms env n)
+    else errors := s!"{n} is not a theorem" :: errors
   -- Every statement must be proved, and nothing in this package may be assumed.
   let names := env.constants.map₁.toList.filter fun (n, _) =>
     ((moduleOf? env n).map (·.getRoot)) == some `SlhVerifyAeneas

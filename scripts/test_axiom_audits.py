@@ -1,8 +1,9 @@
-"""Plant a false proof and check that every Axioms.lean refuses it (L-261216-7tvl).
+"""Plant false proofs and check that every Axioms.lean refuses them (L-261216-7tvl).
 
 An `unsafe def` can "prove" anything by calling itself. Lean reports no unusual axioms for it, and
 an export for the external checkers leaves it out. So an audit that reads only the axioms accepts
-it: each Axioms.lean must also require a theorem.
+it: each Axioms.lean must also require a theorem. And a theorem can rest on an unproved one, over the
+axiom `sorryAx`, also in another package. So each must check the axioms of every theorem it names.
 
     python3 -I scripts/test_axiom_audits.py
 
@@ -27,6 +28,10 @@ def false_proof(name: str, claim: str = "False") -> str:
     return f"set_option linter.defProp false in\nunsafe def {name} : {claim} := {name}\n"
 
 
+def unproved(name: str, claim: str = "False") -> str:
+    return f"theorem {name} : {claim} := sorry\n"
+
+
 def audited_module(audit: Path) -> str:
     """The module that an Axioms.lean loads and checks."""
     found = re.findall(r"importModules #\[\{ module := `(\w+) \}\]", audit.read_text(encoding="utf-8"))
@@ -37,12 +42,12 @@ def audited_module(audit: Path) -> str:
 
 def audited_theorems(audit: Path) -> dict[str, str | None]:
     """The theorems that a verification/*/Axioms.lean names, each with its statement if it has one."""
-    text, name = audit.read_text(encoding="utf-8"), rf"`({audited_module(audit)}\.\w+)"
+    text, name = audit.read_text(encoding="utf-8"), rf"`({audited_module(audit)}(?:\.\w+)+)"
     # `thm, `stmt in a list of claims, or two definitions `thm` and `stmt`
     names: dict[str, str | None] = dict(re.findall(rf"{name}(?:,|\ndef stmt : Name :=)\s*{name[:-1]}Stmt)", text))
-    if required := re.search(r"def required : List Name := \[(.*?)\]", text, re.DOTALL):
-        names |= dict.fromkeys(re.findall(name, required[1]))
-    return names
+    # Every other name that is not a module of the package must be a theorem without a statement.
+    return names | {other: None for other in re.findall(name, text) if other not in {*names, *names.values()}
+                    and not (audit.parent / f"{other.replace('.', '/')}.lean").exists()}
 
 
 class AxiomAuditTests(unittest.TestCase):
@@ -61,8 +66,9 @@ class AxiomAuditTests(unittest.TestCase):
         return done.stdout.strip()
 
     def audit(self, audit: Path, source: str, manifest: str = "",
-              lean_path: str = "") -> subprocess.CompletedProcess[str]:
-        """Compile `source` as the module that `audit` loads, then run the audit on it."""
+              lean_path: str = "", other: str = "") -> subprocess.CompletedProcess[str]:
+        """Compile `other` as a module outside the package and `source` as the module that `audit`
+        loads, then run the audit on it."""
         module = audited_module(audit)
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
@@ -71,19 +77,21 @@ class AxiomAuditTests(unittest.TestCase):
                 (path / module).symlink_to(audit.parent / ".lake/build/lib/lean" / module)
             shutil.copy(audit.with_name("lean-toolchain"), path)  # elan reads it
             (path / "AxiomCheck.lean").write_text(manifest, encoding="utf-8")
-            (path / f"{module}.lean").write_text(source, encoding="utf-8")
             env = {"LEAN_PATH": f"{tmp}{os.pathsep}{lean_path}" if lean_path else tmp}
-            built = self.command("lean", "-o", f"{module}.olean", f"{module}.lean", cwd=path, **env)
-            self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
+            for name, text in (("Other", other), (module, source)):
+                (path / f"{name}.lean").write_text(text, encoding="utf-8")
+                built = self.command("lean", "-o", f"{name}.olean", f"{name}.lean", cwd=path, **env)
+                self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
             return self.command("lean", "--run", str(audit), cwd=path, **env)
 
     def test_lean_packages(self) -> None:
         """Audit each package as it is, with one more theorem in its root module and AxiomCheck.lean."""
-        manifests = sorted(ROOT.glob("lean/*/AxiomCheck.lean"))
-        self.assertTrue(manifests)
-        for manifest in manifests:
-            with self.subTest(package=manifest.parent.name):
-                package, audit = manifest.parent, manifest.with_name("Axioms.lean")
+        # open-challenges has statements only
+        packages = sorted({path.parent for path in ROOT.glob("lean/*/lakefile.*")} - {ROOT / "lean/open-challenges"})
+        self.assertTrue(packages)
+        for package in packages:
+            with self.subTest(package=package.name):
+                manifest, audit = package / "AxiomCheck.lean", package / "Axioms.lean"
                 self.lake(package, "build")
                 lean_path = self.lake(package, "env", "printenv", "LEAN_PATH")
                 root = (package / f"{audited_module(audit)}.lean").read_text(encoding="utf-8") + "\n"
@@ -93,25 +101,41 @@ class AxiomAuditTests(unittest.TestCase):
                 self.assertEqual(done.returncode, 0, done.stderr)
                 self.assertIn("'Planted.claim' depends on axioms: []", done.stdout)
 
-                done = self.audit(audit, root + false_proof("Planted.claim"), listed, lean_path)
-                self.assertEqual(done.returncode, 1, "accepted a false proof")
-                self.assertIn("Planted.claim: not a theorem", done.stderr)
+                for proof, error in ((false_proof, "not a theorem"), (unproved, "non-standard axioms [sorryAx]")):
+                    done = self.audit(audit, root + proof("Planted.claim"), listed, lean_path)
+                    self.assertEqual(done.returncode, 1, f"accepted a false proof: {error}")
+                    self.assertIn(f"Planted.claim: {error}", done.stderr)
+
+    def stand_in(self, audit: Path, proofs: dict[str, str], other: str = "") -> str:
+        """What the audit says about a module that has only the theorems and their statements. Each
+        theorem proves `True`, except those in `proofs`."""
+        source = "import Other\n"
+        for name, stmt in audited_theorems(audit).items():
+            source += f"def {stmt} : Prop := {name not in proofs}\n" if stmt else ""
+            source += proofs.get(name, theorem(name, stmt or "True"))
+        done = self.audit(audit, source, other=other)
+        self.assertEqual(done.returncode, 1)  # The stand-in lacks what the statements are about.
+        return done.stderr
 
     def test_verification_packages(self) -> None:
-        """These need Mathlib, so audit a stand-in that has only the theorems and their statements."""
-        audits = sorted(ROOT.glob("verification/*/Axioms.lean"))
-        self.assertTrue(audits)
-        for audit in audits:
-            with self.subTest(package=audit.parent.name):
-                names = audited_theorems(audit)
-                self.assertTrue(names)
-                for claim, proof in (("True", theorem), ("False", false_proof)):
-                    done = self.audit(audit, "".join(
-                        f"def {stmt} : Prop := {claim}\n{proof(name, stmt)}" if stmt else proof(name)
-                        for name, stmt in names.items()))
-                    self.assertEqual(done.returncode, 1)  # The stand-in lacks what the statements are about.
-                    for name in names:
-                        self.assertEqual(f"{name} is not a theorem" in done.stderr, proof is false_proof, done.stderr)
+        """These need Mathlib, so audit a stand-in."""
+        packages = sorted({path.parent for path in ROOT.glob("verification/*/lakefile.*")})
+        self.assertTrue(packages)
+        for package in packages:
+            with self.subTest(package=package.name):
+                audit = package / "Axioms.lean"
+                claims = {name: stmt or "False" for name, stmt in audited_theorems(audit).items()}
+                self.assertTrue(claims)
+                errors = self.stand_in(audit, {})
+                self.assertNotIn("not a theorem", errors)
+                self.assertNotIn("sorryAx", errors)
+
+                errors = self.stand_in(audit, {name: false_proof(name, claim) for name, claim in claims.items()})
+                for name, claim in claims.items():
+                    self.assertIn(f"{name} is not a theorem", errors)
+                    # One at a time, because an audit may name only the axiom.
+                    proof = f"theorem {name} : {claim} := Other.claim\n"
+                    self.assertIn("sorryAx", self.stand_in(audit, {name: proof}, unproved("Other.claim")), name)
 
 
 if __name__ == "__main__":
