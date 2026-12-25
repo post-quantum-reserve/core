@@ -544,7 +544,23 @@ impl State {
 
     // ------------------------------------------------------------ Payee book (§4.2)
 
+    /// The first payee with an address that is one of `account`'s keys. The
+    /// rules read such an address as the payee's, so a caller must not check a
+    /// payment while there is one (§4.2).
+    pub fn own_payee(&self, account: &Account) -> Option<&str> {
+        self.payees
+            .iter()
+            .find(|e| {
+                e.addresses
+                    .iter()
+                    .any(|a| account.keys.iter().any(|k| k.script == a.script))
+            })
+            .map(|e| e.name.as_str())
+    }
+
     /// Checked against `self`'s windows in force, as [`State::context`] uses.
+    /// The caller also asks [`crate::bip32::Enrollment::owns`], which reaches
+    /// past them.
     fn check_new_script<E>(&self, account: &Account, script: &[u8]) -> Result<(), Error<E>> {
         if !script_kind(script).standard() {
             return Err(Error::NonStandardScript);
