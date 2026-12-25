@@ -42,19 +42,80 @@ theorem strictFold_eq (f : Nat → UInt8 → Nat) (bs : Bytes) (x : Nat) :
   | nil => rfl
   | cons b bs ih => exact (force_eq _ _).trans (ih _)
 
-def strictLane (bs : Bytes) : Nat → Nat :=
-  strictFold (fun x b => (x + b.toNat + 1) * 0x100000001b3 % 2 ^ 64) bs
+/-- One byte of `toyLane`. -/
+def laneStep (x : Nat) (b : UInt8) : Nat := (x + b.toNat + 1) * 0x100000001b3 % 2 ^ 64
 
-theorem strictLane_eq (bs : Bytes) (x : Nat) : strictLane bs x = Spend.Vectors.toyLane x bs :=
-  strictFold_eq _ bs x
+theorem laneStep_lt (x : Nat) (b : UInt8) : laneStep x b < 2 ^ 64 :=
+  Nat.mod_lt _ (Nat.two_pow_pos 64)
+
+/-- Four lanes in one number, 128 bits each, so that the kernel goes through the
+bytes once instead of four times. -/
+def pack (a b c d : Nat) : Nat := a + 2 ^ 128 * (b + 2 ^ 128 * (c + 2 ^ 128 * d))
+
+/-- One byte of all four lanes. -/
+def packedStep (x : Nat) (b : UInt8) : Nat :=
+  ((x + (b.toNat + 1) * pack 1 1 1 1) * 0x100000001b3) &&&
+    pack (2 ^ 64 - 1) (2 ^ 64 - 1) (2 ^ 64 - 1) (2 ^ 64 - 1)
+
+theorem land_split {a m : Nat} (r s : Nat) (ha : a < 2 ^ 128) (hm : m < 2 ^ 128) :
+    (a + 2 ^ 128 * r) &&& (m + 2 ^ 128 * s) = (a &&& m) + 2 ^ 128 * (r &&& s) := by
+  have h1 := Nat.and_mod_two_pow (a := a + 2 ^ 128 * r) (b := m + 2 ^ 128 * s) (n := 128)
+  have h2 := Nat.and_div_two_pow (a := a + 2 ^ 128 * r) (b := m + 2 ^ 128 * s) (n := 128)
+  rw [Nat.add_mul_mod_self_left, Nat.add_mul_mod_self_left, Nat.mod_eq_of_lt ha,
+    Nat.mod_eq_of_lt hm] at h1
+  rw [Nat.add_mul_div_left _ _ (Nat.two_pow_pos 128), Nat.add_mul_div_left _ _ (Nat.two_pow_pos 128),
+    Nat.div_eq_of_lt ha, Nat.div_eq_of_lt hm, Nat.zero_add, Nat.zero_add] at h2
+  rw [← h1, ← h2]
+  exact (Nat.mod_add_div _ _).symm
+
+theorem packedStep_eq {a b c d : Nat} (v : UInt8) (ha : a < 2 ^ 64) (hb : b < 2 ^ 64)
+    (hc : c < 2 ^ 64) :
+    packedStep (pack a b c d) v = pack (laneStep a v) (laneStep b v) (laneStep c v) (laneStep d v) := by
+  have hv : v.toNat < 256 := v.toNat_lt
+  have low {x : Nat} (hx : x < 2 ^ 64) : (x + v.toNat + 1) * 0x100000001b3 < 2 ^ 128 := by omega
+  have e : (pack a b c d + (v.toNat + 1) * pack 1 1 1 1) * 0x100000001b3 =
+      pack ((a + v.toNat + 1) * 0x100000001b3) ((b + v.toNat + 1) * 0x100000001b3)
+        ((c + v.toNat + 1) * 0x100000001b3) ((d + v.toNat + 1) * 0x100000001b3) := by
+    simp only [pack]; omega
+  have hm : 2 ^ 64 - 1 < 2 ^ 128 := by decide
+  rw [packedStep, e]
+  simp only [pack]
+  rw [land_split _ _ (low ha) hm, land_split _ _ (low hb) hm, land_split _ _ (low hc) hm]
+  simp only [Nat.and_two_pow_sub_one_eq_mod, laneStep]
+
+/-- The induction over the bytes, without any number in it. With `2 ^ 64` in the
+goal, one of the external checkers gives up. -/
+theorem foldl_pack {pk : Nat → Nat → Nat → Nat → Nat} {step lane : Nat → UInt8 → Nat}
+    {ok : Nat → Prop} (hok : ∀ x v, ok (lane x v))
+    (h : ∀ a b c d v, ok a → ok b → ok c →
+      step (pk a b c d) v = pk (lane a v) (lane b v) (lane c v) (lane d v)) (bs : Bytes) :
+    ∀ a b c d, ok a → ok b → ok c →
+      bs.foldl step (pk a b c d) =
+          pk (bs.foldl lane a) (bs.foldl lane b) (bs.foldl lane c) (bs.foldl lane d) ∧
+        ok (bs.foldl lane a) ∧ ok (bs.foldl lane b) ∧ ok (bs.foldl lane c) := by
+  induction bs with
+  | nil => exact fun a b c d ha hb hc => ⟨rfl, ha, hb, hc⟩
+  | cons v bs ih =>
+    intro a b c d ha hb hc
+    simp only [List.foldl_cons]
+    rw [h a b c d v ha hb hc]
+    exact ih _ _ _ _ (hok a v) (hok b v) (hok c v)
 
 def strictBytes (bs : Bytes) : Bytes :=
-  force (strictLane bs 1) fun a => force (strictLane bs 2) fun b =>
-    force (strictLane bs 3) fun c => force (strictLane bs 4) fun d =>
-      leBytes 8 a ++ leBytes 8 b ++ leBytes 8 c ++ leBytes 8 d
+  force (strictFold packedStep bs (pack 1 2 3 4)) fun x =>
+    leBytes 8 (x % 2 ^ 128) ++ leBytes 8 (x / 2 ^ 128 % 2 ^ 128) ++
+      leBytes 8 (x / 2 ^ 256 % 2 ^ 128) ++ leBytes 8 (x / 2 ^ 384)
 
 theorem strictBytes_eq (bs : Bytes) : strictBytes bs = (Spend.Vectors.toyHash bs).1 := by
-  simp only [strictBytes, force_eq, strictLane_eq]
+  have unpack {a b c d : Nat} (ha : a < 2 ^ 64) (hb : b < 2 ^ 64) (hc : c < 2 ^ 64) :
+      pack a b c d % 2 ^ 128 = a ∧ pack a b c d / 2 ^ 128 % 2 ^ 128 = b ∧
+        pack a b c d / 2 ^ 256 % 2 ^ 128 = c ∧ pack a b c d / 2 ^ 384 = d := by
+    simp only [pack]; omega
+  obtain ⟨h, ha, hb, hc⟩ := foldl_pack (pk := pack) (step := packedStep) (lane := laneStep)
+    (ok := fun x => x < 2 ^ 64) laneStep_lt (fun _ _ _ _ v => packedStep_eq v) bs 1 2 3 4
+    (by decide) (by decide) (by decide)
+  obtain ⟨h1, h2, h3, h4⟩ := unpack (d := bs.foldl laneStep 4) ha hb hc
+  rw [strictBytes, force_eq, strictFold_eq, h, h1, h2, h3, h4]
   rfl
 
 /-- The toy hash of `SpendVectors.lean`, evaluated byte by byte. The kernel

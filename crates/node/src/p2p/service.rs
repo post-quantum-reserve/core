@@ -674,8 +674,8 @@ impl<R: HeaderRules> Joined<R> {
             let is_used = match &mut chains.blocks {
                 Some(blocks) if is_push && matches!(verdict, Verdict::Keep) => {
                     let is_used = blocks.pushed(&chains.headers, peer, id, now);
-                    // The peer is not to blame if this node cannot read its headers.
-                    if !is_used && chains.headers.failure().is_none() {
+                    // Also if this node cannot read its headers. An honest peer does not run out.
+                    if !is_used {
                         verdict = Verdict::Charge;
                     }
                     is_used
@@ -1349,9 +1349,9 @@ mod tests {
             let id = id_of(genesis, 3);
             assert!(joined.chains().headers.mark_invalid(id, []).contains(&id));
             assert!(!push(2, genesis, 3));
-            // The disk of the headers fails, which is no fault of the peer.
+            // Also after the disk of the headers has failed, or a peer could send without limit.
             joined.chains().headers.close();
-            assert!(push(2, genesis, 4));
+            assert!(!push(2, genesis, 4));
             assert!(joined.chains().headers.failure().is_some());
         });
     }
