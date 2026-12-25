@@ -162,7 +162,8 @@ fn reason(name: &str) -> Fault {
         }
         "proof of work above the target" => Fault::Header(HeaderError::ProofOfWork),
         "scheme 0x01 surcharge one above the limit"
-        | "scheme 0x02 surcharge one above the limit" => Fault::Weight,
+        | "scheme 0x02 surcharge one above the limit"
+        | "surcharge of a second signature one above the limit" => Fault::Weight,
         "coinbase of height 11" | "coinbase of height 13" => {
             Fault::Spend(SpendError::CoinbaseHeightMismatch)
         }
@@ -201,7 +202,7 @@ fn valid_blocks_match_lean() {
         }
     };
     let rows = vectors.get("valid_blocks").arr();
-    assert_eq!(rows.len(), 32);
+    assert_eq!(rows.len(), 34);
     for row in rows {
         let name = row.get("name").str();
         let before = state(row.get("state").str());

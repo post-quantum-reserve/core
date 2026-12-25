@@ -41,6 +41,12 @@ theorem parentTimestamp_map {chain : List BlockHeader} {p : BlockHeader}
     parentTimestamp (chain.map timestampOf) = timestampOf p := by
   simp [parentTimestamp, List.getD, hp]
 
+theorem powHash_eq (net : Network) (h : BlockHeader) :
+    powHash net.env.hash net.blake3 h = powDigest net h := by
+  unfold powHash powOuterOf powDigest hashInput
+  rw [powContext_bytes]
+  rfl
+
 theorem headerValid_iff (net : Network) (chain : List BlockHeader) (h : BlockHeader) :
     headerValid net chain h = true ↔ 1 ≤ chain.length ∧ HeaderRules net chain chain.length h := by
   cases hc : chain with
@@ -54,7 +60,7 @@ theorem headerValid_iff (net : Network) (chain : List BlockHeader) (h : BlockHea
     have hne : (chain.map timestampOf).isEmpty = false := by rw [hc]; rfl
     simp only [headerValid, List.head?_eq_getElem?, getLast?_eq, hg, hp, Bool.and_eq_true,
       decide_eq_true_eq, timestampValid, hne, Bool.not_false, true_and, parentTimestamp_map hp,
-      nBitsValid, expectedTarget, powValid_iff]
+      nBitsValid, expectedTarget, powHash_eq, powValid_iff]
     constructor
     · rintro ⟨⟨⟨h1, ⟨h2, h3⟩, h4⟩, _, h5⟩, _, h6⟩
       refine ⟨hl, ⟨?_, ?_, h3, h4, ?_, h6⟩⟩
@@ -63,7 +69,7 @@ theorem headerValid_iff (net : Network) (chain : List BlockHeader) (h : BlockHea
       · intro g' q hg' hq; rw [hg] at hg'; rw [hp] at hq; cases hg'; cases hq; exact of_decide_eq_true h5
     · rintro ⟨_, r⟩
       exact ⟨⟨⟨r.parent_link p hp, ⟨r.not_before_parent p hp, r.after_median⟩, r.ceiling⟩, hl,
-        decide_eq_true (r.difficulty g p hg hp)⟩, (powHash net h).2, r.proof_of_work⟩
+        decide_eq_true (r.difficulty g p hg hp)⟩, (powDigest net h).2, r.proof_of_work⟩
 
 theorem weight_encoded (extra : Weight.SchemeId → Nat) (b : Block) :
     Weight.blockWeight extra (b.txs.1.map txMeasure) = encodedWeight extra b := by

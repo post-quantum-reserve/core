@@ -2,10 +2,10 @@
 ValidBlockSpec.lean
 
 Which blocks and chains are valid: the one definition that joins the Wave 2
-specs of `rfcs/specs/wave2-tier1-consensus.md` (`v5.6`), tracked in #528.
+specs of `rfcs/specs/wave2-tier1-consensus.md` (`v5.7`), tracked in #528.
 
 * `validBlock`: decode (`CodecSpec`), parent link, timestamp and difficulty
-  (`AsertSpec`), proof of work (`ChainSpec`), both Merkle roots (`CodecSpec`),
+  (`AsertSpec`), proof of work (`CodecSpec`, `ChainSpec`), both Merkle roots (`CodecSpec`),
   weight (`WeightSpec`) and spending (`SpendSpec`), on a given chain state;
 * `validGenesis`: §3.1, the height-0 block of a network;
 * `validChain`: genesis, then `validBlock` at every height;
@@ -61,11 +61,7 @@ structure ChainState where
   utxo : Utxo
 deriving DecidableEq
 
-/-! ## Headers after genesis (§2.2, §3.2, §3.3) -/
-
-/-- `pow_hash(header) = SHA3-256(0x07 ‖ BLAKE3(header))` (§2.2). -/
-def powHash (net : Network) (h : BlockHeader) : Hash32 :=
-  hashInput net.env.hash (.powOuter (net.blake3 (headerCodec.encode h)))
+/-! ## Headers after genesis (§3.2, §3.3) -/
 
 def timestampOf (h : BlockHeader) : Nat := h.timestamp.1.1
 
@@ -81,7 +77,7 @@ def headerValid (net : Network) (chain : List BlockHeader) (h : BlockHeader) : B
       timestampValid (chain.map timestampOf) (timestampOf h) &&
       nBitsValid (nBitsOf genesis) (timestampOf genesis) (timestampOf parent) chain.length
         (nBitsOf h) &&
-      powValid (powHash net h).1 (nBitsOf h)
+      powValid (powHash net.env.hash net.blake3 h).1 (nBitsOf h)
   | _, _ => false
 
 /-! ## Weight of decoded transactions (§4.5) -/
@@ -222,6 +218,12 @@ def SameCoins (u v : Utxo) : Prop := ∀ op, lookup u op = lookup v op
 `validChain` completely. They name each hashed byte string and each limit in
 full, so a slip in a definition above cannot change both sides at once. -/
 
+/-- `pow_hash` (§2.2) with every hashed byte string in full:
+`SHA3-256(0x07 ‖ BLAKE3(header) ‖ nonce ‖ SHA3-256(0x08 ‖ header[32..144]))`. -/
+def powDigest (net : Network) (h : BlockHeader) : Hash32 :=
+  net.env.hash (0x07 :: ((net.blake3 (headerCodec.encode h)).1 ++ h.nonce.1 ++
+    (net.env.hash (0x08 :: (headerCodec.encode h).drop 32)).1))
+
 /-- §2.2, §3.2 and §3.3 for a header `h` at height `height ≥ 1`. -/
 structure HeaderRules (net : Network) (chain : List BlockHeader) (height : Nat)
     (h : BlockHeader) : Prop where
@@ -234,8 +236,7 @@ structure HeaderRules (net : Network) (chain : List BlockHeader) (height : Nat)
   difficulty : ∀ genesis parent, chain[0]? = some genesis → chain[height - 1]? = some parent →
     h.nBits.1.1 = compress (asertNextTarget (expand genesis.nBits.1.1) (height - 1)
       ((parent.timestamp.1.1 : Int) - (genesis.timestamp.1.1 : Int)))
-  proof_of_work :
-    beNat (net.env.hash (0x07 :: (net.blake3 (headerCodec.encode h)).1)).1 ≤ expand h.nBits.1.1
+  proof_of_work : beNat (powDigest net h).1 ≤ expand h.nBits.1.1
 
 /-- §2.1: both header roots commit to the body. -/
 structure RootRules (H : Bytes → Hash32) (b : Block) : Prop where
@@ -299,8 +300,7 @@ def ChainPartsFor (chain : Network → List Bytes → Option ChainState) : Prop 
     ∃ bs : List Block, blocks = bs.map blockCodec.encode ∧ st.headers = bs.map (·.header) ∧
       timestampsValid (bs.map (·.header.timestamp.1.1)) = true ∧
       chainPowValid BlockHeader (·.nBits.1.1)
-        (fun h => (net.env.hash (0x07 :: (net.blake3 (headerCodec.encode h)).1)).1)
-        (bs.map (·.header)) = true ∧
+        (fun h => (powDigest net h).1) (bs.map (·.header)) = true ∧
       connectChain rules net.env (bs.tail.map (·.txs.1)) = some st.utxo ∧
       (∀ g, bs[0]? = some g →
         net.env.hash (0x06 :: headerCodec.encode g.header) = net.env.genesisId) ∧

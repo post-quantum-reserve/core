@@ -739,7 +739,7 @@ packages:
       valid_block: "Wave 2 sections 2, 3.1 to 3.3, 4 and 5 for the bytes of one block on a chain state, for any SHA3-256, BLAKE3 and SLH-DSA.Verify functions and any extra_sig_weight. core-types has the parts but no joined function: tests/valid_block_vectors.rs joins them and is compared on fixed rows only. No node claim."
       valid_chain: "The same over every chain from the pinned genesis: whole-chain header rules, supply bound and fork choice among valid chains. Heights are unbounded Nat. No local clock rule."
       reorganization: "A model store with one undo record per block holds the same coins as a replay of its branch from genesis, after any connects and disconnects. No claim about crates/node storage."
-      valid_block_nonvacuity: "Each of 19 block faults and 10 genesis faults gives a wrong verdict on a test block and fails the locked statement; the other statements reject a wrong rule each. Toy hashes and signature (L-261216-qzii)."
+      valid_block_nonvacuity: "Each of 23 block faults and 10 genesis faults gives a wrong verdict on a test block and fails the locked statement; the other statements reject a wrong rule each. Toy hashes and signature (L-261216-qzii)."
     theorems:
       - id: asert_expand_canonical_range
         symbol: ConsensusRules.expand_canonical_range

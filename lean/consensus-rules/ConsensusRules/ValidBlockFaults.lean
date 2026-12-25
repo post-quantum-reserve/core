@@ -34,6 +34,10 @@ inductive BlockFault where
   | noProofOfWork
   /-- The proof of work is on `block_id`. -/
   | powOnBlockId
+  /-- The digest is compared with the genesis target. -/
+  | powGenesisTarget
+  /-- The digest is compared with the parent's target. -/
+  | powParentTarget
   | noTxRoot
   | noWitnessRoot
   | noWeight
@@ -41,6 +45,10 @@ inductive BlockFault where
   | weightWithoutWitness
   /-- The two surcharges are swapped. -/
   | swappedSchemes
+  /-- Only the first signature of a transaction pays a surcharge. -/
+  | firstSignatureOnly
+  /-- Every signature pays the surcharge of the first one's scheme. -/
+  | firstSchemeForAll
   /-- Every output pays the surcharge of a `Spendable` one. -/
   | burnsWeighed
   | noSpending
@@ -52,8 +60,10 @@ deriving DecidableEq
 
 def allBlockFaults : List BlockFault :=
   [.trailingBytes, .noParentLink, .linkToGenesis, .noTimestamps, .parentTimestampOnly,
-    .noDifficulty, .ownTimestamp, .difficultyHeight, .noProofOfWork, .powOnBlockId, .noTxRoot,
-    .noWitnessRoot, .noWeight, .weightWithoutWitness, .swappedSchemes, .burnsWeighed, .noSpending,
+    .noDifficulty, .ownTimestamp, .difficultyHeight, .noProofOfWork, .powOnBlockId, .powGenesisTarget,
+    .powParentTarget, .noTxRoot,
+    .noWitnessRoot, .noWeight, .weightWithoutWitness, .swappedSchemes, .firstSignatureOnly,
+    .firstSchemeForAll, .burnsWeighed, .noSpending,
     .spendingHeight, .coinbaseOnly]
 
 theorem allBlockFaults_complete : ∀ f, f ∈ allBlockFaults := by intro f; cases f <;> decide
@@ -65,6 +75,9 @@ def faultyMeasure (f : Option BlockFault) (t : Transaction) : Weight.TxMeasure :
     { m with schemes := m.schemes.map fun
       | .slhDsaSha2_128s => .slhDsaShake_128s
       | .slhDsaShake_128s => .slhDsaSha2_128s }
+  else if f = some .firstSignatureOnly then { m with schemes := m.schemes.take 1 }
+  else if f = some .firstSchemeForAll then
+    { m with schemes := m.schemes.map fun s => m.schemes.head?.getD s }
   else if f = some .burnsWeighed then { m with spendables := (outputsOf t.base).length }
   else m
 
@@ -81,12 +94,14 @@ def faultyBody (f : Option BlockFault) (net : Network) (st : ChainState) (b : Bl
       else st.headers.map timestampOf
     let from_ := if f = some .ownTimestamp then timestampOf h else timestampOf parent
     let asertHeight := if f = some .difficultyHeight then height - 1 else height
-    let digest := if f = some .powOnBlockId then blockId H h else powHash net h
+    let target := if f = some .powGenesisTarget then nBitsOf genesis
+      else if f = some .powParentTarget then nBitsOf parent else nBitsOf h
+    let digest := if f = some .powOnBlockId then blockId H h else powHash net.env.hash net.blake3 h
     if (f = some .noParentLink || decide (h.prevHash = linked)) &&
         (f = some .noTimestamps || timestampValid times (timestampOf h)) &&
         (f = some .noDifficulty ||
           nBitsValid (nBitsOf genesis) (timestampOf genesis) from_ asertHeight (nBitsOf h)) &&
-        (f = some .noProofOfWork || powValid digest.1 (nBitsOf h)) &&
+        (f = some .noProofOfWork || powValid digest.1 target) &&
         (f = some .noTxRoot || decide (h.txMerkleRoot = txMerkleRoot H (b.txids H))) &&
         (f = some .noWitnessRoot ||
           decide (h.witnessCommitmentRoot = witnessCommitmentRoot H (b.wtxids H))) &&
@@ -175,11 +190,15 @@ def catcher : BlockFault → String
   | .difficultyHeight => "coinbase only"
   | .noProofOfWork => "proof of work above the target"
   | .powOnBlockId => "coinbase only"
+  | .powGenesisTarget => "proof of work above the target"
+  | .powParentTarget => "proof of work above the target"
   | .noTxRoot => "tx_merkle_root of another body"
   | .noWitnessRoot => "witness_commitment_root of another body"
   | .noWeight => "scheme 0x01 surcharge one above the limit"
   | .weightWithoutWitness => "scheme 0x01 surcharge one above the limit"
   | .swappedSchemes => "surcharge of a scheme that is not used"
+  | .firstSignatureOnly => "surcharge of a second signature one above the limit"
+  | .firstSchemeForAll => "surcharge of a second signature one above the limit"
   | .burnsWeighed => "scheme 0x01 surcharge up to the limit"
   | .noSpending => "claim one atom above the subsidy"
   | .spendingHeight => "coinbase of height 11"

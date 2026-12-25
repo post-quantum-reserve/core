@@ -16,7 +16,7 @@ A new or changed rule in wave 2 needs a row here. [`test_valid_block_coverage.py
 | 2.1 | Both header roots match the body, with its transaction count | `Block.rootsMatch`, `txMerkleRoot`, `witnessCommitmentRoot` | CodecSpec |
 | 2.1 | The Merkle tree over 1 or more IDs | `domainRoot` | CodecSpec |
 | 2.2 | `block_id` | `blockId` | CodecSpec |
-| 2.2 | `pow_hash`, from both hash functions | `powHash` | ValidBlockSpec |
+| 2.2 | `pow_hash`, from both hash functions | `powHash`, `powOuterOf`, `powContextOf` | CodecSpec |
 | 2.3 | The tag and contents of every hashed byte string | `HashInput.tag`, `HashInput.bytes` | CodecSpec |
 | 3.1 | Genesis nonce and `prev_hash` are zero, its ID is the pinned one, both roots match | `validGenesis` | ValidBlockSpec |
 | 3.1 | Genesis needs no proof of work | `validGenesis` | ValidBlockSpec |
@@ -37,7 +37,8 @@ A new or changed rule in wave 2 needs a row here. [`test_valid_block_coverage.py
 | 4.2 | No witness for a coinbase, one for each input of a spend | `witnessCountOk` | CodecSpec |
 | 4.2 | Nothing follows the block | `Codec.decodeAll` | CodecSpec |
 | 4.2 | The first transaction, and no other, is a coinbase, of the height after the tip | `connectBlock`, `runSpends` | SpendSpec |
-| 4.2 | Spends run in order, and no coin is spent twice | `runSpends`, `resolve`, `removeSpent` | SpendSpec |
+| 4.2 | Spends run in order, each on the coins that the ones before left | `runSpends`, `resolve`, `removeSpent` | SpendSpec |
+| 4.2 | No coin is spent twice, in one transaction or in the block | `spendOk`, `connectBlock`, `blockSpent` | SpendSpec |
 | 4.2 | At most one `BurnData` output in a spend | `spendOk`, `burnCount` | SpendSpec |
 | 4.2 | An output is named by its position among all outputs | `createdFrom` | SpendSpec |
 | 4.2 | No created output replaces an unspent one | `allFresh` | SpendSpec |
@@ -60,6 +61,7 @@ These parts of wave 2 decide nothing about whether a block is valid.
 | Section | Part | Why it has no definition above |
 | --- | --- | --- |
 | 1 | The choice between chains of equal work | Node policy. `bestChain` allows each of them |
+| 1 | Which hash functions are used | A choice of primitive. `SHA3-256` is `Env.hash` and `BLAKE3` is `Network.blake3`, and `powHash` is the only definition that uses `BLAKE3` |
 | 1 | The HBM plane and reserved hash tags | Outside consensus |
 | 2.2 | Peer inventory and light-client linkage | Uses of `block_id`, not rules |
 | 3.2 | The timestamp a miner puts in a template | Miner advice. `TemplateTimestampValidStmt` proves that it passes |

@@ -105,7 +105,7 @@ def main : IO UInt32 := do
     IO.eprintln "a row starts from a state that is not listed"
     return 1
   IO.println (lbrace ++ "\n  \"schema\": \"valid_block_vectors/v1\",\n  \"spec\": " ++
-    "\"rfcs/specs/wave2-tier1-consensus.md v5.6 sections 2, 3.1 to 3.3, 4 and 5\",\n" ++
+    "\"rfcs/specs/wave2-tier1-consensus.md v5.7 sections 2, 3.1 to 3.3, 4 and 5\",\n" ++
     "  \"primitives\": \"toy hashes and signature, see lean/consensus-rules/ConsensusRules/ValidBlockVectors.lean\",\n" ++
     "  \"genesis_id\": " ++ hex net.env.genesisId.1 ++ ",\n" ++
     "  \"toy_hash_abc\": " ++ hex (toyHash [0x61, 0x62, 0x63]).1 ++ ",\n" ++

@@ -117,7 +117,7 @@ def net : Network := netFor genesisId
 
 /-! ## Mining -/
 
-def meets (h : BlockHeader) : Bool := powValid (powHash net h).1 (nBitsOf h)
+def meets (h : BlockHeader) : Bool := powValid (powHash net.env.hash net.blake3 h).1 (nBitsOf h)
 
 /-- The nonces below were found by counting up from 0 with `meets`. They are
 written down so that the kernel does not repeat the search. `rows_mined` checks
@@ -157,13 +157,13 @@ def buildChain (blocks : List (Nat × Nat)) : ChainState × List Block :=
 /-- Blocks come every 100 s, faster than the schedule, so the target falls. The
 last one is 50 s after its parent. -/
 def steadyBlocks : List (Nat × Nat) :=
-  [(1000100, 5), (1000200, 21), (1000300, 37), (1000400, 39), (1000500, 3), (1000600, 43),
-    (1000700, 9), (1000800, 3), (1000900, 27), (1001000, 38), (1001050, 9)]
+  [(1000100, 34), (1000200, 23), (1000300, 9), (1000400, 19), (1000500, 39), (1000600, 11),
+    (1000700, 18), (1000800, 1), (1000900, 17), (1001000, 29), (1001050, 11)]
 
 /-- Heights 6 to 11 share one second. That is the limit (§3.2). -/
 def equalBlocks : List (Nat × Nat) :=
-  [(1000100, 5), (1000200, 21), (1000300, 37), (1000400, 39), (1000500, 3), (1000600, 43),
-    (1000600, 39), (1000600, 13), (1000600, 26), (1000600, 28), (1000600, 12)]
+  [(1000100, 34), (1000200, 23), (1000300, 9), (1000400, 19), (1000500, 39), (1000600, 11),
+    (1000600, 13), (1000600, 51), (1000600, 4), (1000600, 34), (1000600, 18)]
 
 def steady : ChainState × List Block := buildChain steadyBlocks
 def equalChain : ChainState × List Block := buildChain equalBlocks
@@ -207,6 +207,15 @@ def payOtherNet : Transaction :=
 /-- Spends an `OutPoint` that does not exist. -/
 def payMissing : Transaction :=
   spendOne (coin 0x01 1) (payTo keyA (amt 5000)) keyA ⟨[pay keyB (amt 4000)], by decide⟩
+
+/-- `payA` and `payB` as one spend: 12,000 in, 10,000 out, fee 2,000, one
+signature of each scheme. -/
+def payTogether : Transaction :=
+  let s := mkSpend ⟨[input (coin 0x01 0), input (coin 0x02 0)], by decide⟩
+    ⟨[pay keyA (amt 10000)], by decide⟩
+  let sig (i : Nat) (k : Key) : InputWitness := ⟨k.scheme, k.pubkey, toySign k.scheme k.pubkey
+    (inputMessage net.env s ⟨[payTo keyA (amt 5000), payTo keyB (amt 7000)], rfl⟩ i k.scheme)⟩
+  ⟨.spend s, ⟨[sig 0 keyA, sig 1 keyB], by simp [MAX_TX_INPUTS]⟩, rfl⟩
 
 /-- The coinbase, then `rest`. -/
 def body (cb : Transaction) (rest : List Transaction)
@@ -252,66 +261,77 @@ def BOTH_WEIGHT : Nat := 144 + 1 + 53 + 7987 + 8000 + 3 * 471
 /-- The surcharge that brings that block to exactly `W_MAX`. -/
 def FILL : Nat := 2097152 - BOTH_WEIGHT
 
+/-- The same for `payTogether`: 144 + 1 header and count bytes, 12 for the
+coinbase, 15,917 for `payTogether` and 471 for its output. -/
+def TOGETHER_FILL : Nat := 2097152 - (144 + 1 + 12 + 15917 + 471)
+
 def rows : List Row := [
-  { name := "coinbase only", block := cand 15, valid := true },
-  { name := "two spends and all fees", block := cand 13 bothTxs, valid := true },
+  { name := "coinbase only", block := cand 14, valid := true },
+  { name := "two spends and all fees", block := cand 81 bothTxs, valid := true },
   -- §2.1, §4.2 encoding
-  { name := "empty", block := cand 15, raw := some [], valid := false },
-  { name := "trailing byte", block := cand 15,
-    raw := some (blockCodec.encode (cand 15) ++ [0x00]), valid := false },
-  { name := "last byte missing", block := cand 15,
-    raw := some (blockCodec.encode (cand 15)).dropLast, valid := false },
+  { name := "empty", block := cand 14, raw := some [], valid := false },
+  { name := "trailing byte", block := cand 14,
+    raw := some (blockCodec.encode (cand 14) ++ [0x00]), valid := false },
+  { name := "last byte missing", block := cand 14,
+    raw := some (blockCodec.encode (cand 14)).dropLast, valid := false },
   -- §3.1 linkage
   { name := "prev_hash of the grandparent",
-    block := cand 23 (edit := fun h => { h with prevHash := grandparentId }), valid := false },
+    block := cand 25 (edit := fun h => { h with prevHash := grandparentId }), valid := false },
   -- §3.2 timestamps. The parent has 1001050 and the median is 1000600.
-  { name := "timestamp of the parent", block := cand 23 (time := 1001050), valid := true },
-  { name := "timestamp one second before the parent", block := cand 51 (time := 1001049), valid := false },
-  { name := "seventh block in one second", st := equalStart, block := candEqual 28 1000600, valid := false },
-  { name := "one second after six equal timestamps", st := equalStart, block := candEqual 72 1000601,
+  { name := "timestamp of the parent", block := cand 82 (time := 1001050), valid := true },
+  { name := "timestamp one second before the parent", block := cand 1 (time := 1001049), valid := false },
+  { name := "seventh block in one second", st := equalStart, block := candEqual 7 1000600, valid := false },
+  { name := "one second after six equal timestamps", st := equalStart, block := candEqual 47 1000601,
     valid := true },
-  { name := "timestamp 2^40", block := cand 50 (time := 2 ^ 40), valid := true },
-  { name := "timestamp 2^40 + 1", block := cand 50 (time := 2 ^ 40),
-    raw := some (let b := blockCodec.encode (cand 50 (time := 2 ^ 40))
+  { name := "timestamp 2^40", block := cand 1 (time := 2 ^ 40), valid := true },
+  { name := "timestamp 2^40 + 1", block := cand 1 (time := 2 ^ 40),
+    raw := some (let b := blockCodec.encode (cand 1 (time := 2 ^ 40))
       b.take 128 ++ [0x01] ++ b.drop 129), valid := false },
   -- §3.3 difficulty and proof of work
   { name := "n_bits of genesis",
-    block := cand 33 (edit := fun h => { h with nBits := bits GENESIS_NBITS }), valid := false },
+    block := cand 9 (edit := fun h => { h with nBits := bits GENESIS_NBITS }), valid := false },
   { name := "n_bits one step harder than required",
-    block := cand 28 (edit := fun h => { h with nBits := bits (nextBits start - 1) }), valid := false },
+    block := cand 71 (edit := fun h => { h with nBits := bits (nextBits start - 1) }), valid := false },
+  -- Above its own target, but not above the parent's or any other earlier one.
   { name := "proof of work above the target",
-    block := cand 0, valid := false },
+    block := cand 330010, valid := false },
   -- §2.1 commitments
-  { name := "tx_merkle_root of another body", block := cand 64 (edit := fun h =>
+  { name := "tx_merkle_root of another body", block := cand 28 (edit := fun h =>
       { h with txMerkleRoot := txRootOf (one (cbNone 12)) }), valid := false },
-  { name := "witness_commitment_root of another body", block := cand 2 (edit := fun h =>
+  { name := "witness_commitment_root of another body", block := cand 4 (edit := fun h =>
       { h with witnessCommitmentRoot := witnessRootOf (one (cbNone 12)) }), valid := false },
   -- §4.5 weight
   { name := "scheme 0x01 surcharge up to the limit", net := netFor genesisId FILL 0,
-    block := cand 13 bothTxs, valid := true },
+    block := cand 81 bothTxs, valid := true },
   { name := "scheme 0x01 surcharge one above the limit", net := netFor genesisId (FILL + 1) 0,
-    block := cand 13 bothTxs, valid := false },
+    block := cand 81 bothTxs, valid := false },
   { name := "scheme 0x02 surcharge up to the limit", net := netFor genesisId 0 FILL,
-    block := cand 13 bothTxs, valid := true },
+    block := cand 81 bothTxs, valid := true },
   { name := "scheme 0x02 surcharge one above the limit", net := netFor genesisId 0 (FILL + 1),
-    block := cand 13 bothTxs, valid := false },
+    block := cand 81 bothTxs, valid := false },
+  { name := "surcharge of a second signature up to the limit",
+    net := netFor genesisId 0 TOGETHER_FILL,
+    block := cand 9 (body (cbNone 12) [payTogether]), valid := true },
+  { name := "surcharge of a second signature one above the limit",
+    net := netFor genesisId 0 (TOGETHER_FILL + 1),
+    block := cand 9 (body (cbNone 12) [payTogether]), valid := false },
   { name := "surcharge of a scheme that is not used", net := netFor genesisId 0 2097152,
-    block := cand 38 (body (cbNone 12) [payA]), valid := true },
+    block := cand 11 (body (cbNone 12) [payA]), valid := true },
   -- §4.2 to §4.4, at the height after the tip
-  { name := "coinbase of height 11", block := cand 10 (one (cbNone 11)), valid := false },
-  { name := "coinbase of height 13", block := cand 31 (one (cbNone 13)), valid := false },
-  { name := "claim one atom above the subsidy", block := cand 16 (one (cb12 (SUBSIDY12 + 1))),
+  { name := "coinbase of height 11", block := cand 5 (one (cbNone 11)), valid := false },
+  { name := "coinbase of height 13", block := cand 5 (one (cbNone 13)), valid := false },
+  { name := "claim one atom above the subsidy", block := cand 18 (one (cb12 (SUBSIDY12 + 1))),
     valid := false },
   { name := "claim one atom above the subsidy and the fees",
-    block := cand 10 (body (cb12 (SUBSIDY12 + 1501)) [payA, payB]), valid := false },
-  { name := "missing input", block := cand 71 (body (cbNone 12) [payMissing]), valid := false },
-  { name := "signature for another network", block := cand 20 (body (cbNone 12) [payOtherNet]),
+    block := cand 3 (body (cb12 (SUBSIDY12 + 1501)) [payA, payB]), valid := false },
+  { name := "missing input", block := cand 62 (body (cbNone 12) [payMissing]), valid := false },
+  { name := "signature for another network", block := cand 276 (body (cbNone 12) [payOtherNet]),
     valid := false },
   { name := "invalid spend before a valid one",
-    block := cand 17 (body (cbNone 12) [payOtherNet, payB]), valid := false },
-  { name := "no coinbase", block := cand 3 (one payA), valid := false },
+    block := cand 0 (body (cbNone 12) [payOtherNet, payB]), valid := false },
+  { name := "no coinbase", block := cand 16 (one payA), valid := false },
   -- A block needs a chain before it
-  { name := "no chain", st := ⟨[], []⟩, block := cand 15, valid := false },
+  { name := "no chain", st := ⟨[], []⟩, block := cand 14, valid := false },
   { name := "genesis after genesis", st := genesisState, block := genesis, valid := false }]
 
 /-- A genesis block and the network that pins its ID, so its ID is never why it

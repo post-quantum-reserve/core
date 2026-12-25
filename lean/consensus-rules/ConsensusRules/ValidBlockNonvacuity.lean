@@ -121,7 +121,7 @@ theorem block_limits_nonvacuous : ¬ BlockLimitsFor fun _ st bytes =>
   omega
 
 /-- A second block that claims one atom too many: more work, but not valid. -/
-def greedy : Bytes := blockCodec.encode (mine 20 (template genesisState 1000100 (one
+def greedy : Bytes := blockCodec.encode (mine 81 (template genesisState 1000100 (one
   (coinbaseTx 1 ⟨[pay keyA (amt 798539510)], by simp [MAX_TX_OUTPUTS]⟩ rfl))))
 
 /-- Fork choice by work alone follows an invalid chain. -/
@@ -145,7 +145,7 @@ def leakyStep (net : Network) (s : Store) (x : Step) : Store :=
   | .disconnect => s'
 
 /-- A first block that claims its whole subsidy. -/
-def firstBlock : Bytes := blockCodec.encode (mine 16 (template genesisState 1000100 (one
+def firstBlock : Bytes := blockCodec.encode (mine 12 (template genesisState 1000100 (one
   (coinbaseTx 1 ⟨[pay keyA (amt 798539509)], by simp [MAX_TX_OUTPUTS]⟩ rfl))))
 
 def firstOut : OutPoint :=

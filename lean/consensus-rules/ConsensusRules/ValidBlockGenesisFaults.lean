@@ -57,7 +57,7 @@ def faultyGenesisBlock (f : Option GenesisFault) (net : Network) (b : Block) : O
       (f = some .noWitnessRoot ||
         decide (h.witnessCommitmentRoot = witnessCommitmentRoot H (b.wtxids H))) &&
       faultyGenesisBody f b.txs.1 &&
-      (f ≠ some .proofOfWork || powValid (powHash net h).1 (nBitsOf h)) then
+      (f ≠ some .proofOfWork || powValid (powHash net.env.hash net.blake3 h).1 (nBitsOf h)) then
     some ⟨[h], []⟩
   else none
 
