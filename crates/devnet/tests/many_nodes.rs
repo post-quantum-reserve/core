@@ -548,8 +548,8 @@ impl Sim {
         };
         let (height, mut id) = self.hosts[0].tip().unwrap();
         let store = self.hosts[0].running.as_ref().unwrap().store.clone();
-        let tip = store.lock().unwrap().active_block(height).unwrap();
-        let time = tip.timestamp;
+        let tip = store.lock().unwrap().active_block(height).cloned();
+        let time = tip.unwrap().timestamp;
         let mut shown = Vec::new();
         for n in 1..=PHANTOMS {
             let block = forge(id, height + n, time + n, 1, vec![]);
