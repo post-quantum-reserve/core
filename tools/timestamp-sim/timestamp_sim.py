@@ -224,6 +224,14 @@ def is_valid_timestamp(ancestors: Sequence[int], candidate: int) -> bool:
     return True
 
 
+def blocks_at_ceiling(ancestors: Sequence[int]) -> int:
+    """Count the blocks at 2^40 that can follow `ancestors` before no timestamp is valid (§3.2)."""
+    chain = list(ancestors)
+    while is_valid_timestamp(chain, MAX_CONSENSUS_TIMESTAMP):
+        chain.append(MAX_CONSENSUS_TIMESTAMP)
+    return len(chain) - len(ancestors)
+
+
 def scheduled_supply_after(height: int) -> int:
     """Exact integer cumulative supply in atoms after height h >= 0 (§5)."""
     if isinstance(height, bool) or not isinstance(height, int) or height < 0:
@@ -780,10 +788,8 @@ def run_majority_suite(config: SimConfig) -> dict[str, Any]:
     )
     min_possible_diff_mult = anchor_p1 / (target_after_clamp_jump + 1)
 
-    exhausted_chain = [g_ts] + [MAX_CONSENSUS_TIMESTAMP] * 6
-    can_extend_after_6_at_ceiling = is_valid_timestamp(
-        exhausted_chain, MAX_CONSENSUS_TIMESTAMP
-    ) or is_valid_timestamp(exhausted_chain, MAX_CONSENSUS_TIMESTAMP + 1)
+    # Every further block must pass mtp11, so blocks at the ceiling soon leave no valid time.
+    mature_chain = [g_ts + TARGET_SPACING_SECS * i for i in range(11)]
 
     return {
         "majority_share": share,
@@ -823,8 +829,8 @@ def run_majority_suite(config: SimConfig) -> dict[str, Any]:
             "clamped_target_hex": hex(target_after_clamp_jump),
             "min_difficulty_multiplier": min_possible_diff_mult,
             "max_consensus_timestamp": MAX_CONSENSUS_TIMESTAMP,
-            "blocks_at_ceiling_before_halt": 6,
-            "can_extend_past_6_ceiling_blocks": can_extend_after_6_at_ceiling,
+            "blocks_at_ceiling_from_genesis": blocks_at_ceiling([g_ts]),
+            "blocks_at_ceiling_after_10_blocks": blocks_at_ceiling(mature_chain),
         },
     }
 
@@ -854,7 +860,10 @@ def _require_int(name: str, val: Any, lo: int, hi: int) -> int:
 def _require_share(name: str, val: Any, lo_exclusive: float, hi_exclusive: float) -> float:
     if isinstance(val, bool) or not isinstance(val, (int, float)):
         raise SimInputError(f"{name} must be a number")
-    fval = float(val)
+    try:
+        fval = float(val)
+    except OverflowError as exc:
+        raise SimInputError(f"{name} is too large") from exc
     if not math.isfinite(fval) or not (lo_exclusive < fval < hi_exclusive):
         raise SimInputError(
             f"{name} must be finite and strictly within ({lo_exclusive}, {hi_exclusive}), got {val}"
@@ -915,6 +924,12 @@ def load_config_file(path_str: str) -> dict[str, Any]:
         )
     except json.JSONDecodeError as exc:
         raise SimInputError(f"invalid JSON in {path_str!r}: {exc.msg} (line {exc.lineno})") from exc
+    except SimInputError:
+        raise
+    except ValueError as exc:  # an integer past Python's 4,300-digit limit
+        raise SimInputError(f"a number in {path_str!r} is too long") from exc
+    except RecursionError as exc:
+        raise SimInputError(f"{path_str!r} is nested too deeply") from exc
     if not isinstance(parsed, dict):
         raise SimInputError("config JSON root must be an object")
 
@@ -1019,7 +1034,7 @@ def run_all(config: SimConfig) -> dict[str, Any]:
     }
 
     return {
-        "spec": "rfcs/specs/wave2-tier1-consensus.md v5.5 sections 3.2-3.4 and 5",
+        "spec": "rfcs/specs/wave2-tier1-consensus.md v5.7 sections 3.2-3.4 and 5",
         "assumptions": assumptions,
         "hand_bound_900s": bounds,
         "deterministic_constant_offset_check": {
@@ -1042,6 +1057,11 @@ def render_markdown_report(report: dict[str, Any]) -> str:
     runs = assump["monte_carlo_runs_assumption"]
     days = assump["minority_horizon_days_assumption"]
 
+    target = int(assump["genesis_anchor_target_assumption"], 16)
+    anchor = f"2^{target.bit_length() - 1}" if target & (target - 1) == 0 else hex(target)
+    maj_days = maj["horizon_days"]
+    maj_pct = f"{maj['majority_share_pct']:g}%"
+
     lines: list[str] = []
     lines.append("# False Block-Timestamp Simulation Report (`wave2-tier1-consensus.md` §§3.2–3.4, §5)")
     lines.append("")
@@ -1054,7 +1074,7 @@ def render_markdown_report(report: dict[str, Any]) -> str:
     )
     lines.append(
         f"- **Hash-rate & relay model [assumption]:** Constant total network hash rate calibrated to "
-        f"`120 s` spacing at `G.n_bits = {assump['genesis_anchor_nbits_assumption']}` (`anchor = 2^200`), "
+        f"`120 s` spacing at `G.n_bits = {assump['genesis_anchor_nbits_assumption']}` (`anchor = {anchor}`), "
         f"`G.timestamp = {assump['genesis_timestamp_assumption']}`, instant propagation (`0 s` delay), "
         f"subsidy-only coin issuance (§5 Expanding Frontier)."
     )
@@ -1106,11 +1126,11 @@ def render_markdown_report(report: dict[str, Any]) -> str:
 
     lines.append("")
     lines.append(
-        f"## 2. 60% Dishonest Majority Without Honest Acceptance ({maj['horizon_days']} Days, {runs} Runs)"
+        f"## 2. {maj_pct} Dishonest Majority Without Honest Acceptance ({maj_days} Days, {runs} Runs)"
     )
     lines.append("")
     lines.append(
-        "> **Majority-power warning:** A 60% hash-rate majority can do far worse things than manipulate timestamps: "
+        f"> **Majority-power warning:** A {maj_pct} hash-rate majority can do far worse things than manipulate timestamps: "
         "it can censor all transactions, execute arbitrarily deep reorganizations and double-spends, and orphan 100% of "
         "honest blocks to take every block reward on a consensus-valid chain."
     )
@@ -1119,7 +1139,7 @@ def render_markdown_report(report: dict[str, Any]) -> str:
     fp = maj["forward_predated_30d"]
     sc = maj["stateless_consensus_limits"]
     lines.append(
-        "| 60% Majority Scenario (no `local_clock + 900` check) | Blocks in 30 d (`21,600` nominal) | Avg block time | Reported time after 30 d | Difficulty range vs genesis | Coins vs 30 d nominal (PQR) |"
+        f"| {maj_pct} Majority Scenario (no `local_clock + 900` check) | Blocks in {maj_days} d (`{maj['nominal_honest_blocks']:,}` nominal) | Avg block time | Reported time after {maj_days} d | Difficulty range vs genesis | Coins vs {maj_days} d nominal (PQR) |"
     )
     lines.append("| --- | --- | --- | --- | --- | --- |")
     lines.append(
@@ -1131,19 +1151,20 @@ def render_markdown_report(report: dict[str, Any]) -> str:
         f"`{bf['extra_coins_vs_nominal_pqr']['mean']:+,.1f}` (`[{bf['extra_coins_vs_nominal_pqr']['min']:+,.1f}..{bf['extra_coins_vs_nominal_pqr']['max']:+,.1f}]`) |"
     )
     lines.append(
-        f"| **Forward 30 d pre-date** (jump `+{fp['initial_jump_secs']:,} s`, valid on clock at day 30) | "
+        f"| **Forward {maj_days} d pre-date** (jump `+{fp['initial_jump_secs']:,} s`, valid on clock at day {maj_days}) | "
         f"`{fp['blocks']['mean']:,.1f}` (`[{fp['blocks']['min']:,.0f}..{fp['blocks']['max']:,.0f}]`) | "
         f"`{fp['avg_block_time_s']['mean']:.1f} s` (`[{fp['avg_block_time_s']['min']:.1f}..{fp['avg_block_time_s']['max']:.1f}]`) | "
-        f"`+{fp['reported_time_advance_s']['mean']:,.0f} s` (`≤ 30 d + 900 s`) | "
+        f"`+{fp['reported_time_advance_s']['mean']:,.0f} s` (`≤ {maj_days} d + 900 s`) | "
         f"`{fp['min_difficulty_multiplier']['mean']:.6f}×` (`{fp['min_difficulty_change_pct']['mean']:.4f}%`) → `{fp['end_difficulty_multiplier']['mean']:.2f}×` (`+{fp['end_difficulty_change_pct']['mean']:.1f}%`) | "
         f"`{fp['extra_coins_vs_nominal_pqr']['mean']:+,.1f}` (`[{fp['extra_coins_vs_nominal_pqr']['min']:+,.1f}..{fp['extra_coins_vs_nominal_pqr']['max']:+,.1f}]`) |"
     )
     lines.append(
         f"| **Unbounded §3.2 forward ceiling** (never seeking honest clock parity) | "
-        f"clamps at block 2 (`MAX_TARGET`) or halts after `{sc['blocks_at_ceiling_before_halt']}` blocks at `2^40` | "
+        f"clamps at block 2 (`MAX_TARGET`), or halts after `{sc['blocks_at_ceiling_from_genesis']}` block at `2^40` "
+        f"(`{sc['blocks_at_ceiling_after_10_blocks']}` once 10 blocks have normal times) | "
         f"hardware-rate limited at `MAX_TARGET = 2^252` | "
         f"`+{sc['jump_secs_to_max_target']:,} s` (`{sc['half_lives_to_max_target']} H + 120 s`) to clamp; `2^40` (`{sc['max_consensus_timestamp']:,}`) max | "
-        f"down to `{sc['min_difficulty_multiplier']:.2e}×` (`n_bits = 0x20100000`) from `2^200` | "
+        f"down to `{sc['min_difficulty_multiplier']:.2e}×` (`n_bits = 0x20100000`) from `{anchor}` | "
         f"unbounded up to supply curve until `mtp11 = 2^40` freezes chain |"
     )
 

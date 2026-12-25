@@ -192,6 +192,57 @@ class TestHandWorkedBoundsAndSimulations(unittest.TestCase):
                 diff_pp = abs(plan_row["dishonest_share_diff_pp"]["mean"])  # type: ignore[index]
                 self.assertLess(diff_pp, 0.60)
 
+            # In units of 120 s, a block's age is exponential with mean 1/share for the miner's
+            # last block and 1/(1 - share) for the honest one. The mean reported offset of the tip
+            # is then -1 when all are honest, -1/(1 - share) for `earliest`, and for `latest`
+            # 7.5 - (1 - e)/share - e with e = exp(-7.5 * share). Extra blocks are the difference
+            # from -1. One run scatters by about 2.5 blocks, so three runs stay within 5 of it.
+            e = math.exp(-7.5 * share)
+            hand_latest = 8.5 - (1.0 - e) / share - e
+            hand_earliest = 1.0 - 1.0 / (1.0 - share)
+            self.assertAlmostEqual(latest["extra_blocks"]["mean"], hand_latest, delta=5.0)
+            self.assertAlmostEqual(earliest["extra_blocks"]["mean"], hand_earliest, delta=2.0)
+            self.assertLess(latest["delta_block_time_s"]["mean"], 0.0)
+
+            # 900 s ahead moves difficulty by -0.3604% (continuous) and at most -0.3636% (discrete).
+            self.assertLess(latest["overall_min_diff_pct"], -0.355)
+            self.assertGreater(latest["overall_min_diff_pct"], -0.3637)
+
+            # Subsidy at height 64,800 by hand: C*K/(h+K)^2 = 7.606 PQR per extra block.
+            per_block = lat_coins / latest["extra_blocks"]["mean"]
+            self.assertAlmostEqual(per_block, 7.606, delta=0.03)
+            miner = latest["dishonest_miner_extra_coins_pqr"]["mean"]
+            self.assertLess(miner, lat_coins)
+            self.assertGreaterEqual(miner, 0.0)
+
+        # 90 days are 64,800 blocks; the difficulty rule holds one run within sqrt(1440/(2 ln 2)) = 32.
+        self.assertAlmostEqual(res["honest_baseline"]["blocks"]["mean"], 64_800, delta=100)
+
+        # By hand 2.75 extra blocks at 10% and 6.49 at 49%.
+        self.assertGreater(
+            by_share[0.49]["latest"]["extra_blocks"]["mean"],
+            by_share[0.10]["latest"]["extra_blocks"]["mean"] + 1.0,
+        )
+        at_49 = by_share[0.49]
+        # With 51% honest, honest gaps past 900 s are common (e^-3.8 = 2% of them), and `earliest`
+        # holds the clock still through each: difficulty rises by more than 900 s are worth.
+        self.assertGreater(at_49["earliest"]["overall_max_diff_pct"], 0.3617)
+        # Switching gains less than `latest` and more than `earliest`, and drops further than both.
+        self.assertLess(
+            at_49["switching"]["extra_coins_pqr"]["mean"], at_49["latest"]["extra_coins_pqr"]["mean"]
+        )
+        self.assertGreater(
+            at_49["switching"]["extra_coins_pqr"]["mean"],
+            at_49["earliest"]["extra_coins_pqr"]["mean"],
+        )
+        self.assertLess(at_49["switching"]["overall_min_diff_pct"], at_49["latest"]["overall_min_diff_pct"])
+
+    def test_summary_by_hand(self) -> None:
+        # Mean 9/3; squared distances 4 + 1 + 9 = 14, over n - 1 = 2.
+        self.assertEqual(
+            ts._summarize([1.0, 2.0, 6.0]), {"mean": 3.0, "sd": math.sqrt(7.0), "min": 1.0, "max": 6.0}
+        )
+
     def test_majority_60pct_30d_matches_hand_ode_bounds(self) -> None:
         # Hand ODE derivations for 60% majority over L = 30 d = 15 H (see README):
         # - Backward freeze (ts ~ 0, rate 0.60 / 120):
@@ -202,7 +253,7 @@ class TestHandWorkedBoundsAndSimulations(unittest.TestCase):
         #   blocks(30d) ~= 1,440 * (2,591,130 / 172,800 + log2(9*ln(2))) ~= 25,396
         # - Stateless §3.2/§3.3 limits from anchor = 2^200 at block 2 (height_delta = 1):
         #   log2(2^252 / 2^200) = 52 half-lives -> time_delta = 52 * 172,800 + 120 = 8,985,720 s
-        #   clamps block 2 to MAX_TARGET = 2^252; 6 blocks at 2^40 freeze mtp11.
+        #   clamps block 2 to MAX_TARGET = 2^252.
         cfg = ts.SimConfig(runs=3, base_seed=424242)
         maj = ts.run_majority_suite(cfg)
 
@@ -224,7 +275,10 @@ class TestHandWorkedBoundsAndSimulations(unittest.TestCase):
         self.assertEqual(sc["half_lives_to_max_target"], 52)
         self.assertEqual(sc["jump_secs_to_max_target"], 52 * 172_800 + 120)
         self.assertEqual(int(sc["clamped_target_hex"], 16), 1 << 252)
-        self.assertFalse(sc["can_extend_past_6_ceiling_blocks"])
+        # §3.2 at h = 2: k = 2, so mtp11 = ts[1]. A block 1 at 2^40 leaves no valid time for block 2.
+        self.assertEqual(sc["blocks_at_ceiling_from_genesis"], 1)
+        # With 11 earlier times mtp11 = ts[h - 6], which is 2^40 once six blocks are there.
+        self.assertEqual(sc["blocks_at_ceiling_after_10_blocks"], 6)
 
 
 class TestDeterminismAndInputValidation(unittest.TestCase):
@@ -251,6 +305,21 @@ class TestDeterminismAndInputValidation(unittest.TestCase):
         parsed = json.loads(j1.stdout.decode("utf-8"))
         self.assertIn("assumptions", parsed)
         self.assertEqual(parsed["assumptions"]["monte_carlo_runs_assumption"], 1)
+
+    def test_report_names_the_configured_values(self) -> None:
+        cfg = ts.SimConfig(
+            minority_shares=(0.25,), majority_share=0.8, majority_days=10, runs=1, anchor_nbits=0x1B01_0000
+        )
+        report = ts.run_all(cfg)
+        text = ts.render_markdown_report(report)
+        self.assertIn("80% Dishonest Majority Without Honest Acceptance (10 Days, 1 Runs)", text)
+        self.assertIn("(`7,200` nominal)", text)  # 10 days of 120 s blocks
+        self.assertIn("(`anchor = 2^208`)", text)  # 0x010000 * 256^(27 - 3)
+        for stale in ("60%", "30 d", "2^200"):
+            self.assertNotIn(stale, text)
+        for row in report["minority_90d"]["rows"]:
+            line = next(x for x in text.splitlines() if x.startswith(f"| `25%` | `{row['plan']}` |"))
+            self.assertIn(f"`{row['extra_coins_pqr']['mean']:+.2f}`", line)
 
     def test_bad_cli_and_untrusted_files_exit_nonzero_without_traceback(self) -> None:
         script = str(HERE / "timestamp_sim.py")
@@ -289,6 +358,9 @@ class TestDeterminismAndInputValidation(unittest.TestCase):
                 "bad_min_share_half.json": b'{"minority_shares": [0.5]}',
                 "bad_maj_share_low.json": b'{"majority_share": 0.5}',
                 "bad_maj_share_high.json": b'{"majority_share": 1.01}',
+                "digits_4301.json": b'{"runs": ' + b"9" * 4_301 + b"}",
+                "share_400_digits.json": b'{"majority_share": ' + b"9" * 400 + b"}",
+                "deep.json": b'{"runs": ' + b"[" * 200_000 + b"]" * 200_000 + b"}",
                 "oversized.json": b'{"runs": 1' + (b" " * (ts.MAX_CONFIG_BYTES + 10)) + b"}",
             }
             for name, payload in bad_files.items():
