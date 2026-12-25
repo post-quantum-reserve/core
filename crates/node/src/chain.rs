@@ -525,6 +525,12 @@ impl<F: ArchiveFs, I: UtxoIndex, R: ChainRules> ChainStore<F, I, R> {
             self.insert(entry, parent);
         }
         self.indexed = self.nodes.len();
+        let first = self.nodes.first().map(|node| node.entry.id);
+        if first != Some(self.genesis_id) {
+            return Err(StoreError::IndexCorrupt(
+                "its first block is not the genesis block",
+            ));
+        }
         let last = self.nodes.last().map(|node| node.entry.at);
         if last != Some(state.last_record.start) {
             return Err(StoreError::IndexCorrupt(

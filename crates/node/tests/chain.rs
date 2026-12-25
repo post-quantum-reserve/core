@@ -886,6 +886,17 @@ fn refuses_an_index_that_does_not_fit() {
         open_with(old_tip, &blocks[..blocks.len() - 1]),
         StoreError::IndexCorrupt(_)
     ));
+    let mut other_genesis = blocks.clone();
+    other_genesis[0].id = name(9);
+    for block in &mut other_genesis[1..] {
+        if block.parent == genesis.id {
+            block.parent = name(9);
+        }
+    }
+    assert!(matches!(
+        open_with(state, &other_genesis),
+        StoreError::IndexCorrupt("its first block is not the genesis block")
+    ));
     let mut ahead = state;
     ahead.last_record.start.segment = 99;
     ahead.last_record.end.segment = 99;
