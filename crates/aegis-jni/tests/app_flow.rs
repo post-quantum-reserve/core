@@ -1424,13 +1424,38 @@ fn a_clock_set_back_with_a_server_that_withholds_blocks_dates_nothing() {
     let writes = m.writes.len();
     for r in date_records(&mut app, &mut m, back, back - 3600) {
         assert_eq!(r["error"], "ClockBehind", "{r}");
-        assert!(r["message"].as_str().unwrap().contains("Check the date and time"), "{r}");
+        assert!(r["message"].as_str().unwrap().contains("already 15 January 2027, 07:00 UTC"), "{r}");
     }
     assert_eq!((&app.state, m.writes.len()), (&before, writes), "nothing was recorded");
     // Tightening a rule and removing a payee date nothing and still work.
     let tight = parse_setting(r#"{"kind": "payment_cap", "value": 1000}"#).unwrap();
     assert_eq!(app.set_rule(&mut m, tight, back, back - 3600)["result"], "ok");
     assert_eq!(app.remove_payee(&mut m, "Alice", back)["result"], "ok");
+}
+
+/// The app records the snapshot it holds before it stores the next one. That
+/// one may never have been recorded: after an update from a version without the
+/// record, or after a write that failed.
+#[test]
+fn a_stored_snapshot_counts_with_the_clock_it_was_synced_with() {
+    let (mut app, mut m) = enrolled();
+    let back = NOW - 2 * DAY;
+    assert_eq!(app.observe_chain(&mut m, &chain(NOW), back)["result"], "ok");
+    assert_eq!(app.observe_chain(&mut m, &chain(back), back)["result"], "ok");
+    assert_eq!(app.latest_seen, NOW - 3600);
+    for r in date_records(&mut app, &mut m, back, back - 3600) {
+        assert_eq!(r["error"], "ClockBehind", "{r}");
+    }
+}
+
+#[test]
+fn the_latest_time_seen_outlives_a_change_of_account() {
+    let (mut app, mut m) = enrolled();
+    assert_eq!(app.observe_chain(&mut m, &chain(NOW), NOW)["result"], "ok");
+    assert_eq!(app.remove_payee(&mut m, "Alice", NOW)["result"], "ok");
+    let tr = "tr([73c5da0a/86h/0h/0h]xpub6BgBgsespWvERF3LHQu6CnqdvfEvtMcQjYrcRzx53QJjSxarj2afYWcLteoGVky7D3UKDP9QyrLprQ3VCECoY49yfdDEHGCtMMj92pReUsQ/<0;1>/*)";
+    assert_eq!(app.enroll(&mut m, tr, Network::Mainnet, NOW)["result"], "ok");
+    assert_eq!(reopen(&m).latest_seen, NOW - 3600);
 }
 
 #[test]

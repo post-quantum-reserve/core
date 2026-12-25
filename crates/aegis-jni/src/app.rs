@@ -107,8 +107,8 @@ pub struct App {
     /// The latest time an imported chain snapshot has proved to this phone
     /// (§3.1), kept for good, also over Start over and another account. No
     /// record may be dated before it. It is the earlier of the snapshot's
-    /// median time past and the phone clock, so that a server's blocks from
-    /// the future alone cannot push it past the present.
+    /// median time past and the phone clock of its sync, so that a server's
+    /// blocks from the future alone cannot push it past the present.
     pub latest_seen: u64,
     /// The account QR being scanned, for enrollment or the backup check, as
     /// far as it has been read.
@@ -147,8 +147,8 @@ struct Commit<'a, S: Sink> {
 /// Why a [`Commit`] wrote nothing.
 #[derive(Debug)]
 enum SaveError {
-    /// A new record is dated before [`App::latest_seen`].
-    Backdated,
+    /// A new record is dated before [`App::latest_seen`], given here.
+    Backdated(u64),
     Sink(String),
 }
 
@@ -172,7 +172,7 @@ impl<S: Sink> Store for Commit<'_, S> {
     type Error = SaveError;
     fn commit(&mut self, s: &State) -> Result<(), SaveError> {
         if backdated(self.before, s, self.latest_seen) {
-            return Err(SaveError::Backdated);
+            return Err(SaveError::Backdated(self.latest_seen));
         }
         let cfg = Config::of(self.enroll, s);
         // Not an owner write: the saved config with some of its pending
@@ -225,10 +225,10 @@ fn state_err(e: StateError<SaveError>, n: Network) -> Value {
             "tampering": fs.iter().any(Finding::is_tampering),
             "findings": fs.iter().map(|f| describe::finding(f, n)).collect::<Vec<_>>(),
         }),
-        StateError::Store(SaveError::Backdated) => json!({
+        StateError::Store(SaveError::Backdated(seen)) => json!({
             "result": "error",
             "error": "ClockBehind",
-            "message": "This phone has already seen later blocks than its chain data and its clock now show. The clock may be set back, or the server may be holding back new blocks. Check the date and time, and sync from a server you trust, then try again.",
+            "message": describe::clock_behind(seen),
         }),
         StateError::Store(SaveError::Sink(e)) => json!({"result": "error", "error": format!("Not saved: {e:?}")}),
         StateError::TooEarly { release_at } => {
@@ -795,7 +795,7 @@ impl App {
         self.with_store(sink, 0, extras, |st, c| c.commit(st)).map_err(|e| match e {
             SaveError::Sink(e) => e,
             // This write changes no state, so it holds no new record.
-            SaveError::Backdated => "ClockBehind".into(),
+            SaveError::Backdated(_) => "ClockBehind".into(),
         })
     }
 
@@ -808,7 +808,10 @@ impl App {
             return json!({"result": "ok"});
         }
         let seen = self.latest_seen;
-        self.latest_seen = seen.max(now.min(chain.chain.mtp));
+        // The phone clock of the sync counts, not only today's: the snapshot
+        // may be an older one that was not recorded, with the clock set back since.
+        let clock = now.max(chain.chain.synced_at);
+        self.latest_seen = seen.max(clock.min(chain.chain.mtp));
         let r = self.observe(sink, chain, now, self.latest_seen > seen);
         if let Err(e) = r {
             self.latest_seen = seen;

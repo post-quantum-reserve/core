@@ -216,6 +216,7 @@ pub const aegis_jni::describe::SINGLE_WAY: &str
 pub fn aegis_jni::describe::backup_advice(bool) -> &'static str
 pub fn aegis_jni::describe::backup_difference(aegis_check::backup::Difference, aegis_check::address::Network, &aegis_check::bip32::Enrollment, &aegis_check::bip32::Enrollment) -> alloc::string::String
 pub fn aegis_jni::describe::build_error(&aegis_chain::payment::BuildError) -> alloc::string::String
+pub fn aegis_jni::describe::clock_behind(u64) -> alloc::string::String
 pub fn aegis_jni::describe::decision_name(aegis_check::rules::Decision) -> &'static str
 pub fn aegis_jni::describe::earlier(core::option::Option<aegis_check::signed::Earlier>, bool) -> alloc::string::String
 pub fn aegis_jni::describe::exposure(aegis_check::rules::ScriptKind) -> &'static str
