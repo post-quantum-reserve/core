@@ -14,6 +14,7 @@ use node::chain::{Added, BlockLink, ChainStore};
 use node::fs::DirFs;
 use node::index::UtxoIndex;
 use node::mempool::Mempool;
+use node::p2p::compact;
 use node::p2p::finder::{self, Finder, Now, Seed};
 use node::p2p::header_store::HeaderStore;
 use node::p2p::headers::{ChainEnd, HeaderRules, HeaderTree};
@@ -198,6 +199,7 @@ impl Host {
         let storage = Storage {
             blocks: store.clone(),
             bodies: Bodies::open(self.dir.join("bodies")).unwrap(),
+            pool: Some(Arc::new(Waiting(mempool.clone()))),
         };
         let service = Service::start(config, finder, headers, Some(storage), sha3, clock).unwrap();
         let idle = service.network().free_memory();
@@ -281,5 +283,23 @@ impl Host {
         let store = self.running.as_ref()?.store.lock();
         let store = store.unwrap_or_else(PoisonError::into_inner);
         Some((store.height(), store.tip()))
+    }
+}
+
+/// The payments that wait in a node, from which it rebuilds compact blocks.
+struct Waiting(Arc<Mutex<Mempool>>);
+
+impl compact::Pool for Waiting {
+    fn ids(&self) -> Vec<Hash32> {
+        let pool = self.0.lock().unwrap();
+        pool.arrivals(None).iter().map(|(_, p)| p.wtxid).collect()
+    }
+    fn get(&self, wtxid: &Hash32) -> Option<Arc<[u8]>> {
+        let pool = self.0.lock().unwrap();
+        let found = pool
+            .arrivals(None)
+            .into_iter()
+            .find(|(_, p)| p.wtxid == *wtxid);
+        found.map(|(_, p)| p.bytes.clone())
     }
 }

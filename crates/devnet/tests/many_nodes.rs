@@ -53,7 +53,7 @@ work_harness::count_all_threads!();
 const HISTORY: usize = 760;
 const MINUTE: u64 = 60;
 /// Longest time until all nodes agree after everything works again. A node may try an address again
-/// after 10 to 32 minutes, and may have lost all its peers.
+/// after 16 to 32 minutes, and may have lost all its peers.
 const AGREE_WITHIN: u64 = 50 * MINUTE;
 /// The most outbound peers: 8 full, 2 for blocks only and 1 temporary (G2), and one more while a
 /// temporary one takes the place of a full one.
