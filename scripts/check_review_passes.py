@@ -73,6 +73,7 @@ AEGIS_GATE_GLOBS = [
 CATEGORY_GLOBS = [
     *AEGIS_GATE_GLOBS,
     "ARCHITECTURE.md", "AGENTS.md", "CLAUDE.md", "REVIEW.md", "LESSONS.md", "CONTRIBUTING.md",
+    "SECURITY.md", "docs/mining-fairness.md",
     ".agents/skills/*", ".claude/skills/*", "lessons/*", "scripts/repo_lint.py",
     "scripts/lesson_id.py", "scripts/check_review_passes.py", "scripts/check_learning_rollout.py",
     "scripts/review_package.py", "scripts/openrouter_review.py", "scripts/public_api.py",

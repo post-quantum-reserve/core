@@ -653,15 +653,21 @@ def review(family: str, out_dir: str, requested_model: str, effort: str, handle:
         choice = resp["choices"][0]
         message = choice["message"]
         content = message.get("content") or ""
-        (out / "raw.md").write_text(content or "(no answer text: the output budget went to reasoning)",
+        (out / "raw.md").write_text(content or "(no answer text, only reasoning)",
                                     encoding="utf-8")
         if choice.get("finish_reason") == "length":
             print(f"::warning::{label} used all {MAX_OUTPUT_TOKENS} output tokens without finishing.", flush=True)
             failures += 1
             continue
         calls = message.get("tool_calls") or []
-        if not calls:
+        finish = choice.get("finish_reason")
+        # On "error" or "content_filter" the text is only what came before the cut.
+        if not calls and content.strip() and finish not in ("error", "content_filter"):
             break
+        if not calls:
+            print(f"::warning::{label} gave no finished answer (finish_reason {finish}).", flush=True)
+            failures += 1
+            continue
         if request.get("tool_choice") != "auto":
             print(f"::warning::{label} asked for a lookup after the last one allowed.", flush=True)
             failures += 1
@@ -691,7 +697,7 @@ def review(family: str, out_dir: str, requested_model: str, effort: str, handle:
                                                         "Name what you could not check in Checks Verified."})
     else:
         die(f"None of {ATTEMPTS} attempts finished: each ran out of output tokens (runaway reasoning), "
-            "asked for more lookups than allowed, or OpenRouter's reply was cut off. See the warnings above.")
+            "gave no answer text, asked for more lookups than allowed, or OpenRouter's reply was cut off. See the warnings above.")
     meta["scope"] += f", plus {lookups} lookups at the PR head" if lookups else ""
     try:
         body = assemble(content, handle, served, session, meta["head"], run_url, meta["scope"], effort,

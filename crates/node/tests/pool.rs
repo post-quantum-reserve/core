@@ -1244,3 +1244,23 @@ fn the_rate_to_be_mined_within_some_blocks() {
     put(&mut full, light(1, &[coin(1)], 9_000, 45_000));
     assert_eq!(within(&full), [5_001, 5_001, 5_001]);
 }
+
+/// Payments with one input and two outputs, of which a block holds 233.
+#[test]
+fn the_rate_is_enough_in_an_ordinary_queue() {
+    for blocks in 1..=4 {
+        let mut pool = pool();
+        for n in 1..=1_000 {
+            put(&mut pool, light(n, &[coin(n)], TWO_OUT, 20_000 + 100 * n));
+        }
+        let fee = fee_at(pool.rate_within(blocks, 0), TWO_OUT);
+        put(&mut pool, light(2_000, &[coin(2_000)], TWO_OUT, fee));
+        let mut mined = 0;
+        while pool.get(&id(2_000)).is_some() {
+            let room = core_types::weight::W_MAX - RESERVED_WEIGHT;
+            pool.remove(pool.select(room, 4_095));
+            mined += 1;
+        }
+        assert!(mined <= blocks, "wanted within {blocks}, mined in {mined}");
+    }
+}
