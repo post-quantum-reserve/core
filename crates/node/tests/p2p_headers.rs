@@ -604,6 +604,27 @@ fn long_branches() {
     );
 }
 
+/// How far a stored chain goes beyond the active one, which decides how long the node waits for its
+/// blocks.
+#[test]
+fn headers_beyond_the_active_chain() {
+    let main = Chain::new(quick).grow(10, HARD, 1);
+    let side = main.clone().cut(8).grow(5, HARD, 2);
+    let mut tree = tree(quick);
+    tree.store(new(&main, 1), &[], false, &RULES);
+    tree.store(new(&side, 9), &[], false, &RULES);
+    tree.activate(main.tip()).unwrap();
+    let ids = [
+        side.ids[13],
+        side.ids[9],
+        main.ids[10],
+        main.ids[3],
+        [7; 32],
+    ];
+    let counts = ids.map(|id| tree.count_beyond_active(&id));
+    assert_eq!(counts, [5, 1, 0, 0, 0]);
+}
+
 /// Two branches that part so early that the table of the best chain does not follow at once.
 #[test]
 fn long_branches_take_turns() {
