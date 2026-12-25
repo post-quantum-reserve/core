@@ -555,6 +555,9 @@ fn keys_in_an_altered_witness_do_not_outlive_the_server() {
     let [address, ..] = usable(&mut a, &r, t);
     assert_eq!(address["error"], "NoReceiveAddress", "{address}");
     assert_eq!(a.public_keys, [receive(0)]);
+    // Asking the same server twice in one sync would change nothing.
+    let gets = l.server.calls.iter().filter(|c| c.0 == "blockchain.transaction.get" && c.1[0] == json!(id));
+    assert_eq!(gets.count(), 1);
 
     let mut honest = Fake::new(&f, "A");
     let r = sync(&mut honest, &plan(&a), &settings(), l.saved.last().map(|s| &s[..]), t + 60);
