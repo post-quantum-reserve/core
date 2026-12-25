@@ -1431,9 +1431,15 @@ class TestSingleFaultsAgainstReadyFixture(_CliTestMixin, unittest.TestCase):
                 with self.subTest(reason=reason):
                     self._write_json(folder, "c.json", {**chain, **change})
                     self._assert_refused(self._check(fx), reason)
-            self._assert_refused(
-                self._check(fx, node_c=fx["node_a"]), "--node file is given more than once"
-            )
+            link, loop = folder / "link.json", folder / "loop.json"
+            link.symlink_to(fx["node_a"])
+            loop.symlink_to(loop)
+            for path in (fx["node_a"], f"{folder}/../{folder.name}/a.json", str(link)):
+                with self.subTest(path=path):
+                    self._assert_refused(
+                        self._check(fx, node_c=path), "--node file is given more than once"
+                    )
+            self._assert_refused(self._check(fx, node_c=str(loop)), "cannot read node file")
 
     def test_huge_integers_and_deep_nesting_give_a_clear_error(self) -> None:
         # Python refuses to convert more than 4,300 digits and to nest JSON without limit.
@@ -1448,6 +1454,9 @@ class TestSingleFaultsAgainstReadyFixture(_CliTestMixin, unittest.TestCase):
                     (good.replace(number, "9" * 5000), "integer longer than 20 digits"),
                     (good.replace(number, "-" + "9" * 5000), "integer longer than 20 digits"),
                     (good.replace(number, "[" * 100_000), "is nested too deeply"),
+                    # Eight levels, the object around them included, and one more.
+                    (good.replace(number, "[" * 7 + "]" * 7), "must be an integer, got list"),
+                    (good.replace(number, '{"a":' * 8 + "0" + "}" * 8), "is nested too deeply"),
                 ):
                     with self.subTest(key=key, reason=reason):
                         bad.write_text(text, encoding="utf-8")

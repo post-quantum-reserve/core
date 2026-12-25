@@ -19,6 +19,7 @@ import argparse
 from dataclasses import dataclass
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import sys
@@ -55,6 +56,8 @@ MAX_HEADERS_PER_FILE = 2_016  # 1 Bitcoin difficulty period (2,016 x 80-byte hea
 MIN_HEADERS_FOR_MTP = 11  # 11 headers needed for median time past at start_height + 10
 MAX_FILE_BYTES = 1_048_576  # 1 MiB ceiling per JSON input file
 MAX_INT_DIGITS = 20  # 2^64 - 1 has 20 digits; also keeps int() below Python's 4,300-digit limit
+
+MAX_JSON_DEPTH = 8
 
 MANIFEST_FIELDS: tuple[str, ...] = (
     "genesis_time",
@@ -138,6 +141,17 @@ def _load_strict_json_object(
     except UnicodeDecodeError as exc:
         raise LaunchError(f"{label} {path_str!r} is not valid UTF-8") from exc
 
+    # Python's own limit differs between versions, and none of these files nests deeper than 2.
+    # Brackets inside text count too, but no valid field has any.
+    depth = 0
+    for char in text:
+        if char in "[{":
+            depth += 1
+            if depth > MAX_JSON_DEPTH:
+                raise LaunchError(f"{label} {path_str!r} is nested too deeply")
+        elif char in "]}":
+            depth -= 1
+
     def _no_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
         result: dict[str, Any] = {}
         for key, val in pairs:
@@ -175,8 +189,6 @@ def _load_strict_json_object(
         raise LaunchError(
             f"{label} {path_str!r} is not valid JSON: {exc.msg} (line {exc.lineno}, column {exc.colno})"
         ) from exc
-    except RecursionError as exc:
-        raise LaunchError(f"{label} {path_str!r} is nested too deeply") from exc
 
     if not isinstance(parsed, dict):
         raise LaunchError(
@@ -649,7 +661,7 @@ def check_launch(
         raise LaunchError(
             f"at least 3 --node files are required, got {len(node_paths)}"
         )
-    if len({Path(path).resolve() for path in node_paths}) != len(node_paths):
+    if len({os.path.realpath(path) for path in node_paths}) != len(node_paths):
         raise LaunchError("the same --node file is given more than once")
     if isinstance(now, bool) or not isinstance(now, int) or now < 0 or now > MAX_UINT64:
         raise LaunchError(f"--now must be an integer in [0, {MAX_UINT64}], got {now!r}")
