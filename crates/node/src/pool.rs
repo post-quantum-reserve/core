@@ -52,6 +52,8 @@ const _: () = assert!(
 const ENTRY_BYTES: usize = 1_300;
 /// Memory for each input.
 const SPEND_BYTES: usize = 300;
+/// What a payment with one input and two outputs counts for. A pool with less room is full.
+const PAYMENT_BYTES: usize = 8_028 + SPEND_BYTES + ENTRY_BYTES;
 
 /// A transaction whose fee is known.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -124,7 +126,8 @@ pub enum Refusal {
     /// It spends a coin that a waiting transaction spends, and an output of that one or of one that
     /// depends on it.
     SpendsReplaced,
-    /// The fee is below this, the least that is accepted now.
+    /// The fee is below this. With exactly this fee, no fee is too low, but the transaction can
+    /// still be [`Refusal::WorseForMiners`] or find the pool [`Refusal::Full`].
     FeeTooLow {
         needed: u64,
     },
@@ -348,6 +351,19 @@ impl Pool {
         MIN_RATE.max(rate - fallen)
     }
 
+    /// The lowest rate worth asking other nodes for. In a full pool a transaction must pay more than
+    /// the worst chunk, which can be far above the [floor](Pool::floor).
+    pub fn wanted(&self, now: u64) -> u64 {
+        let floor = self.floor(now);
+        let full = self.memory + PAYMENT_BYTES > self.limit;
+        let worst = self.order.first().filter(|_| full);
+        worst.map_or(floor, |slot| {
+            let rate = u128::from(slot.rate.fee) * 1_000 / u128::from(slot.rate.weight);
+            let above = u64::try_from(rate).unwrap_or(u64::MAX).saturating_add(1);
+            floor.max(above)
+        })
+    }
+
     /// Whether [`Pool::add`] would keep `payment`. Signatures cost the most to check, so ask this
     /// before.
     pub fn check(&self, payment: &Payment, now: u64) -> Result<(), Refusal> {
@@ -358,36 +374,40 @@ impl Pool {
     /// chain and the waiting transactions that it depends on.
     pub fn add(&mut self, payment: Payment, now: u64) -> Result<Left, Refusal> {
         let plan = self.plan(&payment, now, false)?;
-        Ok(self.apply(payment, plan, now))
+        Ok(self.apply(payment, plan, now, now))
     }
 
-    /// Like [`Pool::add`], for a transaction from a block that left the active chain. The least fee
-    /// and the smallest output do not apply, because a miner has already accepted it.
+    /// Like [`Pool::add`], for a transaction that was in a block that left the active chain, or that
+    /// waited before this change ([`Pool::restart`]). The rates and the smallest output do not
+    /// apply, because a miner or this node has already accepted it. `since` is when it came.
     ///
-    /// A parent must come back before its children, so after such a change start a new pool, and add
-    /// first the transactions of these blocks and then the old ones ([`Pool::into_payments`]).
-    pub fn add_back(&mut self, payment: Payment, now: u64) -> Result<Left, Refusal> {
+    /// [`Refusal::ChildTooHeavy`] and [`Refusal::ClusterFull`] can pass with the next block.
+    pub fn add_back(&mut self, payment: Payment, since: u64, now: u64) -> Result<Left, Refusal> {
         let plan = self.plan(&payment, now, true)?;
-        Ok(self.apply(payment, plan, now))
+        Ok(self.apply(payment, plan, since, now))
     }
 
-    fn plan(&self, new: &Payment, now: u64, was_mined: bool) -> Result<Plan, Refusal> {
+    /// An empty pool with the same limit and floor, and all transactions with the times at which
+    /// they came, parents first. After blocks have left the active chain, add back the transactions
+    /// of these blocks and then these, because a parent must be there before its children.
+    pub fn restart(self) -> (Pool, Vec<(Payment, u64)>) {
+        let mut pool = Pool::new(self.limit);
+        pool.raised = self.raised;
+        let mut entries: Vec<_> = self.entries.into_values().collect();
+        entries.sort_by_key(|entry| entry.arrival);
+        let entries = entries.into_iter().map(|e| (e.payment, e.since));
+        (pool, entries.collect())
+    }
+
+    fn plan(&self, new: &Payment, now: u64, was_kept: bool) -> Result<Plan, Refusal> {
         if self.entries.contains_key(&new.txid) {
             return Err(Refusal::Known);
         }
         if new.weight > MAX_WEIGHT {
             return Err(Refusal::TooHeavy);
         }
-        let own = |rate| fee_at(rate, new.weight);
-        if !was_mined {
-            if new.smallest_output.is_some_and(|atoms| atoms < MIN_OUTPUT) {
-                return Err(Refusal::OutputTooSmall);
-            }
-            // Its parents do not count here: a transaction pays at least for itself.
-            if new.fee < own(MIN_RATE) {
-                let needed = own(self.floor(now));
-                return Err(Refusal::FeeTooLow { needed });
-            }
+        if !was_kept && new.smallest_output.is_some_and(|atoms| atoms < MIN_OUTPUT) {
+            return Err(Refusal::OutputTooSmall);
         }
 
         let conflicts = new.spends.iter().filter_map(|coin| self.spent.get(coin));
@@ -411,30 +431,34 @@ impl Pool {
         if clusters.iter().any(|cluster| cluster.len() > MAX_CLUSTER) {
             return Err(Refusal::ClusterFull);
         }
+
+        // A transaction pays at least for itself, and for all that it replaces. With its parents it
+        // reaches the floor.
+        let own = fee_at(MIN_RATE, new.weight);
+        let mut needed = 0;
+        if !was_kept {
+            let cluster = clusters
+                .iter()
+                .find(|c| c.iter().any(|p| p.txid == new.txid));
+            let floor = self.floor(now);
+            needed = own.max(cluster.map_or(0, |cluster| least_fee(cluster, new, floor)));
+        }
+        if !replaced.is_empty() {
+            let fees = replaced.iter().filter_map(|txid| self.get(txid));
+            let fees = fees.fold(0u64, |sum, payment| sum.saturating_add(payment.fee));
+            needed = needed.max(fees.saturating_add(own));
+        }
+        if new.fee < needed {
+            return Err(Refusal::FeeTooLow { needed });
+        }
         let clusters: Vec<_> = clusters
             .iter()
             .map(|cluster| best_chunks(cluster))
             .collect();
-
         if !replaced.is_empty() {
-            let fees = replaced.iter().filter_map(|txid| self.get(txid));
-            let fees = fees.fold(0u64, |sum, payment| sum.saturating_add(payment.fee));
-            let needed = fees.saturating_add(own(MIN_RATE));
-            if new.fee < needed {
-                return Err(Refusal::FeeTooLow { needed });
-            }
             let before = old.iter().filter_map(|id| self.clusters.get(id)).flatten();
             if !better(before.collect(), clusters.iter().flatten().collect()) {
                 return Err(Refusal::WorseForMiners);
-            }
-        }
-        let mut chunks = clusters.iter().flatten();
-        let chunk = chunks.find(|chunk| chunk.txids.contains(&new.txid));
-        if let Some(chunk) = chunk.filter(|_| !was_mined) {
-            let missing = fee_at(self.floor(now), chunk.weight).saturating_sub(chunk.fee);
-            if missing > 0 {
-                let needed = new.fee.saturating_add(missing);
-                return Err(Refusal::FeeTooLow { needed });
             }
         }
 
@@ -497,7 +521,7 @@ impl Pool {
         Ok(())
     }
 
-    fn apply(&mut self, payment: Payment, plan: Plan, now: u64) -> Left {
+    fn apply(&mut self, payment: Payment, plan: Plan, since: u64, now: u64) -> Left {
         for cluster in &plan.old {
             self.drop_cluster(*cluster);
         }
@@ -510,7 +534,7 @@ impl Pool {
             self.spent.insert(*coin, payment.txid);
         }
         let entry = Entry {
-            since: now,
+            since,
             arrival: self.next_arrival,
             cluster: self.next_cluster,
             payment,
@@ -593,13 +617,6 @@ impl Pool {
             chosen.extend(&chunk.txids);
         }
         chosen
-    }
-
-    /// All transactions in the order in which they came, so parents first.
-    pub fn into_payments(self) -> Vec<Payment> {
-        let mut entries: Vec<_> = self.entries.into_values().collect();
-        entries.sort_by_key(|entry| entry.arrival);
-        entries.into_iter().map(|entry| entry.payment).collect()
     }
 
     fn clusters_of<'a>(&self, txids: impl Iterator<Item = &'a Hash32>) -> BTreeSet<u64> {
@@ -715,20 +732,54 @@ fn components<'a>(members: &[&'a Payment]) -> Vec<Vec<&'a Payment>> {
     clusters
 }
 
+/// For each member, the set of its parents: bit `i` stands for `cluster[i]`.
+fn parent_masks(cluster: &[&Payment]) -> Vec<u32> {
+    let bit = |txid: &Hash32| cluster.iter().position(|p| p.txid == *txid);
+    let mask = |payment: &&Payment| {
+        let parents = payment.spends.iter().filter_map(|coin| bit(&coin.txid));
+        parents.fold(0, |mask, parent| mask | 1 << parent)
+    };
+    cluster.iter().map(mask).collect()
+}
+
+/// The least fee with which `new` is in a chunk that pays at least `rate`, whatever it pays now.
+///
+/// The surplus of a set is what it pays above `rate`. The chunks that reach `rate` are together the
+/// largest set of the highest surplus that contains the parents of its members. So `new` is among
+/// them once the best set with it has as much as the best without it, which may be empty.
+fn least_fee(cluster: &[&Payment], new: &Payment, rate: u64) -> u64 {
+    let parents = parent_masks(cluster);
+    // In thousandths of an atom.
+    let surplus = |p: &Payment| {
+        let fee = if p.txid == new.txid { 0 } else { p.fee };
+        i128::from(fee) * 1_000 - i128::from(rate) * i128::from(p.weight)
+    };
+    let (mut with, mut without) = (i128::MIN, 0);
+    for mask in 1u32..1 << cluster.len() {
+        let mut members = (0..cluster.len()).filter(|i| mask >> i & 1 == 1);
+        if members.clone().any(|i| parents[i] & !mask != 0) {
+            continue;
+        }
+        let sum: i128 = members.clone().map(|i| surplus(cluster[i])).sum();
+        let best = if members.any(|i| cluster[i].txid == new.txid) {
+            &mut with
+        } else {
+            &mut without
+        };
+        *best = sum.max(*best);
+    }
+    // Below 0 if others pay for it.
+    let missing = without.saturating_sub(with).max(0) as u128;
+    u64::try_from(missing.div_ceil(1_000)).unwrap_or(u64::MAX)
+}
+
 /// The best order of a cluster of at most [`MAX_CLUSTER`] transactions with parents first.
 ///
 /// The first chunk is the set that pays most for its weight among all sets that contain the parents
 /// of their members. The next one is the best of the rest, and so on. No other order earns a miner
 /// more, however much of it fits into a block.
 fn best_chunks(cluster: &[&Payment]) -> Vec<Chunk> {
-    let bit = |txid: &Hash32| cluster.iter().position(|p| p.txid == *txid);
-    let parents: Vec<u32> = cluster
-        .iter()
-        .map(|payment| {
-            let parents = payment.spends.iter().filter_map(|coin| bit(&coin.txid));
-            parents.fold(0, |mask, parent| mask | 1 << parent)
-        })
-        .collect();
+    let parents = parent_masks(cluster);
     let within = |mask: u32| (0..cluster.len()).filter(move |i| mask >> i & 1 == 1);
     let mut left = (1u32 << cluster.len()) - 1;
     let mut chunks = Vec::new();
