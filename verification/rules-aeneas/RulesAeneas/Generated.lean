@@ -411,7 +411,7 @@ def codec.VERSION_ONE : Array Std.U8 4#usize :=
   Array.make 4#usize [ 1#u8, 0#u8, 0#u8, 0#u8 ]
 
 /-- [core_types::codec::CodecError]
-    Source: 'crates/core-types/src/codec.rs', lines 57:0-78:1
+    Source: 'crates/core-types/src/codec.rs', lines 58:0-79:1
     Visibility: public -/
 @[discriminant isize]
 inductive codec.CodecError where
@@ -428,13 +428,13 @@ inductive codec.CodecError where
 | SpentCountMismatch : codec.CodecError
 
 /-- [core_types::codec::Reader]
-    Source: 'crates/core-types/src/codec.rs', lines 82:0-84:1
+    Source: 'crates/core-types/src/codec.rs', lines 83:0-85:1
     Visibility: public -/
 structure codec.Reader where
   rest : Slice Std.U8
 
 /-- [core_types::codec::{core_types::codec::Reader<'a>}::take]:
-    Source: 'crates/core-types/src/codec.rs', lines 100:4-107:5 -/
+    Source: 'crates/core-types/src/codec.rs', lines 101:4-108:5 -/
 def codec.Reader.take
   (self : codec.Reader) (n : Std.Usize) :
   Result ((core.result.Result (Slice Std.U8) codec.CodecError) × codec.Reader)
@@ -447,7 +447,7 @@ def codec.Reader.take
     ok (core.result.Result.Ok head, { rest })
 
 /-- [core_types::codec::{core_types::codec::Reader<'a>}::array]:
-    Source: 'crates/core-types/src/codec.rs', lines 109:4-113:5 -/
+    Source: 'crates/core-types/src/codec.rs', lines 110:4-114:5 -/
 def codec.Reader.array
   (N : Std.Usize) (self : codec.Reader) :
   Result ((core.result.Result (Array Std.U8 N) codec.CodecError) ×
@@ -469,7 +469,7 @@ def codec.Reader.array
     ok (r1, self1)
 
 /-- [core_types::codec::{core_types::codec::Reader<'a>}::literal]:
-    Source: 'crates/core-types/src/codec.rs', lines 120:4-126:5 -/
+    Source: 'crates/core-types/src/codec.rs', lines 121:4-127:5 -/
 def codec.Reader.literal
   (self : codec.Reader) (want : Slice Std.U8) :
   Result ((core.result.Result Unit codec.CodecError) × codec.Reader)
@@ -490,7 +490,7 @@ def codec.Reader.literal
     ok (r1, self1)
 
 /-- [core_types::codec::{impl core_types::codec::Wire for u32}::read]:
-    Source: 'crates/core-types/src/codec.rs', lines 167:4-169:5
+    Source: 'crates/core-types/src/codec.rs', lines 168:4-170:5
     Visibility: public -/
 def U32.Insts.Core_typesCodecWire.read
   (r : codec.Reader) :
@@ -509,7 +509,7 @@ def U32.Insts.Core_typesCodecWire.read
     ok (r3, r2)
 
 /-- [core_types::codec::{impl core_types::codec::Wire for u64}::read]:
-    Source: 'crates/core-types/src/codec.rs', lines 177:4-179:5
+    Source: 'crates/core-types/src/codec.rs', lines 178:4-180:5
     Visibility: public -/
 def U64.Insts.Core_typesCodecWire.read
   (r : codec.Reader) :
@@ -528,7 +528,7 @@ def U64.Insts.Core_typesCodecWire.read
     ok (r3, r2)
 
 /-- [core_types::codec::{impl core_types::codec::Wire for [u8; N]}::read]:
-    Source: 'crates/core-types/src/codec.rs', lines 187:4-189:5
+    Source: 'crates/core-types/src/codec.rs', lines 188:4-190:5
     Visibility: public -/
 def ArrayU8N.Insts.Core_typesCodecWire.read
   (N : Std.Usize) (r : codec.Reader) :
@@ -538,13 +538,13 @@ def ArrayU8N.Insts.Core_typesCodecWire.read
   codec.Reader.array N r
 
 /-- [core_types::codec::Timestamp]
-    Source: 'crates/core-types/src/codec.rs', lines 273:0-273:26
+    Source: 'crates/core-types/src/codec.rs', lines 274:0-274:26
     Visibility: public -/
 @[reducible]
 def codec.Timestamp := Std.U64
 
 /-- [core_types::codec::{core_types::codec::Timestamp}::new]:
-    Source: 'crates/core-types/src/codec.rs', lines 276:4-282:5
+    Source: 'crates/core-types/src/codec.rs', lines 277:4-283:5
     Visibility: public -/
 def codec.Timestamp.new
   (seconds : Std.U64) :
@@ -556,13 +556,13 @@ def codec.Timestamp.new
   else ok (core.result.Result.Err codec.CodecError.TimestampOutOfRange)
 
 /-- [core_types::codec::NBits]
-    Source: 'crates/core-types/src/codec.rs', lines 291:0-291:22
+    Source: 'crates/core-types/src/codec.rs', lines 292:0-292:22
     Visibility: public -/
 @[reducible]
 def codec.NBits := Std.U32
 
 /-- [core_types::codec::{core_types::codec::NBits}::new]:
-    Source: 'crates/core-types/src/codec.rs', lines 294:4-299:5
+    Source: 'crates/core-types/src/codec.rs', lines 295:4-300:5
     Visibility: public -/
 def codec.NBits.new
   (n_bits : Std.U32) :
@@ -574,7 +574,7 @@ def codec.NBits.new
   | some _ => ok (core.result.Result.Ok n_bits)
 
 /-- [core_types::codec::{impl core_types::codec::Wire for core_types::codec::NBits}::read]:
-    Source: 'crates/core-types/src/codec.rs', lines 350:12-352:13; this code is generated from a macro invocation at: 'crates/core-types/src/codec.rs', lines 357:0-357:54
+    Source: 'crates/core-types/src/codec.rs', lines 351:12-353:13; this code is generated from a macro invocation at: 'crates/core-types/src/codec.rs', lines 358:0-358:54
     Visibility: public -/
 def codec.NBits.Insts.Core_typesCodecWire.read
   (r : codec.Reader) :
@@ -593,7 +593,7 @@ def codec.NBits.Insts.Core_typesCodecWire.read
     ok (r3, r2)
 
 /-- [core_types::codec::{impl core_types::codec::Wire for core_types::codec::Timestamp}::read]:
-    Source: 'crates/core-types/src/codec.rs', lines 350:12-352:13; this code is generated from a macro invocation at: 'crates/core-types/src/codec.rs', lines 357:0-357:54
+    Source: 'crates/core-types/src/codec.rs', lines 351:12-353:13; this code is generated from a macro invocation at: 'crates/core-types/src/codec.rs', lines 358:0-358:54
     Visibility: public -/
 def codec.Timestamp.Insts.Core_typesCodecWire.read
   (r : codec.Reader) :
@@ -613,7 +613,7 @@ def codec.Timestamp.Insts.Core_typesCodecWire.read
     ok (r3, r2)
 
 /-- [core_types::codec::BlockHeader]
-    Source: 'crates/core-types/src/codec.rs', lines 377:0-384:1
+    Source: 'crates/core-types/src/codec.rs', lines 378:0-385:1
     Visibility: public -/
 structure codec.BlockHeader where
   nonce : Array Std.U8 32#usize
@@ -624,7 +624,7 @@ structure codec.BlockHeader where
   n_bits : codec.NBits
 
 /-- [core_types::codec::{impl core_types::codec::Wire for core_types::codec::BlockHeader}::read]:
-    Source: 'crates/core-types/src/codec.rs', lines 397:4-408:5
+    Source: 'crates/core-types/src/codec.rs', lines 398:4-409:5
     Visibility: public -/
 def codec.BlockHeader.Insts.Core_typesCodecWire.read
   (r : codec.Reader) :

@@ -13,12 +13,14 @@ import WireCodec
 #print axioms WireCodec.identifiers_stmt
 #print axioms WireCodec.domain_root_stmt
 #print axioms WireCodec.wtxid_binds_stmt
+#print axioms WireCodec.pow_binds_stmt
 #print axioms WireCodec.message_binds_stmt
 #print axioms WireCodec.roots_bind_stmt
 -- Non-vacuity refutations (L-261216-qzii)
 #print axioms WireCodec.collision_irrefl
 #print axioms WireCodec.hash_input_needs_tag
 #print axioms WireCodec.wtxid_needs_collision
+#print axioms WireCodec.pow_needs_collision
 #print axioms WireCodec.message_needs_collision
 #print axioms WireCodec.roots_need_collision
 #print axioms WireCodec.loose_compactSize_not_lawful
@@ -37,6 +39,8 @@ import WireCodec
 #print axioms WireCodec.shared_tag_fails_hash_input
 #print axioms WireCodec.flat_root_fails_domain_root
 #print axioms WireCodec.witness_only_fails_wtxid
+#print axioms WireCodec.blake3_only_fails_pow_binds
+#print axioms WireCodec.prev_only_fails_pow_binds
 #print axioms WireCodec.no_index_fails_message
 #print axioms WireCodec.count_only_fails_roots
 #print axioms WireCodec.big_endian_fails_primitives

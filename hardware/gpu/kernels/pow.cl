@@ -2,15 +2,17 @@
 //
 // Reference OpenCL C 1.2 kernel for the proof of work (rfcs/specs/wave2-tier1-consensus.md, 2.2):
 //
-//     pow_hash(header) = SHA3-256(0x07 || BLAKE3(header))
+//     context          = SHA3-256(0x08 || header[32..])                  once per template, on the host
+//     pow_hash(header) = SHA3-256(0x07 || BLAKE3(header) || header[0..32] || context)
 //     valid            = pow_hash(header) <= target, both read as big-endian 256-bit integers
 //
 // Written from the BLAKE3 paper (2.2 to 2.4, Tables 1 to 3) and FIPS 202 (3.2, 3.3, 6.1).
 // No code was copied from another miner or hash library.
 //
-// The host passes the header as little-endian 32-bit words. The kernel overwrites nonce bytes
-// 24..32 (words 6 and 7) with a 64-bit little-endian counter and leaves nonce bytes 0..24 to the
-// host, so separate miners can be given separate ranges.
+// The host passes the header and the context as little-endian 32-bit words. The kernel
+// overwrites nonce bytes 24..32 (words 6 and 7) with a 64-bit little-endian counter and leaves
+// nonce bytes 0..24 to the host, so separate miners can be given separate ranges. The context
+// does not cover the nonce, so one context serves every counter.
 
 // 144 is the header of wave 2. Any length that needs three BLAKE3 blocks works without another
 // change, which includes the 176 bytes considered in #72.
@@ -210,24 +212,26 @@ static void keccak_f1600(ulong a[25])
     }
 }
 
-// SHA3-256(0x07 || inner). The digest is returned as four 64-bit words, most significant first,
-// so that they compare like the 256-bit number.
-static void sha3_tagged(ulong digest[4], const uint inner[8])
+// SHA3-256(0x07 || words), where words holds BLAKE3(header), the nonce and the context. The
+// digest is returned as four 64-bit words, most significant first, so that they compare like the
+// 256-bit number.
+static void sha3_outer(ulong digest[4], const uint words[24])
 {
     ulong a[25];
 
     for (int i = 0; i < 25; i++)
         a[i] = 0;
 
-    // 33 message bytes: the 0x07 tag, then 32 bytes that sit one byte off the lane boundaries.
-    a[0] = 0x07ul | ((ulong)inner[0] << 8) | ((ulong)inner[1] << 40);
-    a[1] = (ulong)(inner[1] >> 24) | ((ulong)inner[2] << 8) | ((ulong)inner[3] << 40);
-    a[2] = (ulong)(inner[3] >> 24) | ((ulong)inner[4] << 8) | ((ulong)inner[5] << 40);
-    a[3] = (ulong)(inner[5] >> 24) | ((ulong)inner[6] << 8) | ((ulong)inner[7] << 40);
-    a[4] = (ulong)(inner[7] >> 24);
+    // 97 message bytes: the 0x07 tag, then 96 bytes that sit one byte off the lane boundaries.
+    // Lane j holds the last byte of word 2j - 1, word 2j and the first three bytes of word 2j + 1.
+    a[0] = 0x07ul | ((ulong)words[0] << 8) | ((ulong)words[1] << 40);
+    for (int j = 1; j < 12; j++)
+        a[j] = (ulong)(words[2 * j - 1] >> 24) | ((ulong)words[2 * j] << 8) |
+               ((ulong)words[2 * j + 1] << 40);
+    a[12] = (ulong)(words[23] >> 24);
 
-    // SHA3 suffix and padding: 0x06 in byte 33 and 0x80 in byte 135, the last of the 136-byte rate.
-    a[4] ^= 0x06ul << 8;
+    // SHA3 suffix and padding: 0x06 in byte 97 and 0x80 in byte 135, the last of the 136-byte rate.
+    a[12] ^= 0x06ul << 8;
     a[16] ^= 0x80ul << 56;
 
     keccak_f1600(a);
@@ -238,12 +242,19 @@ static void sha3_tagged(ulong digest[4], const uint inner[8])
 
 // ---------------------------------------------------------------- proof of work
 
-static void pow_hash(ulong digest[4], __constant const uint *header, ulong counter)
+static void pow_hash(ulong digest[4], __constant const uint *header,
+                     __constant const uint *context, ulong counter)
 {
-    uint inner[8];
+    uint words[24];
 
-    blake3_header(inner, header, counter);
-    sha3_tagged(digest, inner);
+    blake3_header(words, header, counter);
+    for (int i = 0; i < 6; i++)
+        words[8 + i] = header[i];
+    words[14] = (uint)counter;
+    words[15] = (uint)(counter >> 32);
+    for (int i = 0; i < 8; i++)
+        words[16 + i] = context[i];
+    sha3_outer(digest, words);
 }
 
 // digest <= target, both most significant word first.
@@ -258,14 +269,15 @@ static int meets_target(const ulong digest[4], const ulong target[4])
 
 // Tries one counter per work item. hits[0] counts every hit, also those that no longer fit.
 // hits[1 .. 1 + capacity] receive the hits' offsets from first_counter, in no fixed order.
-__kernel void search(__constant const uint *header, const ulong first_counter,
-                     __constant const ulong *target, __global uint *hits, const uint capacity)
+__kernel void search(__constant const uint *header, __constant const uint *context,
+                     const ulong first_counter, __constant const ulong *target,
+                     __global uint *hits, const uint capacity)
 {
     const uint offset = (uint)get_global_id(0);
     const ulong limit[4] = {target[0], target[1], target[2], target[3]};
     ulong digest[4];
 
-    pow_hash(digest, header, first_counter + offset);
+    pow_hash(digest, header, context, first_counter + offset);
     if (meets_target(digest, limit)) {
         const uint slot = atomic_inc(&hits[0]);
         if (slot < capacity)
@@ -276,13 +288,13 @@ __kernel void search(__constant const uint *header, const ulong first_counter,
 // The two kernels below exist for checking: they expose the hash and the comparison that
 // search uses.
 
-__kernel void digests(__constant const uint *header, const ulong first_counter,
-                      __global ulong *out)
+__kernel void digests(__constant const uint *header, __constant const uint *context,
+                      const ulong first_counter, __global ulong *out)
 {
     const size_t i = get_global_id(0);
     ulong digest[4];
 
-    pow_hash(digest, header, first_counter + i);
+    pow_hash(digest, header, context, first_counter + i);
     for (int j = 0; j < 4; j++)
         out[4 * i + j] = digest[j];
 }
