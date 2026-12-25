@@ -10,6 +10,7 @@
 
 pub mod cli;
 pub mod file;
+pub mod history;
 pub mod keys;
 pub mod pay;
 pub mod request;

@@ -2,15 +2,19 @@
 //! parent (`docs/p2p-wire.md` §§8 and 11.2, G28).
 
 use super::blocks::Outcome;
+use super::compact::Pool;
+use super::headers::{first_without, HeaderRules};
+use super::message::MAX_HEADERS;
 use super::network::{Hash, Source};
 use super::served::Charge;
+use super::sync::HeaderSync;
 use crate::chain::{Added, ChainRules, ChainStore};
 use crate::crc32c::crc32c;
 use crate::error::StoreError;
 use crate::fs::ArchiveFs;
 use crate::index::UtxoIndex;
 use core_types::block::{read_block, BodyError};
-use core_types::codec::{Block, Wire};
+use core_types::codec::{Block, BlockHeader, Wire, HEADER_BYTES};
 use core_types::Hash32;
 use std::fs;
 use std::io;
@@ -144,7 +148,10 @@ where
         let mut store = lock(self);
         let added = store.add_block(block)?;
         // A block that was refused at once is not in the store.
-        let invalid = (added == Added::Invalid).then(|| store.first_invalid(id).unwrap_or(*id));
+        let invalid = match added {
+            Added::Invalid => Some(store.first_invalid(id)?.unwrap_or(*id)),
+            _ => None,
+        };
         Ok(Outcome {
             added,
             tip: store.tip(),
@@ -164,6 +171,57 @@ where
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     // After an error in the middle of a write the store refuses to work until it is reopened.
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Brings the headers in line with the block store, once at every start. Only what the headers lack is
+/// read from there, which is everything if their database is new.
+///
+/// Side branches in the store are left out. If the node needs one of their blocks, it requests it
+/// again.
+pub fn load_headers<H, F, I, R>(
+    headers: &mut HeaderSync<H>,
+    store: &ChainStore<F, I, R>,
+) -> Result<(), StoreError>
+where
+    H: HeaderRules,
+    F: ArchiveFs,
+    I: UtxoIndex,
+    R: ChainRules,
+{
+    let id_at = |height| store.active_block(height).map(|block| Some(block?.id));
+    let genesis = id_at(0)?.unwrap_or_else(|| store.tip());
+    if genesis != headers.tree().genesis().id {
+        return Err(StoreError::WrongNetwork { found: genesis });
+    }
+    // Without its parent no header is stored.
+    let is_known = |height| Ok(id_at(height)?.is_some_and(|id| headers.tree().contains(&id)));
+    let mut next = first_without(1, store.height() + 1, is_known)?;
+    while next <= store.height() {
+        let mut part = Vec::new();
+        for height in (next..=store.height()).take(MAX_HEADERS) {
+            let id =
+                id_at(height)?.ok_or(StoreError::IndexCorrupt("an active block is missing"))?;
+            let mut header = [0; HEADER_BYTES];
+            store.read_part(&id, 0, &mut header)?;
+            let header = BlockHeader::decode(&header);
+            part.push(header.map_err(|_| StoreError::IndexCorrupt("a block does not parse"))?);
+        }
+        next += part.len() as u64;
+        // The ID of the last header commits to all before it.
+        let last = id_at(next - 1)?.filter(|_| headers.load(part));
+        if !last.is_some_and(|id| headers.tree().contains(&id)) {
+            break;
+        }
+    }
+    if headers.start_at(store.tip()) {
+        Ok(())
+    } else if headers.failure().is_some() {
+        Err(StoreError::NeedsReopen)
+    } else {
+        Err(StoreError::IndexCorrupt(
+            "the headers do not fit the blocks",
+        ))
+    }
 }
 
 /// The payload of a `block`.
@@ -188,4 +246,6 @@ impl Source for BlockAnswer {
 pub struct Storage {
     pub blocks: Arc<dyn Blocks>,
     pub bodies: Bodies,
+    /// The mempool, if there is one. Without it the node asks for full blocks.
+    pub pool: Option<Arc<dyn Pool>>,
 }

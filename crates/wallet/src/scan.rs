@@ -1,16 +1,16 @@
-//! Finds a wallet's coins in the chain (`docs/wallet-format.md` §5). It needs the seed and the
-//! blocks, and nothing that an earlier run kept, so using a wallet and restoring it are the same.
+//! Finds a wallet's coins in the chain (`docs/wallet-format.md` §5). It needs the keys and the
+//! blocks. It can go on from what an earlier scan has read, and finds the same then as one that
+//! starts at the first block.
 
+use crate::history::History;
 use crate::keys::{Branch, KeyPath};
 use crate::tagged_sha3;
 use core_types::block::read_block;
 use core_types::codec::{
-    block_id, txid, BaseTx, Block, OutPoint, SchemeId, Spend, Spendable, Transaction, TxIn, TxOut,
+    block_id, txid, BaseTx, Block, OutPoint, SchemeId, Spend, Spendable, Transaction, TxIn,
 };
 use core_types::Hash32;
-use std::collections::{HashMap, HashSet};
 use std::fmt;
-use std::panic::resume_unwind;
 
 /// Unused indexes that a search covers after the last used one, on each branch of each scheme. A
 /// larger number finds coins that a reorganization has put out of reach (`docs/wallet-format.md`
@@ -79,7 +79,7 @@ impl Unused {
         }
     }
 
-    fn at(&mut self, scheme: SchemeId, branch: Branch) -> &mut u32 {
+    pub(crate) fn at(&mut self, scheme: SchemeId, branch: Branch) -> &mut u32 {
         match (scheme, branch) {
             (SchemeId::Shake128s, Branch::Receive) => &mut self.shake_receive,
             (SchemeId::Shake128s, Branch::Change) => &mut self.shake_change,
@@ -114,87 +114,6 @@ impl<E: fmt::Display> fmt::Display for ScanError<E> {
 
 impl<E: fmt::Debug + fmt::Display> std::error::Error for ScanError<E> {}
 
-/// The keys that are being looked for.
-struct Keys<K> {
-    gap: u32,
-    digest: K,
-    /// The first index after all used ones.
-    unused: Unused,
-    used: HashMap<Hash32, KeyPath>,
-    paths: HashMap<Hash32, KeyPath>,
-}
-
-impl<K: Fn(&KeyPath) -> Hash32 + Sync> Keys<K> {
-    fn new(gap: u32, digest: K) -> Self {
-        let mut first = Vec::new();
-        for scheme in [SchemeId::Shake128s, SchemeId::Sha2_128s] {
-            for branch in [Branch::Receive, Branch::Change] {
-                first.extend((0..gap).map(|index| KeyPath {
-                    scheme,
-                    branch,
-                    index,
-                }));
-            }
-        }
-        let mut keys = Keys {
-            gap,
-            digest,
-            unused: Unused::default(),
-            used: HashMap::new(),
-            paths: HashMap::new(),
-        };
-        keys.derive(&first);
-        keys
-    }
-
-    fn derive(&mut self, paths: &[KeyPath]) {
-        let digest = &self.digest;
-        // Keys of one scheme take several times longer, so each thread gets some of both.
-        let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
-        let share = |first| paths.iter().skip(first).step_by(cores);
-        self.paths.extend(std::thread::scope(|scope| {
-            let thread = |first| {
-                let paths = share(first);
-                scope.spawn(move || paths.map(|path| (digest(path), *path)).collect::<Vec<_>>())
-            };
-            let threads: Vec<_> = (0..cores).map(thread).collect();
-            // Going on after a panic would leave out keys.
-            let done = threads.into_iter().map(|thread| thread.join());
-            let done = done.map(|keys| keys.unwrap_or_else(|panic| resume_unwind(panic)));
-            done.flatten().collect::<Vec<_>>()
-        }));
-    }
-
-    fn next_unused(self) -> Unused {
-        let mut used: Vec<_> = self.used.into_values().collect();
-        used.sort_by_key(|path| path.index);
-        let mut unused = Unused::default();
-        for path in used {
-            let next = unused.at(path.scheme, path.branch);
-            if path.index < next.saturating_add(GAP) {
-                *next = path.index.saturating_add(1);
-            }
-        }
-        unused
-    }
-
-    /// The key that owns `digest`, if it is one of ours. It counts as used from now on, and the
-    /// search goes on to `gap` indexes after it.
-    fn find(&mut self, digest: &Hash32) -> Option<KeyPath> {
-        let path = *self.paths.get(digest)?;
-        self.used.insert(*digest, path);
-        let unused = self.unused.at(path.scheme, path.branch);
-        if path.index >= *unused {
-            let old = *unused;
-            *unused = path.index.saturating_add(1);
-            let new = old.saturating_add(self.gap)..unused.saturating_add(self.gap);
-            let new: Vec<_> = new.map(|index| KeyPath { index, ..path }).collect();
-            self.derive(&new);
-        }
-        Some(path)
-    }
-}
-
 /// Reads the active chain of `genesis_id` from `block`, which returns the bytes of the block at a
 /// height, or `None` above the tip. `gap` is [`GAP`] or more, and `digest` gives the locking digest
 /// of each of the wallet's keys. `waiting` are the transactions that wait for the next block, read
@@ -203,32 +122,94 @@ pub fn scan<E>(
     genesis_id: &Hash32,
     gap: u32,
     digest: impl Fn(&KeyPath) -> Hash32 + Sync,
-    mut block: impl FnMut(u64) -> Result<Option<Vec<u8>>, E>,
+    block: impl FnMut(u64) -> Result<Option<Vec<u8>>, E>,
     waiting: &[Transaction],
 ) -> Result<Found, ScanError<E>> {
-    // This comes first, because making the keys takes seconds. Genesis pays nobody (§4.2 of the
-    // specification), so the search starts after it.
-    if first_id(&mut block)? != Some(*genesis_id) {
-        return Err(ScanError::OtherChain);
+    resume(genesis_id, gap, None, digest, block, waiting).map(|(found, _)| found)
+}
+
+/// The same as [`scan`], but it goes on from what an earlier one of the same wallet has read, and
+/// returns that for the next one. It starts again from the first block if the last blocks of `saved`
+/// have all been replaced, or if a key is needed that was not looked for until now.
+pub fn resume<E>(
+    genesis_id: &Hash32,
+    gap: u32,
+    saved: Option<History>,
+    digest: impl Fn(&KeyPath) -> Hash32 + Sync,
+    mut block: impl FnMut(u64) -> Result<Option<Vec<u8>>, E>,
+    waiting: &[Transaction],
+) -> Result<(Found, History), ScanError<E>> {
+    let mut history = saved.unwrap_or_else(|| History::new(genesis_id));
+    // This comes first, because making the keys takes seconds.
+    if !rewind(&mut history, &mut block)? {
+        if first_id(&mut block)? != Some(*genesis_id) {
+            return Err(ScanError::OtherChain);
+        }
+        history.restart(genesis_id);
     }
-    let mut keys = Keys::new(gap, digest);
+    let mut new_keys = history.cover(gap, &digest);
     let mut changes = 0;
-    while changes < MAX_CHANGES {
-        let known = keys.paths.len();
-        let Some((coins, height)) = pass(genesis_id, &mut keys, &mut block, waiting)? else {
+    loop {
+        // They may own something in the blocks before.
+        if std::mem::take(&mut new_keys) {
+            history.restart(genesis_id);
+        }
+        if !read_on(&mut history, &mut block, |history| {
+            new_keys |= history.cover(gap, &digest);
+        })? {
             changes += 1;
-            continue;
-        };
-        // Keys that were derived during this pass may own something in the blocks before.
-        if keys.paths.len() == known {
-            return Ok(Found {
-                coins,
-                height,
-                unused: keys.next_unused(),
-            });
+            if changes == MAX_CHANGES {
+                return Err(ScanError::Unsteady);
+            }
+            if !rewind(&mut history, &mut block)? {
+                history.restart(genesis_id);
+            }
+        } else if !new_keys {
+            match history.found(waiting, gap, &digest) {
+                Some(found) => return Ok((found, history)),
+                None => new_keys = true,
+            }
         }
     }
-    Err(ScanError::Unsteady)
+}
+
+/// Forgets the last blocks if they have been replaced. Returns whether one is left that the chain
+/// still contains. Its ID stands for all blocks before it.
+fn rewind<E>(
+    history: &mut History,
+    block: &mut impl FnMut(u64) -> Result<Option<Vec<u8>>, E>,
+) -> Result<bool, ScanError<E>> {
+    for (height, id) in history.points() {
+        let Some(bytes) = block(height).map_err(ScanError::Source)? else {
+            continue;
+        };
+        if block_id(&tagged_sha3, &read(height, &bytes)?.header) == id {
+            history.rewind(height);
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Adds the blocks up to the tip and calls `added` after each. Returns `false` if one does not
+/// follow the one before, so that the chain has changed meanwhile.
+fn read_on<E>(
+    history: &mut History,
+    block: &mut impl FnMut(u64) -> Result<Option<Vec<u8>>, E>,
+    mut added: impl FnMut(&mut History),
+) -> Result<bool, ScanError<E>> {
+    loop {
+        let height = history.height() + 1;
+        let Some(bytes) = block(height).map_err(ScanError::Source)? else {
+            return Ok(true);
+        };
+        let block = read(height, &bytes)?;
+        if Some(&block.header.prev_hash) != history.last_id() {
+            return Ok(false);
+        }
+        history.add(&block);
+        added(history);
+    }
 }
 
 /// What the chain says about a payment.
@@ -288,26 +269,6 @@ fn read<E>(height: u64, bytes: &[u8]) -> Result<Block, ScanError<E>> {
     read_block(&tagged_sha3, bytes).map_err(|_| ScanError::BadBlock(height))
 }
 
-/// Goes through the chain once. `None` means that it changed meanwhile.
-fn pass<E>(
-    genesis_id: &Hash32,
-    keys: &mut Keys<impl Fn(&KeyPath) -> Hash32 + Sync>,
-    block: &mut impl FnMut(u64) -> Result<Option<Vec<u8>>, E>,
-    waiting: &[Transaction],
-) -> Result<Option<(Vec<Coin>, u64)>, ScanError<E>> {
-    let mut coins = Coins::default();
-    let height = read_chain(genesis_id, block, |height, txs| {
-        coins.apply(keys, height, txs);
-    })?;
-    let Some(height) = height else {
-        return Ok(None);
-    };
-    coins.apply(keys, height + 1, waiting);
-    let mut coins: Vec<_> = coins.unspent.into_values().collect();
-    coins.sort_by_key(|coin| (coin.height, coin.at.txid, coin.at.vout));
-    Ok(Some((coins, height)))
-}
-
 /// Gives the transactions of every block after genesis to `visit` and returns the height of the last
 /// one. `None` means that the chain changed meanwhile.
 fn read_chain<E>(
@@ -327,54 +288,4 @@ fn read_chain<E>(
         visit(height, block.txs.as_slice());
     }
     Ok(Some(height))
-}
-
-#[derive(Default)]
-struct Coins {
-    unspent: HashMap<OutPoint, Coin>,
-    /// Also the spent ones.
-    all: HashSet<OutPoint>,
-}
-
-impl Coins {
-    /// Removes the coins that `txs` spend and adds the wallet's new ones.
-    fn apply(
-        &mut self,
-        keys: &mut Keys<impl Fn(&KeyPath) -> Hash32 + Sync>,
-        height: u64,
-        txs: &[Transaction],
-    ) {
-        for tx in txs {
-            let (inputs, outputs, is_coinbase) = match tx.base() {
-                BaseTx::Coinbase(coinbase) => (&[][..], coinbase.outputs(), true),
-                BaseTx::Spend(spend) => (spend.inputs.as_slice(), spend.outputs.as_slice(), false),
-            };
-            for input in inputs {
-                self.unspent.remove(&input.prevout);
-            }
-            for (vout, output) in (0..).zip(outputs) {
-                let TxOut::Spendable(output) = output else {
-                    continue;
-                };
-                let Some(path) = keys.find(&output.locking_digest) else {
-                    continue;
-                };
-                let at = OutPoint {
-                    txid: txid(&tagged_sha3, tx.base()),
-                    vout,
-                };
-                // A waiting transaction can be in a block by now, and its coins spent again.
-                if self.all.insert(at) {
-                    let coin = Coin {
-                        at,
-                        output: *output,
-                        path,
-                        height,
-                        is_coinbase,
-                    };
-                    self.unspent.insert(at, coin);
-                }
-            }
-        }
-    }
 }

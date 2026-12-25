@@ -11,7 +11,7 @@ use core_types::Hash32;
 use support::{list, regtest_wallet, spendable};
 use wallet::file::Wallet;
 use wallet::keys::{Branch, KeyPath, Network};
-use wallet::pay::{pay, Fee, PayError, MIN_OUTPUT};
+use wallet::pay::{pay, Fee, PayError, MIN_OUTPUT, MIN_RATE};
 use wallet::request::{ChangeClaim, Outcome, SigningRequest};
 use wallet::scan::{Coin, Found, Unused};
 use wallet::text::Address;
@@ -291,7 +291,7 @@ fn the_largest_payment_can_be_relayed() {
         &found(None, &[4; 34]),
         &to([0; 32]),
         104 * K,
-        Fee::Lowest,
+        LOWEST,
         Sha2_128s,
         None,
     );
@@ -335,7 +335,9 @@ fn weight(spend: &Spend) -> u64 {
     tx_weight(&ExtraSigWeight::TESTNET_V0, &measure).unwrap()
 }
 
-/// The default fee is one atom for each unit of weight, and what is too small to be change is
+const LOWEST: Fee = Fee::Rate(MIN_RATE);
+
+/// The lowest fee is one atom for each unit of weight, and what is too small to be change is
 /// added to it.
 #[test]
 fn the_lowest_fee_and_the_smallest_change() {
@@ -353,13 +355,13 @@ fn the_lowest_fee_and_the_smallest_change() {
             .map(|&n| coins[usize::from(n) - 1])
             .sum();
         assert_eq!(request.change.as_slice().len(), outputs.len() - 1);
-        if fee == Fee::Lowest && outputs.len() == 2 {
+        if fee == LOWEST && outputs.len() == 2 {
             assert_eq!(held - outputs.iter().sum::<u64>(), weight(&request.spend));
         }
         (outputs, held)
     };
     // 8,458 with one output, 8,970 with two, and 7,930 more for each input.
-    let change = |coins: &[u64], atoms| paid(coins, atoms, Fee::Lowest);
+    let change = |coins: &[u64], atoms| paid(coins, atoms, LOWEST);
     let payment = 100_000;
     assert_eq!(
         change(&[200_000], payment),
@@ -378,12 +380,12 @@ fn the_lowest_fee_and_the_smallest_change() {
     let low = PayError::NotEnough {
         spendable_atoms: 108_457,
     };
-    assert_eq!(pay(&[108_457], payment, Fee::Lowest), Err(low));
+    assert_eq!(pay(&[108_457], payment, LOWEST), Err(low));
     // The coin that would help costs all that it holds.
     let low = PayError::NotEnough {
         spendable_atoms: 108_457 + 7_930,
     };
-    assert_eq!(pay(&[108_457, 7_930], payment, Fee::Lowest), Err(low));
+    assert_eq!(pay(&[108_457, 7_930], payment, LOWEST), Err(low));
     assert_eq!(change(&[108_457, 7_931], payment).1, 116_388);
 
     // A fee that the user names is kept, but for change that is too small.
@@ -392,7 +394,7 @@ fn the_lowest_fee_and_the_smallest_change() {
     assert_eq!(named(107_934), [payment]);
     // So is a payment of that size.
     assert_eq!(change(&[50_000], 7_930).0, [7_930, 33_100]);
-    assert_eq!(pay(&[50_000], 7_929, Fee::Lowest), Err(PayError::TooSmall));
+    assert_eq!(pay(&[50_000], 7_929, LOWEST), Err(PayError::TooSmall));
 }
 
 /// A payment instead of another pays for both (`docs/mempool.md` §4 rule 1).
@@ -413,13 +415,31 @@ fn a_replacement_adds_the_old_fee() {
         held - paid.sum::<u64>()
     };
     let mut old = pay(100_000, Fee::Atoms(1_234), None);
-    let new = pay(100_000, Fee::Lowest, Some(&old));
+    let new = pay(100_000, LOWEST, Some(&old));
     assert_eq!(fee(&new, 200_000), 1_234 + 8_970);
     let named = pay(100_000, Fee::Atoms(50_000), Some(&old));
     assert_eq!(fee(&named, 200_000), 50_000);
     // It needs the second coin.
-    let new = pay(195_000, Fee::Lowest, Some(&old));
+    let new = pay(195_000, LOWEST, Some(&old));
     assert_eq!(fee(&new, 290_000), 1_234 + 16_900);
+    // A rate above both counts: 8,970 units at 5,000.
+    let new = pay(100_000, Fee::Rate(5_000), Some(&old));
+    assert_eq!(fee(&new, 200_000), 44_850);
+    // An old one at this rate, and a new one with a second coin: 16,900 units must pay it too.
+    let good = pay(100_000, Fee::Atoms(44_850), None);
+    let new = pay(195_000, LOWEST, Some(&good));
+    assert_eq!(fee(&new, 290_000), 84_500);
+    // The product of this fee and the weight is above 2^64. The new one needs the second coin.
+    let found = found_atoms(None, &[1_100_000_000_000_000, 1_000_000_000_000_000]);
+    let huge = |atoms, fee, old: Option<&Spend>| {
+        let to = to([0; 32]);
+        let request = wallet::pay::pay(&wallet, &found, &to, atoms, fee, Shake128s, old);
+        request.unwrap().spend
+    };
+    let good = huge(100_000, Fee::Atoms(1_095_000_000_000_000), None);
+    let new = huge(10_000_000_000_000, LOWEST, Some(&good));
+    // 1.095 * 10^15 * 16,900 / 8,970, rounded up.
+    assert_eq!(fee(&new, 2_100_000_000_000_000), 2_063_043_478_260_870);
     // What the old one burns is no fee.
     let mut outputs = old.outputs.as_slice().to_vec();
     outputs.push(TxOut::BurnData(Burn {
@@ -427,6 +447,43 @@ fn a_replacement_adds_the_old_fee() {
         payload: list(vec![]),
     }));
     old.outputs = list(outputs);
-    let new = pay(100_000, Fee::Lowest, Some(&old));
+    let new = pay(100_000, LOWEST, Some(&old));
     assert_eq!(fee(&new, 200_000), 1_000 + 8_970);
+}
+
+/// A higher rate counts for the whole payment, rounded up.
+#[test]
+fn a_rate_is_for_1000_units_of_weight() {
+    let wallet = regtest_wallet(GENESIS);
+    let found = found_atoms(None, &[10_000_000]);
+    let fee = |rate| {
+        let rate = Fee::Rate(rate);
+        let request = pay(
+            &wallet,
+            &found,
+            &to([0; 32]),
+            100_000,
+            rate,
+            Shake128s,
+            None,
+        );
+        10_000_000 - amounts(&request.unwrap()).iter().sum::<u64>()
+    };
+    // 8,970 units: 22,425 and 8,978.97. No rate goes below the least that nodes pass on.
+    assert_eq!(
+        [2_500, 1_001, 1_000, 1].map(fee),
+        [22_425, 8_979, 8_970, 8_970]
+    );
+    let too_much = Fee::Rate(u64::MAX);
+    let refused = pay(
+        &wallet,
+        &found,
+        &to([0; 32]),
+        100_000,
+        too_much,
+        Shake128s,
+        None,
+    );
+    let spendable_atoms = 10_000_000;
+    assert_eq!(refused, Err(PayError::NotEnough { spendable_atoms }));
 }

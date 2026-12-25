@@ -152,6 +152,7 @@ class LearningTests(unittest.TestCase):
             self.assertEqual(list(check_review_passes.decision_lines(prefix + "\n" + valid)), [])
 
     def test_learning_failure_preserves_review_outcome(self):
+        # Alice's change is Gemini-assisted, so the pass from Codex is the one §1.7 requires.
         class Reviewed(_FakeGitHub):
             def request(self, method, path, body=None):
                 pr = super().request(method, path, body)
@@ -162,9 +163,11 @@ class LearningTests(unittest.TestCase):
                 if path.endswith("/issues/1/comments"):
                     return [{"user": {"login": login}, "html_url": "https://example.org/" + login,
                              "created_at": "2026-12-13T00:00:00Z",
-                             "body": (f"Reviewer: @{login} (human) — non-author\n"
+                             "body": (f"Reviewer: @{login} {who} — non-author\n"
                                       f"Commit Reviewed: {HEAD_SHA}\nVerdict: {verdict}")}
-                            for login, verdict in (("bob", first), ("carol", "APPROVE"))]
+                            for login, who, verdict in (
+                                ("bob", "(human)", first),
+                                ("carol", "via Codex CLI (GPT-6), session codex-0a1b2c3d", "APPROVE"))]
                 return super().pages(path)
 
         for first, summary in (("APPROVE", "2 independent passes on head"),
@@ -174,6 +177,118 @@ class LearningTests(unittest.TestCase):
                 self.assertEqual(result["state"], "failure")
                 self.assertIn(summary, result["description"])
                 self.assertIn("Learning:", result["description"])
+
+
+class RequiredFamilyTests(unittest.TestCase):
+    """Richard, 2026-12-25: one of the two passes must be Codex or Gemini/Antigravity."""
+
+    MODELS = {
+        "codex": "via Codex CLI (GPT-6), session codex-0a1b2c3d",
+        "gemini": "via Gemini app (Gemini 4 Carbon), session gemini-app-0a1b2c3d",
+        "antigravity": "via Antigravity (Gemini 3.1 Pro), session agy-0a1b2c3d",
+        "antigravity-claude": "via Antigravity (Claude Opus 5.6), session agy-4e5f6a7b",
+        "deepseek": "via OpenRouter (deepseek/deepseek-v4.1-flash), session gen-0a1b2c3d",
+        "muse": "via OpenRouter (meta/muse-ember-1.1), session gen-4e5f6a7b",
+        "human": "(human)",
+        "human2": "(human)",
+        "gemma": "via OpenRouter (google/gemma-3-27b-it), session gen-8c9d0e1f",
+        "gpt-oss": "via Antigravity (GPT-OSS 120B), session agy-8c9d0e1f",
+        "gpt-neox": "via OpenRouter (EleutherAI/gpt-neox-20b), session gen-2a3b4c5d",
+        "glm": "via Codex CLI (GLM-5 in Codex CLI), session codex-8c9d0e1f",
+    }
+
+    def count(self, assisted_by, reviewers, files=("AGENTS.md",), codex_app=False, sha=HEAD_SHA, verdict="APPROVE"):
+        """sha and verdict are those of the last reviewer."""
+        models = self.MODELS
+
+        class Reviewed(_FakeGitHub):
+            def request(self, method, path, body=None):
+                data = super().request(method, path, body)
+                if "head" in data:
+                    data["body"] = "Learning: none | Fixture.\n" + assisted_by
+                return data
+
+            def pages(self, path):
+                if path.endswith("/pulls/1/commits"):
+                    return [{"author": {"login": "alice"}, "committer": {"login": "alice"},
+                             "commit": {"message": "chore: test"}}]
+                if path.endswith("/issues/1/comments"):
+                    out = [{"user": {"login": f"r-{name}"}, "html_url": "https://example.org/" + name,
+                            "created_at": "2026-12-25T00:00:00Z",
+                            "body": (f"Reviewer: @r-{name} {models[name]} — non-author\n"
+                                     f"Commit Reviewed: {sha if name == reviewers[-1] else HEAD_SHA}\n"
+                                     f"Verdict: {verdict if name == reviewers[-1] else 'APPROVE'}")}
+                           for name in reviewers]
+                    if codex_app:
+                        state = ('{"code_review":{"commit_sha":"%s","status":"completed",'
+                                 '"has_unresolved_findings":false}}' % HEAD_SHA)
+                        out.append({"user": {"login": check_review_passes.CODEX_BOT, "type": "Bot"},
+                                    "html_url": "https://example.org/codex", "created_at": "2026-12-25T00:00:00Z",
+                                    "body": f"<!-- codex-review-state:v1 {state} -->"})
+                    return out
+                return super().pages(path)
+
+        return check_review_passes.evaluate(Reviewed(list(files)), "org/repo", 1)
+
+    CLAUDE = "Assisted-by: Claude Code (Claude Opus 5.6)"
+    GEMINI = "Assisted-by: Gemini app (Gemini 4 Carbon)"
+    GPT = "Assisted-by: Codex (GPT-6)"
+
+    def test_a_codex_or_gemini_pass_is_enough_beside_any_other(self) -> None:
+        for author, reviewers in ((self.CLAUDE, ("deepseek", "codex")), (self.CLAUDE, ("deepseek", "gemini")),
+                                  (self.CLAUDE, ("muse", "antigravity")), (self.CLAUDE, ("gemini", "codex")),
+                                  (self.CLAUDE, ("human", "gemini")), (self.GEMINI, ("deepseek", "codex")),
+                                  (self.GPT, ("deepseek", "gemini"))):
+            with self.subTest(author=author, reviewers=reviewers):
+                result = self.count(author, reviewers)
+                self.assertEqual((result["state"], len(result["counted"])), ("success", 2))
+        self.assertEqual(self.count(self.CLAUDE, ("deepseek",), codex_app=True)["state"], "success")
+
+    def test_other_families_and_humans_do_not_replace_it(self) -> None:
+        for author, reviewers in ((self.CLAUDE, ("deepseek", "muse")), (self.CLAUDE, ("human", "human2")),
+                                  (self.CLAUDE, ("deepseek", "muse", "human")),
+                                  # Antigravity counts by its model: this is an Anthropic pass.
+                                  (self.GPT, ("deepseek", "antigravity-claude")),
+                                  # A family that helped write the change does not count for it.
+                                  (self.GEMINI, ("deepseek", "muse", "gemini"))):
+            with self.subTest(author=author, reviewers=reviewers):
+                result = self.count(author, reviewers)
+                self.assertGreaterEqual(len(result["counted"]), 2)
+                self.assertEqual((result["state"], result["description"]),
+                                 ("failure", f"No counted Codex or Gemini pass on head {HEAD_SHA[:7]}"))
+
+    def test_a_gemini_pass_must_itself_count(self) -> None:
+        stale = self.count(self.CLAUDE, ("deepseek", "muse", "gemini"), sha="b" * 40)
+        self.assertEqual((stale["state"], stale["description"]),
+                         ("failure", f"No counted Codex or Gemini pass on head {HEAD_SHA[:7]}"))
+        blocked = self.count(self.CLAUDE, ("deepseek", "muse", "gemini"), verdict="REQUEST CHANGES")
+        self.assertEqual((blocked["state"], blocked["description"]), ("failure", "1 pass(es) on head request changes"))
+
+    def test_other_models_of_the_two_families_do_not_replace_it(self) -> None:
+        for name in ("gemma", "gpt-oss", "gpt-neox", "glm"):
+            with self.subTest(name=name):
+                result = self.count(self.CLAUDE, ("deepseek", name))
+                self.assertEqual(len(result["counted"]), 2)
+                self.assertEqual((result["state"], result["description"]),
+                                 ("failure", f"No counted Codex or Gemini pass on head {HEAD_SHA[:7]}"))
+        # An earlier Gemma pass does not take the place of the Gemini one.
+        self.assertEqual(self.count(self.CLAUDE, ("gemma", "deepseek", "gemini"))["state"], "success")
+
+    def test_names_that_codex_and_gemini_passes_use(self) -> None:
+        for name in ("GPT-6", "GPT-6.2 Sol", "gpt-6-codex", "openai/gpt-6", "GPT, version not shown", "ChatGPT 6 Pro",
+                     "Codex", "Codex GitHub App", "Gemini 4 Carbon", "Gemini, version not shown",
+                     "google/gemini-3.1-pro-preview", "Google Gemini 3 Pro"):
+            with self.subTest(name=name):
+                self.assertTrue(check_review_passes.REQUIRED_MODEL.match(name))
+
+    def test_no_exemption_when_both_families_helped_write_it(self) -> None:
+        result = self.count(self.GEMINI + "\n" + self.GPT, ("deepseek", "muse", "gemini", "codex"))
+        self.assertEqual(len(result["counted"]), 2)
+        self.assertEqual((result["state"], result["description"]),
+                         ("failure", "OpenAI and Google models both helped write this; the owner decides"))
+
+    def test_other_prs_need_no_pass(self) -> None:
+        self.assertEqual(self.count(self.CLAUDE, (), files=("README.md",))["state"], "success")
 
 
 class CheckReviewPassesCategoryTests(unittest.TestCase):
@@ -332,6 +447,7 @@ class CheckReviewPassesCategoryTests(unittest.TestCase):
                 git(ws, "branch", "-M", "main")
                 git(tmp, "clone", "-q", "--bare", str(ws), "origin.git")
                 git(ws, "remote", "add", "origin", str(Path(tmp, "origin.git")))
+                git(ws, "checkout", "-qb", "pr")
                 if earlier:  # a change in an earlier commit of the branch
                     earlier(ws)
                     git(ws, "commit", "-qam", "earlier")
@@ -345,6 +461,10 @@ class CheckReviewPassesCategoryTests(unittest.TestCase):
                     mutate(ws)
                 git(ws, "add", "-A")
                 git(ws, "commit", "-qm", "pr", "--allow-empty")
+                # What GitHub checks out: a merge commit whose first parent is
+                # main as it was when the ref was made.
+                git(ws, "checkout", "-q", "main")
+                git(ws, "merge", "-q", "--no-ff", "-m", "merge", "pr")
                 env = dict(os.environ, GITHUB_EVENT_NAME=event, GITHUB_REF=ref, PR_LABELS=labels,
                            DEFAULT_BRANCH="main", RUNNER_TEMP=tmp, GH_TOKEN="")
                 return subprocess.run(["bash", "-c", script], cwd=ws, env=env, capture_output=True).returncode
@@ -377,7 +497,8 @@ class CheckReviewPassesCategoryTests(unittest.TestCase):
         for name, mutate, labels, expected in cases:
             with self.subTest(case=name):
                 self.assertEqual(run(mutate, labels), expected)
-        # #345: the copies are compared with main as fetched now, not HEAD^1.
+        # A change in any commit of the branch counts. #345: the copies are compared
+        # with main as fetched now, not HEAD^1: only the main_after cases tell them apart.
         self.assertEqual(run(edit(table), earlier=edit(checker)), 1)
         self.assertEqual(run(earlier=edit(checker)), 1)
         self.assertEqual(run(main_after=edit(checker)), 1)
@@ -413,6 +534,41 @@ class CheckReviewPassesCategoryTests(unittest.TestCase):
         for path in checkers:  # §1.7 states the maintainer-pass rule too
             self.assertIn(f"`{path}` lacks a maintainer pass", rules)
             self.assertIn(f"`{path}` also needs a counted maintainer pass", rules)
+
+    def test_every_lean_package_is_locked_without_a_line_of_its_own(self) -> None:
+        # #266: the 21M cap's package had its specs locked, but not the file that binds each
+        # theorem to its statement, nor the files that choose the source root and the Lean release.
+        packages = sorted(path.parent.relative_to(REPO_ROOT).as_posix()
+                          for path in REPO_ROOT.glob("lean/*/lakefile.lean"))
+        self.assertIn("lean/monetary-invariants", packages)
+        for package in (*packages, "lean/a-new-package"):
+            for name, locked in (("Lib/NewSpec.lean", True), ("Axioms.lean", True), ("lakefile.lean", True),
+                                 ("lakefile.toml", True), ("lake-manifest.json", True), ("lean-toolchain", True),
+                                 ("AxiomCheck.lean", False), ("Lib/NewProofs.lean", False)):
+                with self.subTest(package=package, name=name):
+                    self.assertEqual(
+                        check_review_passes.matches(f"{package}/{name}", check_review_passes.G1_GLOBS), locked)
+        # MonetarySpec imports these two (Opus review of #598); new lemma files stay open.
+        for name, locked in (("CoreLemmas.lean", True), ("CoreLemmas/Basic.lean", True),
+                             ("CoreLemmas/NewLemmas.lean", False)):
+            with self.subTest(name=name):
+                self.assertEqual(
+                    check_review_passes.matches(f"lean/CoreLemmas/{name}", check_review_passes.G1_GLOBS), locked)
+
+    def test_g2_runs_only_locked_scripts(self) -> None:
+        # G2 runs the PR's own copy, so each script that judges the PR must be G1-locked (L009).
+        workflow = (REPO_ROOT / ".github/workflows/ci-gates.yml").read_text(encoding="utf-8")
+        g2 = workflow.split("  g2-lean4-axioms:", 1)[1].split("  g1-spec-lock:", 1)[0]
+        ran = set(re.findall(r"(?m)^[^#\n]*?\b(scripts/\w+\.\w+)", g2))
+        self.assertEqual(ran, {"scripts/install_lean.sh", "scripts/lean_check.py", "scripts/spec_manifest.py",
+                               "scripts/test_lean_check.py", "scripts/test_proof_inventory.py",
+                               "scripts/test_spec_manifest.py"})
+        # `unittest discover` and a plain `python3` would also run unlocked files of scripts/. What each
+        # of these imports is tested in test_g2_required.py.
+        for command in re.findall(r"(?m)^[^#\n]*?\b(python.*)", g2):
+            self.assertRegex(command, r"^python3 -I scripts/\w+\.py\b")
+        for path in (*ran, "scripts/lean_export.lean"):  # lean_check.py runs the last one
+            self.assertIn(path, check_review_passes.G1_GLOBS)
 
     def test_aegis_checker_spec_requires_g1_maintainer_review(self) -> None:
         for name, locked in (
@@ -466,15 +622,10 @@ class CheckReviewPassesCategoryTests(unittest.TestCase):
 
     def test_prose_g1_lists_match_the_checker(self) -> None:
         # #191 added a G1 path to five hand-kept lists; prose lists had no parity check (Muse on f0e336c).
-        per_pkg_suffixes = ("*Spec.lean", "/lakefile.lean", "/Axioms.lean")
-        expected: set[str] = set()
-        for g in check_review_passes.G1_GLOBS:
-            for suf in per_pkg_suffixes:
-                if g.endswith(suf):
-                    expected.add(suf.lstrip("/"))
-                    break
-            else:
-                expected.add(g)
+        # The prose names each governance path and points to G1_GLOBS for the rest.
+        expected = {"G1_GLOBS", "scripts/check_review_passes.py"} | {
+            g for g in check_review_passes.G1_GLOBS
+            if not g.startswith(("lean/*", "lean/CoreLemmas/", "verification/", "scripts/"))}
         sources = {
             "AGENTS.md": r"touch `G1`-locked paths \(([^)]*)\)",
             "REVIEW.md": r"touching `G1`-locked files \(([^)]*)\)",
@@ -486,13 +637,15 @@ class CheckReviewPassesCategoryTests(unittest.TestCase):
                 m = re.search(pattern, text)
                 self.assertIsNotNone(m, f"Could not locate the G1 path list in {name}")
                 listed = re.findall(r"`([^`]+)`", m.group(1))
-                self.assertIn("locked `*Spec.lean`", m.group(1))
+                self.assertIn("the Lean files and G2 scripts in `G1_GLOBS`", m.group(1))
                 self.assertEqual(sorted(listed), sorted(expected), f"{name} G1 list differs from G1_GLOBS")
 
     def test_newly_covered_skill_lesson_and_lint_paths_require_two_passes_without_label(self) -> None:
         newly_covered_cases = {
             "claude_bridge": "CLAUDE.md",
             "lessons_doc": "LESSONS.md",
+            "security_policy": "SECURITY.md",
+            "mining_pledge": "docs/mining-fairness.md",
             "agents_skill": ".agents/skills/cross-model-review/SKILL.md",
             "claude_skill_mirror": ".claude/skills/cross-model-review",
             "lesson_entry": "lessons/entries/L001.json",
@@ -527,10 +680,13 @@ class CheckReviewPassesCategoryTests(unittest.TestCase):
             agents_text,
         )
         self.assertIsNotNone(m, "Could not locate §1.7 'The category covers ...' sentence in AGENTS.md")
-        listed_tokens = re.findall(r"`([^`]+)`", m.group(1))
+        locked, listed = m.group(1).split(", ", 1)
+        self.assertEqual(locked, "every `G1`-locked path except the ledger (listed below)")
+        g1 = [g for g in check_review_passes.G1_GLOBS if g != "LEDGER.json"]
+        listed_tokens = re.findall(r"`([^`]+)`", listed)
         normalized_from_doc = [tok + "*" if tok.endswith("/") else tok for tok in listed_tokens]
         self.assertEqual(
-            sorted(normalized_from_doc),
+            sorted(normalized_from_doc + g1),
             sorted(check_review_passes.CATEGORY_GLOBS),
             "AGENTS.md §1.7 path list and check_review_passes.CATEGORY_GLOBS must stay synchronized",
         )
@@ -538,7 +694,8 @@ class CheckReviewPassesCategoryTests(unittest.TestCase):
     def test_explicit_category_paths_exist(self) -> None:
         # A renamed file silently left §1.7 when only the list was compared (Gemini pass on #245).
         for path in check_review_passes.CATEGORY_GLOBS:
-            if not any(ch in path for ch in "*?["):
+            # The manifest is committed at the candidate freeze (#253).
+            if not any(ch in path for ch in "*?[") and path != "SPEC-MANIFEST.sha256":
                 with self.subTest(path=path):
                     self.assertTrue((REPO_ROOT / path).exists(), f"{path} is in CATEGORY_GLOBS but missing")
 

@@ -1218,3 +1218,49 @@ fn a_pair_comes_back_into_a_full_pool() {
     assert!(pool.make_room(9).is_empty());
     assert_eq!(pool.floor(0), 4_000);
 }
+
+/// What a wallet pays to be mined soon: more than the first one that would leave it no room.
+#[test]
+fn the_rate_to_be_mined_within_some_blocks() {
+    // A block has room for 2,096,152, and the payment takes 8,970 of the last one.
+    let filled = |last| {
+        let mut pool = pool();
+        for n in 2..=21 {
+            put(&mut pool, light(n, &[coin(n)], 100_000, 200_000 * n));
+        }
+        put(&mut pool, light(1, &[coin(1)], last, 3 * last));
+        pool
+    };
+    let within = |pool: &Pool| [0, 1, 2].map(|blocks| pool.rate_within(blocks, 0));
+    assert_eq!(within(&filled(87_182)), [42_001, 1_000, 1_000]);
+    assert_eq!(within(&filled(87_183)), [42_001, 3_001, 1_000]);
+    let mut pool = filled(87_183);
+    // One more that pays 100 pushes the one that pays 4 into the way.
+    put(&mut pool, light(30, &[coin(30)], 100_000, 10_000_000));
+    assert_eq!(within(&pool), [100_001, 4_001, 1_000]);
+    assert_eq!(pool.rate_within(u64::MAX, 0), 1_000);
+    // A full pool asks for more than its worst, however many blocks there are.
+    let mut full = Pool::new(1_700);
+    put(&mut full, light(1, &[coin(1)], 9_000, 45_000));
+    assert_eq!(within(&full), [5_001, 5_001, 5_001]);
+}
+
+/// Payments with one input and two outputs, of which a block holds 233.
+#[test]
+fn the_rate_is_enough_in_an_ordinary_queue() {
+    for blocks in 1..=4 {
+        let mut pool = pool();
+        for n in 1..=1_000 {
+            put(&mut pool, light(n, &[coin(n)], TWO_OUT, 20_000 + 100 * n));
+        }
+        let fee = fee_at(pool.rate_within(blocks, 0), TWO_OUT);
+        put(&mut pool, light(2_000, &[coin(2_000)], TWO_OUT, fee));
+        let mut mined = 0;
+        while pool.get(&id(2_000)).is_some() {
+            let room = core_types::weight::W_MAX - RESERVED_WEIGHT;
+            pool.remove(pool.select(room, 4_095));
+            mined += 1;
+        }
+        assert!(mined <= blocks, "wanted within {blocks}, mined in {mined}");
+    }
+}

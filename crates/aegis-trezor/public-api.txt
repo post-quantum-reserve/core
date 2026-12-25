@@ -323,3 +323,4 @@ impl core::fmt::Debug for aegis_trezor::Step
 pub fn aegis_trezor::Step::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub const aegis_trezor::MAX_BODY: usize
 pub const aegis_trezor::PACKET_LEN: usize
+pub fn aegis_trezor::plain(&[u8]) -> alloc::string::String

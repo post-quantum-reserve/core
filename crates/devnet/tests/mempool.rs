@@ -399,6 +399,9 @@ fn waiting_payments_come_in_pages() {
     assert_eq!(payments[1].encode().len(), 8_001);
     assert_eq!(sizes, [250, 250]);
     assert_eq!(json!(pages.concat()), texts(&payments));
+    // The first pays 100,000 for 12,056, and the others 20,000 for 8,472.
+    let rate = |blocks: u32| node.call("getfeerate", json!({ "blocks": blocks }))["rate"].clone();
+    assert_eq!([0, 1, 2, 3].map(rate), [8_295, 2_361, 2_361, 1_000]);
     // A block has room for 2,096,152. The first weighs 12,056 and pays most, and 245 of the
     // others with 8,472 each fill the rest but for 8,456.
     let block = Block::decode(&confirm(&node)).unwrap();
@@ -416,10 +419,10 @@ impl SpendRules for Failing {
         &self,
         genesis_id: &Hash32,
         height: u64,
-        txs: &[Transaction],
+        block: &[u8],
         coins: &mut Coins<'_>,
     ) -> Result<bool, StoreError> {
-        self.0.connect(genesis_id, height, txs, coins)
+        self.0.connect(genesis_id, height, block, coins)
     }
 
     fn spend(

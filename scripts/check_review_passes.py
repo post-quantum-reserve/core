@@ -29,8 +29,35 @@ import urllib.request
 STATUS_CONTEXT = "AGENTS 1.7: Review Passes"
 API = os.environ.get("GITHUB_API_URL", "https://api.github.com")
 
-# Paths that put a PR in the §1.7 multi-pass category. Consensus-rule changes in
-# crates/ cannot be detected from paths; maintainers add the `multi-pass-review` label.
+# G1-locked paths (must match the G1 job in .github/workflows/ci-gates.yml).
+G1_GLOBS = [
+    "CONSTITUTION.md", "deny.toml", "LEDGER.json", "INCENTIVES.md", ".github/workflows/*",
+    # Once this is committed, no file of the frozen specification can change without a G1 change.
+    "SPEC-MANIFEST.sha256", "lean/consensus-registry.yaml",
+    # Git rewrites files at checkout as these say, for example with working-tree-encoding=ASCII//TRANSLIT.
+    # So CI could run and compile another text than the diff of a locked file shows (Claude review of #598).
+    "*.gitattributes",
+    # Every Lean package under lean/, present or future. Axioms.lean binds each locked theorem to its
+    # *Stmt, so unlocked it could be weakened together with a proof file. The other three decide which
+    # file supplies a module and which Lean checks it: a srcDir change could swap in an unlocked copy
+    # of a spec. AxiomCheck.lean stays editable, because Axioms.lean requires every locked theorem in it.
+    "lean/*Spec.lean", "lean/*/Axioms.lean", "lean/*/lakefile.*", "lean/*/lake-manifest.json",
+    "lean/*/lean-toolchain",
+    # MonetarySpec imports these, and a definition or instance here can change what its 21M cap
+    # statements say. scripts/lean_check.py fails if a locked module imports an unlocked one.
+    "lean/CoreLemmas/CoreLemmas.lean", "lean/CoreLemmas/CoreLemmas/Basic.lean",
+    # The proofs about the Rust rule code (#528), with the scripts that compare the translation and
+    # pin its tools.
+    "verification/rules-aeneas/*Spec.lean", "verification/rules-aeneas/Axioms.lean",
+    "verification/rules-aeneas/lakefile.*", "verification/rules-aeneas/lake-manifest.json",
+    "verification/rules-aeneas/lean-toolchain", "verification/rules-aeneas/check.sh",
+    "verification/rules-aeneas/install.sh",
+    # What G2 runs to judge a PR. It runs the PR's own copy, which a PR without the label cannot change.
+    "scripts/install_lean.sh", "scripts/lean_check.py", "scripts/lean_export.lean",
+    "scripts/spec_manifest.py", "scripts/test_lean_check.py", "scripts/test_proof_inventory.py",
+    "scripts/test_spec_manifest.py",
+]
+
 # What the Aegis release gate trusts: its checks, and the lists that say what a
 # person has reviewed (aegis/android/README.md, "Safety gate").
 AEGIS_GATE_GLOBS = [
@@ -40,45 +67,22 @@ AEGIS_GATE_GLOBS = [
     "aegis/android/network-test/*",
 ]
 
+# Paths that put a PR in the §1.7 multi-pass category, besides every G1-locked path except the ledger.
+# Consensus-rule changes in crates/ cannot be detected from paths; maintainers add the
+# `multi-pass-review` label.
 CATEGORY_GLOBS = [
     *AEGIS_GATE_GLOBS,
-    "ARCHITECTURE.md", "CONSTITUTION.md", "INCENTIVES.md", "deny.toml", "AGENTS.md",
-    "CLAUDE.md", "REVIEW.md", "LESSONS.md", "CONTRIBUTING.md", ".github/workflows/*",
+    "ARCHITECTURE.md", "AGENTS.md", "CLAUDE.md", "REVIEW.md", "LESSONS.md", "CONTRIBUTING.md",
+    "SECURITY.md", "docs/mining-fairness.md",
     ".agents/skills/*", ".claude/skills/*", "lessons/*", "scripts/repo_lint.py",
     "scripts/lesson_id.py", "scripts/check_review_passes.py", "scripts/check_learning_rollout.py",
     "scripts/review_package.py", "scripts/openrouter_review.py", "scripts/public_api.py",
     "scripts/aegis_inputs.py",
     "scripts/check_gradle_licences.py", "aegis/android/gradle-licences.json", "rfcs/*",
-    "*Spec.lean", "lean/*/Axiom*.lean", "lean/*/lakefile.lean", "lean/consensus-registry.yaml",
+    "*Spec.lean", "lean/*/Axiom*.lean",
+    *(glob for glob in G1_GLOBS if glob != "LEDGER.json"),
 ]
 CATEGORY_LABEL = "multi-pass-review"
-
-# G1-locked paths (must match the G1 job in .github/workflows/ci-gates.yml).
-# Extending package-wide *Spec.lean, lakefile.lean, and Axioms.lean G1 locks
-# to the older G2 packages is tracked on #266.
-G1_GLOBS = [
-    "CONSTITUTION.md", "deny.toml", "LEDGER.json", "INCENTIVES.md", "lean/consensus-registry.yaml",
-    ".github/workflows/*",
-    "lean/monetary-invariants/MonetaryInvariants/*Spec.lean",
-    "lean/mersenne31/Mersenne31/*Spec.lean",
-    "lean/domain-merkle/DomainMerkle/*Spec.lean",
-    # Package-wide, plus the lakefile: Lake decides which file supplies the module
-    # AegisChecker.RulesSpec, so a srcDir change could otherwise swap in an unlocked copy.
-    "lean/aegis-checker/*Spec.lean",
-    "lean/aegis-checker/lakefile.lean",
-    # Axioms.lean is what binds each locked theorem's type to its *Stmt; unlocked, it could
-    # be weakened together with RulesProofs.lean. AxiomCheck.lean stays editable: Axioms.lean
-    # itself requires every locked theorem to be listed there.
-    "lean/aegis-checker/Axioms.lean",
-    # Same package-wide lock for the #114 consensus-rule specs (lean/consensus-rules).
-    "lean/consensus-rules/*Spec.lean",
-    "lean/consensus-rules/lakefile.lean",
-    "lean/consensus-rules/Axioms.lean",
-    # And for the wire codec (lean/wire-codec, #87).
-    "lean/wire-codec/*Spec.lean",
-    "lean/wire-codec/lakefile.lean",
-    "lean/wire-codec/Axioms.lean",
-]
 
 # Not G1-locked, but a PR that touches these needs a counted maintainer pass on its
 # head too: CI runs main's copy of the public-API checker and of the Android Gradle
@@ -106,6 +110,15 @@ FAMILY_PATTERNS = [
     ("meta", r"\b(llama|muse)\b"),
     ("mistral", r"\b(mistral|devstral|codestral)\b"),
 ]
+
+# One counted pass must come from one of these families: Codex, or Gemini in any
+# harness (AGENTS.md §1.7). When both helped write a change no pass can meet this,
+# and the count stays red: an exemption would let a stray disclosure line lift the rule.
+REQUIRED_FAMILIES = {"openai", "google"}
+# FAMILY_PATTERNS match broadly, which is safe for disclosures but not here: Gemma, GPT-OSS
+# (which Antigravity also offers), GPT-NeoX or "GLM-5 in Codex CLI" are neither Codex nor Gemini.
+REQUIRED_MODEL = re.compile(
+    r"(?i)(?:(?:openai|google)[/ ])?(?:gemini\b|codex\b|chatgpt\b|gpt(?:[- ]?\d[\d.]*(?!\w)|(?=,|$)))")
 
 AI_LINE = re.compile(
     r"^Reviewer:\s*@(?P<handle>[A-Za-z0-9][A-Za-z0-9-]*(?:\[bot\])?)\s+via\s+(?P<harness>.+?)\s+"
@@ -459,10 +472,11 @@ def evaluate(gh: GitHub, repo: str, number: int) -> dict:
         if p.dismissed and p.verdict != "REQUEST CHANGES":
             p.problems.append("GitHub review was dismissed")
     standing = [p for p in standing if not p.dismissed]
-    if needs_maintainer:
-        # Prefer a maintainer's pass as the family's representative, so the G1
-        # maintainer requirement is met whenever some valid selection meets it.
-        standing.sort(key=lambda p: (not is_maintainer(p.poster), p.at))
+    # Prefer a maintainer's pass as the family's representative, so the G1
+    # maintainer requirement is met whenever some valid selection meets it, then a
+    # Codex or Gemini pass over one from another model of the same family.
+    standing.sort(key=lambda p: (needs_maintainer and not is_maintainer(p.poster),
+                                 not REQUIRED_MODEL.match(p.model), p.at))
 
     # Counting: one pass per model family and one per review session (AI), one per
     # account (human); a human pass does not add to an AI pass from the same account.
@@ -494,6 +508,12 @@ def evaluate(gh: GitHub, repo: str, number: int) -> dict:
     elif needs_maintainer and not maintainers:
         where = "G1-locked paths" if touches_g1 else "maintainer-reviewed gate files"
         state, desc = "failure", f"{where}: no counted pass from a maintainer"
+    elif not any(p.family in REQUIRED_FAMILIES and REQUIRED_MODEL.match(p.model) for p in counted):
+        state = "failure"
+        if REQUIRED_FAMILIES <= authoring_families:
+            desc = "OpenAI and Google models both helped write this; the owner decides"
+        else:
+            desc = f"No counted Codex or Gemini pass on head {head[:7]}"
     else:
         state, desc = "success", f"{len(counted)} independent passes on head {head[:7]}"
 

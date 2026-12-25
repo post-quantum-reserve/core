@@ -2,7 +2,8 @@
 //!
 //! The first test replays `vectors/spend_vectors.json`, which Lean computes from `SpendSpec.lean`.
 //! `crates/core-types/tests/spend_vectors.rs` replays it on a plain map and describes the rows. They
-//! use a toy hash and toy signatures. `spending.rs` tests the real ones.
+//! use a toy hash and toy signatures. `real_signatures` has the real ones, and so has `spending.rs`
+//! for whole blocks.
 
 mod common;
 #[allow(dead_code)]
@@ -13,14 +14,18 @@ use common::{Fault, SimDisk};
 use core_types::codec::*;
 use core_types::spend::{connect_block, Env, Failure, UtxoEntry};
 use core_types::Hash32;
+use crypto_diff::slh_dsa::{sha2_128s, shake_128s};
 use node::chain::{ChainStore, Coins};
 use node::error::StoreError;
 use node::index::{CoinChanges, MemoryIndex, OutPoint};
 use node::rules::{sha3, Rules, SpendRules};
 use node::spending::{decode_coin, encode_coin, Spending};
+use std::collections::HashMap;
 use support::Json;
 
 const SPEND_VECTORS: &str = include_str!("../../../vectors/spend_vectors.json");
+/// Written by `fixtures/spend_signatures.py`, which describes it.
+const SIGNATURES: &str = include_str!("fixtures/spend_signatures.json");
 
 /// Four 64-bit FNV-style lanes over `tag ‖ data`. Not a cryptographic hash.
 fn toy_hash(tag: u8, data: &[u8]) -> Hash32 {
@@ -115,12 +120,13 @@ impl SpendRules for Row {
 
     fn connect(
         &self,
-        _: &Hash32,
-        _: u64,
-        _: &[Transaction],
-        _: &mut Coins<'_>,
+        genesis_id: &Hash32,
+        height: u64,
+        block: &[u8],
+        coins: &mut Coins<'_>,
     ) -> Result<bool, StoreError> {
-        unreachable!("no block is added")
+        assert_eq!(height, 0, "no block is added after genesis");
+        Spending::REAL.connect(genesis_id, height, block, coins)
     }
 }
 
@@ -250,4 +256,169 @@ fn only_the_bytes_of_a_coin_are_read_as_one() {
         let answer = decode_coin(&bytes);
         assert!(matches!(answer, Err(StoreError::IndexCorrupt(_))));
     }
+}
+
+/// [`Spending::REAL`] for the network of the fixture. The store has another genesis block.
+struct Network(Hash32);
+
+impl SpendRules for Network {
+    fn spend(
+        &self,
+        _: &Hash32,
+        height: u64,
+        tx: &Transaction,
+        coins: &mut Coins<'_>,
+    ) -> Result<Option<u64>, StoreError> {
+        Spending::REAL.spend(&self.0, height, tx, coins)
+    }
+
+    fn spend_unsigned(
+        &self,
+        _: &Hash32,
+        height: u64,
+        tx: &Transaction,
+        coins: &mut Coins<'_>,
+    ) -> Result<Option<u64>, StoreError> {
+        Spending::REAL.spend_unsigned(&self.0, height, tx, coins)
+    }
+
+    fn connect(
+        &self,
+        genesis_id: &Hash32,
+        height: u64,
+        block: &[u8],
+        coins: &mut Coins<'_>,
+    ) -> Result<bool, StoreError> {
+        assert_eq!(height, 0, "no block is added after genesis");
+        Spending::REAL.connect(genesis_id, height, block, coins)
+    }
+}
+
+/// A key to sign with, how to sign and what.
+type Job<'a> = (&'a str, &'a str, Vec<u8>);
+
+/// The deterministic signature that FIPS 205 defines, or for some values of `how` another one.
+fn sign(scheme: SchemeId, secret: &[u8], how: &str, message: &[u8]) -> Vec<u8> {
+    let (with_context, internal) = match scheme {
+        SchemeId::Sha2_128s => (
+            sha2_128s::sign_slh as fn(&[u8], &[u8], &[u8], Option<&[u8]>) -> Vec<u8>,
+            sha2_128s::sign_internal as fn(&[u8], &[u8]) -> Vec<u8>,
+        ),
+        SchemeId::Shake128s => (shake_128s::sign_slh as _, shake_128s::sign_internal as _),
+    };
+    match how {
+        "pure" => with_context(secret, message, b"", None),
+        "context" => with_context(secret, message, b"x", None),
+        // Without the two bytes for the mode and the length of the context.
+        "internal" => internal(secret, message),
+        // With SHA3-256, whose object identifier is 2.16.840.1.101.3.4.2.8 (section 10.2.2).
+        "pre-hash" => {
+            let mode = [1, 0, 6, 9, 0x60, 0x86, 0x48, 1, 0x65, 3, 4, 2, 8];
+            let digest = sha3(message[0], &message[1..]);
+            internal(secret, &[&mode[..], &digest].concat())
+        }
+        _ => panic!("{how}"),
+    }
+}
+
+fn witnesses(row: &Json) -> &[Json] {
+    row.get("witness").arr()
+}
+
+/// The signature to make for a witness, and the bit of it to turn over afterwards.
+fn job(shown: &Json) -> (Job<'_>, Option<(usize, u8)>) {
+    let (how, flip) = match shown.get("how").str() {
+        "first bit" => ("pure", Some((0, 0x80))),
+        "last bit" => ("pure", Some((SIGNATURE_BYTES - 1, 1))),
+        how => (how, None),
+    };
+    let signer = shown.get("signer").str();
+    ((signer, how, shown.get("message").bytes()), flip)
+}
+
+/// Wave 2 §4.4, with both cases of point 3. Each refused payment has one kind of fault.
+#[test]
+fn real_signatures() {
+    let fixture = Json::parse(SIGNATURES);
+    let scheme = |j: &Json| SchemeId::decode(&[int(j.get("scheme_id"))]).unwrap();
+    let mut keys = HashMap::new();
+    for key in fixture.get("keys").arr() {
+        let seeds = key.get("seeds").bytes();
+        let (a, b, c) = (&seeds[..16], &seeds[16..32], &seeds[32..]);
+        let (public, secret) = match scheme(key) {
+            SchemeId::Sha2_128s => sha2_128s::keygen(a, b, c),
+            SchemeId::Shake128s => shake_128s::keygen(a, b, c),
+        };
+        assert_eq!(public, key.get("pubkey").bytes());
+        keys.insert(key.get("name").str(), (scheme(key), secret));
+    }
+
+    // Signing takes most of the time, so every signature is made once and on four threads.
+    let mut jobs: Vec<Job<'_>> = Vec::new();
+    for shown in fixture.get("rows").arr().iter().flat_map(witnesses) {
+        let (job, _) = job(shown);
+        if !jobs.contains(&job) {
+            jobs.push(job);
+        }
+    }
+    let signed: HashMap<Job<'_>, Vec<u8>> = std::thread::scope(|scope| {
+        let (jobs, keys) = (&jobs, &keys);
+        let part = |start| {
+            let mine = jobs.iter().skip(start).step_by(4).map(|job| {
+                let (scheme, secret) = &keys[job.0];
+                (job.clone(), sign(*scheme, secret, job.1, &job.2))
+            });
+            mine.collect::<Vec<_>>()
+        };
+        let threads = [0, 1, 2, 3].map(|start| scope.spawn(move || part(start)));
+        threads
+            .into_iter()
+            .flat_map(|t| t.join().unwrap())
+            .collect()
+    });
+
+    let coins = coins(fixture.get("coins"));
+    let store = store(Network(fixture.get("genesis_id").hash()));
+    let mut count = HashMap::new();
+    for row in fixture.get("rows").arr() {
+        let (name, answer) = (row.get("name").str(), row.get("answer").str());
+        let witness = witnesses(row).iter().map(|shown| {
+            let (job, flip) = job(shown);
+            let mut signature = signed[&job].clone();
+            if let Some((byte, bit)) = flip {
+                signature[byte] ^= bit;
+            }
+            let (scheme, pubkey) = (scheme(shown), shown.get("pubkey").hash());
+            // Another implementation than the node's agrees that these signatures are valid.
+            if answer != "signature" {
+                let valid = match scheme {
+                    SchemeId::Sha2_128s => sha2_128s::verify_fips,
+                    SchemeId::Shake128s => shake_128s::verify_fips,
+                };
+                assert!(valid(&pubkey, &job.2, b"", &signature), "{name}");
+            }
+            InputWitness {
+                scheme,
+                pubkey,
+                signature: signature.try_into().unwrap(),
+            }
+        });
+        let witness = BoundedVec::new(witness.collect()).unwrap();
+        let base = BaseTx::decode(&row.get("base_tx").bytes()).unwrap();
+        let tx = Transaction::new(base, witness).unwrap();
+
+        let fee = Some(int(row.get("fee")));
+        let (with, without) = match answer {
+            "valid" => (fee, fee),
+            "signature" => (None, fee),
+            "key" => (None, None),
+            _ => panic!("{answer}"),
+        };
+        let next = || store.resume_block(coins.clone()).unwrap();
+        assert_eq!(next().add(&tx).unwrap(), with, "{name}");
+        assert_eq!(next().add_unsigned(&tx).unwrap(), without, "{name}");
+        *count.entry(answer).or_insert(0) += 1;
+    }
+    let expected = HashMap::from([("valid", 5), ("key", 7), ("signature", 24)]);
+    assert_eq!(count, expected);
 }

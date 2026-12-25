@@ -24,11 +24,22 @@ def claims : List Claim := [
   ⟨`SlhVerifyAeneas.verify_internal_matches, `SlhVerifyAeneas.VerifyInternalMatchesStmt,
     [rust `slh_verify.verify_internal, fips `Fips205.slh_verify_internal]⟩,
   ⟨`SlhVerifyAeneas.verify_matches, `SlhVerifyAeneas.VerifyMatchesStmt,
-    [rust `slh_verify.verify, fips `Fips205.slh_verify]⟩]
+    [rust `slh_verify.verify, fips `Fips205.slh_verify]⟩,
+  ⟨`SlhVerifyAeneas.sha2_implements, `SlhVerifyAeneas.Sha2ImplementsStmt,
+    [rust `slh_verify.hashes.Sha2.Insts.Slh_verifyHashes, fips `Fips205.sha2_128s]⟩,
+  ⟨`SlhVerifyAeneas.shake_implements, `SlhVerifyAeneas.ShakeImplementsStmt,
+    [rust `slh_verify.hashes.Shake.Insts.Slh_verifyHashes, fips `Fips205.shake_128s]⟩,
+  ⟨`SlhVerifyAeneas.verify_sha2_matches, `SlhVerifyAeneas.VerifySha2MatchesStmt,
+    [rust `slh_verify.hashes.verify_sha2_128s, fips `Fips205.slh_verify, fips `Fips205.sha2_128s]⟩,
+  ⟨`SlhVerifyAeneas.verify_shake_matches, `SlhVerifyAeneas.VerifyShakeMatchesStmt,
+    [rust `slh_verify.hashes.verify_shake_128s, fips `Fips205.slh_verify, fips `Fips205.shake_128s]⟩]
 
 /-- The theorems in `NonVacuous.lean`, which show that the statements are not empty. -/
 def required : List Name := [
-  `SlhVerifyAeneas.zeroHashes_implements, `SlhVerifyAeneas.verify_zeros, `SlhVerifyAeneas.not_constant]
+  `SlhVerifyAeneas.zeroHashes_implements, `SlhVerifyAeneas.verify_zeros, `SlhVerifyAeneas.not_constant,
+  `SlhVerifyAeneas.isSha256_exists, `SlhVerifyAeneas.isShake256_exists,
+  `SlhVerifyAeneas.uncompressed_refuted, `SlhVerifyAeneas.not_constant_sha2,
+  `SlhVerifyAeneas.not_constant_shake]
 
 abbrev EnvM := StateM Environment
 
@@ -38,6 +49,12 @@ instance : MonadEnv EnvM where
 
 def moduleOf? (env : Environment) (n : Name) : Option Name :=
   (env.getModuleIdxFor? n).map fun i => env.header.moduleNames[i.toNat]!
+
+/-- Checks every axiom that `n` depends on, also through other packages. -/
+def checkAxioms (env : Environment) (n : Name) : IO (List String) := do
+  let used := ((collectAxioms n : EnvM (Array Name)).run' env).toList
+  IO.println s!"'{n}' depends on axioms: {used}"
+  return used.filter (!allowedAxioms.contains ·) |>.map (s!"{n} uses the non-standard axiom {·}")
 
 def checkClaim (env : Environment) (c : Claim) : IO (List String) := do
   let mut errors : List String := []
@@ -51,11 +68,7 @@ def checkClaim (env : Environment) (c : Claim) : IO (List String) := do
     if moduleOf? env n != some mod then errors := s!"{n} is not defined in {mod}" :: errors
     unless ((env.find? c.stmt).bind (·.value?)).any (·.getUsedConstants.contains n) do
       errors := s!"{c.stmt} does not mention {n}" :: errors
-  let used := ((collectAxioms c.thm : EnvM (Array Name)).run' env).toList
-  IO.println s!"'{c.thm}' depends on axioms: {used}"
-  for a in used do
-    unless allowedAxioms.contains a do errors := s!"non-standard axiom {a}" :: errors
-  return errors
+  return errors ++ (← checkAxioms env c.thm)
 
 def main : IO UInt32 := do
   initSearchPath (← findSysroot)
@@ -63,12 +76,16 @@ def main : IO UInt32 := do
   let mut errors : List String := []
   for c in claims do errors := errors ++ (← checkClaim env c)
   for n in required do
-    unless (env.find? n matches some (.thmInfo _)) do errors := s!"{n} is not a theorem" :: errors
+    if env.find? n matches some (.thmInfo _) then errors := errors ++ (← checkAxioms env n)
+    else errors := s!"{n} is not a theorem" :: errors
   -- Every statement must be proved, and nothing in this package may be assumed.
   let names := env.constants.map₁.toList.filter fun (n, _) =>
     ((moduleOf? env n).map (·.getRoot)) == some `SlhVerifyAeneas
   for (n, info) in names do
     if info matches .axiomInfo _ then errors := s!"{n} is an axiom" :: errors
+    -- check.sh cannot give this file to leanchecker, which would take its name as a prefix.
+    if moduleOf? env n == some `SlhVerifyAeneas then
+      errors := s!"{n} may not be in SlhVerifyAeneas.lean" :: errors
     if info.getUsedConstantsAsSet.contains ``sorryAx then errors := s!"{n} uses sorry" :: errors
     if moduleOf? env n == some `SlhVerifyAeneas.Statements && n.toString.endsWith "Stmt" &&
         !claims.any (·.stmt == n) then

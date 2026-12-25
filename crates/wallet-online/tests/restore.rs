@@ -22,7 +22,7 @@ use serde_json::value::RawValue;
 use serde_json::{json, Value};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU8, Ordering};
 use std::sync::Arc;
 use wallet::file::to_hex;
 use wallet::tagged_sha3;
@@ -80,6 +80,26 @@ impl Service for Restless {
         assert_eq!(method, "getpending");
         let tip = to_hex(&[self.0.fetch_add(1, Ordering::Relaxed); 32]);
         result(&json!({ "tip": tip, "transactions": [], "next": 5 }))
+    }
+}
+
+/// A node that asks for 1,000 more for each block, and refuses payments.
+struct Rising(Arc<TestNode>);
+
+impl Service for Rising {
+    fn call(&self, method: &str, params: Params<'_>) -> Result<Box<RawValue>, RpcError> {
+        #[derive(Deserialize)]
+        struct Within {
+            blocks: u64,
+        }
+        match method {
+            "getfeerate" => {
+                let within: Within = params.read()?;
+                result(&json!({ "rate": 1_000 * within.blocks }))
+            }
+            "sendtransaction" => Err(RpcError::new(RpcError::TRANSACTION_REFUSED, "not today")),
+            _ => self.0.call(method, params),
+        }
     }
 }
 
@@ -205,6 +225,47 @@ fn a_restored_wallet_finds_its_coins_and_pays() {
         let payment = ["send", &restored, &to, amount, "--fee", "0.0002"];
         at(node, &[&payment[..], options].concat(), "yes\n")
     };
+    // A node that asks for 5,000 gets five times the lowest fee, and more than 100 times nothing.
+    let asks = |rate: u64| {
+        let faults = vec![("getfeerate", Ok(json!({ "rate": rate }))), REFUSES];
+        let node = serve(Arc::new(Faulty(service.clone(), faults)));
+        let file = dir.file(&format!("rate-{rate}"));
+        let args = ["send", &restored, &to, "10", "--out", &file, "--yes"];
+        let mut output = Vec::new();
+        let port = node.port().to_string();
+        let args = [&args[..], &["--port", &port]].concat();
+        let args: Vec<_> = args.into_iter().map(str::to_owned).collect();
+        let error = wallet_online::run(&args, &mut &b""[..], &mut output).unwrap_err();
+        (
+            String::from_utf8(output).unwrap(),
+            error,
+            Path::new(&file).exists(),
+        )
+    };
+    for (rate, fee) in [(5_000, "0.00084500"), (100_000, "0.01690000")] {
+        let (output, _, _) = asks(rate);
+        assert!(output.contains(&format!("Fee      {fee} PQR")), "{output}");
+    }
+    let rising = serve(Arc::new(Rising(service.clone())));
+    let port = rising.port().to_string();
+    for (options, fee) in [(&[][..], "0.00050700"), (&["--within", "7"], "0.00118300")] {
+        let file = dir.file(fee);
+        let args = [
+            "send", &restored, &to, "10", "--out", &file, "--yes", "--port", &port,
+        ];
+        let args = [&args[..], options].concat();
+        let args: Vec<_> = args.into_iter().map(str::to_owned).collect();
+        let mut output = Vec::new();
+        wallet_online::run(&args, &mut &b""[..], &mut output).unwrap_err();
+        let output = String::from_utf8(output).unwrap();
+        assert!(output.contains(&format!("Fee      {fee} PQR")), "{output}");
+    }
+    let (output, error, signed) = asks(100_001);
+    assert!(output.is_empty() && !signed, "{output}");
+    assert!(
+        error.contains("more than 100 times the lowest fee"),
+        "{error}"
+    );
     // The first try waits when the next one takes its place, and pays the default fee: 16,900 for
     // two inputs and two outputs. The next one pays for both.
     let early = dir.file("early");
@@ -495,4 +556,126 @@ fn paying_anew_leaves_other_payments_alone() {
     pay(node, &bob, &third, &["--instead-of", &second]).unwrap();
     assert_eq!(waiting().len(), 1);
     assert!(waiting() != to_bob);
+}
+
+/// Counts the blocks that are asked for.
+struct Counting(Arc<TestNode>, AtomicU32);
+
+impl Service for Counting {
+    fn call(&self, method: &str, params: Params<'_>) -> Result<Box<RawValue>, RpcError> {
+        if method == "getblock" {
+            self.1.fetch_add(1, Ordering::Relaxed);
+        }
+        self.0.call(method, params)
+    }
+}
+
+/// The saved scan makes commands fast and never changes what they say.
+#[test]
+fn a_saved_scan_changes_only_the_speed() {
+    let name = format!("pqr-saved-{}", std::process::id());
+    let dir = Dir(std::env::temp_dir().join(name));
+    std::fs::create_dir(&dir.0).unwrap();
+    let genesis = to_hex(&GENESIS_ID);
+    let offline = |args: &[&str], input: &str| run(wallet::cli::run, args, input).unwrap();
+    let (me, copy) = (dir.file("me"), dir.file("copy"));
+    let network = ["--network", "regtest", "--genesis", &genesis];
+    offline(&[&["new", &me][..], &network].concat(), "");
+    let text = offline(&["backup", &me], "");
+    let restore = |file: &str| offline(&["restore", file, "--genesis", &genesis], &text);
+    restore(&copy);
+    let key = |index: &str| -> Hash32 {
+        let address = offline(&["address", &me, "--index", index], "");
+        address.trim().parse::<Address>().unwrap().locking_digest
+    };
+    let (scan, scan_copy) = (format!("{me}.scan"), format!("{copy}.scan"));
+    let new = format!("{scan}.new");
+
+    // Two nodes that agree about the blocks 1 to 5. The second one has the longer chain.
+    let services = ["one", "two"].map(|name| {
+        let node = Arc::new(new_node(&dir.0.join(name)));
+        Arc::new(Counting(node, AtomicU32::new(0)))
+    });
+    let [one, two] = services.each_ref().map(|service| serve(service.clone()));
+    for to in [key("0"), STRANGER, STRANGER, STRANGER, STRANGER] {
+        mine(one, to);
+    }
+    for height in 1..=5 {
+        let block: Value = call(one, "getblock", json!({ "height": height })).unwrap();
+        let block = json!({ "block": block["block"] });
+        let _: Value = call(two, "submitblock", block).unwrap();
+    }
+    mine(one, key("1"));
+    mine(two, STRANGER);
+    mine(two, key("0"));
+
+    let at = |node: SocketAddr, command: &str, wallet: &str| {
+        let count = || {
+            let all = services.iter().map(|s| s.1.load(Ordering::Relaxed));
+            all.sum::<u32>()
+        };
+        let before = count();
+        let port = node.port().to_string();
+        let said = run(wallet_online::run, &[command, wallet, "--port", &port], "");
+        (said.unwrap(), count() - before)
+    };
+    // What a wallet says that has only just been restored.
+    let truth = [one, two].map(|node| {
+        let _ = std::fs::remove_file(&scan_copy);
+        at(node, "balance", &copy).0
+    });
+    assert!(truth[0].starts_with("Height   6\n") && truth[0].contains("in 2 coin(s)"));
+    assert!(truth[1].starts_with("Height   7\n") && truth[1].contains("in 2 coin(s)"));
+
+    // Blocks 0 to 6 and the question for the next one, and then only the last two of these.
+    assert_eq!(at(one, "balance", &me), (truth[0].clone(), 8));
+    assert_eq!(at(one, "balance", &me), (truth[0].clone(), 2));
+    let sound = std::fs::read(&scan).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&scan).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+    // Block 6 is another one there. Block 5 is the same, and 6, 7 and 8 come after it.
+    assert_eq!(at(two, "balance", &me), (truth[1].clone(), 5));
+    // Key 1 is used only in the first node's chain.
+    for (node, next) in [(one, "2"), (two, "1")] {
+        let next = offline(&["address", &me, "--index", next], "");
+        assert_eq!(at(node, "receive", &me).0, next);
+    }
+
+    // An outdated file is as good as before.
+    std::fs::write(&scan, &sound).unwrap();
+    assert_eq!(at(two, "balance", &me), (truth[1].clone(), 5));
+    // A damaged one is replaced, and what an interrupted command left is no obstacle.
+    let mut damaged = sound.clone();
+    damaged[sound.len() / 2] ^= 1;
+    std::fs::write(&scan, &damaged).unwrap();
+    std::fs::write(&new, &sound[..100]).unwrap();
+    assert_eq!(at(one, "balance", &me), (truth[0].clone(), 8));
+    assert_eq!(at(one, "balance", &me), (truth[0].clone(), 2));
+    assert!(!Path::new(&new).exists());
+
+    // Another wallet can have the name of either file, and nothing may destroy its seed.
+    for name in [&scan, &new] {
+        std::fs::remove_file(&scan).unwrap();
+        restore(name);
+        let seed = std::fs::read(name).unwrap();
+        assert_eq!(at(one, "balance", &me), (truth[0].clone(), 8));
+        assert!(std::fs::read(name).unwrap() == seed);
+        assert!(!Path::new(if name == &scan { &new } else { &scan }).exists());
+        std::fs::remove_file(name).unwrap();
+        std::fs::write(&scan, &sound).unwrap();
+    }
+
+    // Another wallet under the old name does not take over the old one's coins.
+    std::fs::remove_file(&me).unwrap();
+    offline(&[&["new", &me][..], &network].concat(), "");
+    let (empty, read) = at(one, "balance", &me);
+    assert!(
+        empty.contains("Mined    0.00000000 PQR in 0 coin(s)"),
+        "{empty}"
+    );
+    assert_eq!(read, 8);
 }

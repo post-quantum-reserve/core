@@ -2,9 +2,9 @@ package org.continuon.aegis
 
 import android.Manifest
 import android.app.Activity
-import android.app.AlertDialog
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.DialogInterface
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
@@ -15,10 +15,17 @@ import android.hardware.biometrics.BiometricPrompt
 import android.os.Build
 import android.os.Bundle
 import android.os.CancellationSignal
+import android.provider.Settings
+import android.view.Gravity
+import android.view.MotionEvent
 import android.view.TextureView
+import android.view.View
+import android.view.ViewGroup
+import android.view.WindowInsets
 import android.view.WindowManager
+import android.widget.FrameLayout
 import android.widget.ImageView
-import android.widget.Toast
+import android.widget.TextView
 import org.json.JSONArray
 import org.json.JSONObject
 import java.security.Signature
@@ -63,6 +70,8 @@ class MainActivity : Activity() {
         // Keep the summary and the signing QR out of screenshots and the
         // recent-apps thumbnail.
         window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
+        // Hides what other apps draw over this one, its dialogs included.
+        if (Build.VERSION.SDK_INT >= 31) window.setHideOverlayWindows(true)
         if (Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
@@ -75,6 +84,10 @@ class MainActivity : Activity() {
         // A session with a Trezor outlives a turned phone.
         if (TrezorDesk.run != null && Aegis.ready()) go { trezor() }
     }
+
+    private val guard = CoverGuard { toast(CoverGuard.MESSAGE) }
+
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean = guard.pass(ev) { super.dispatchTouchEvent(it) }
 
     /** Unlike the saved state, this is also asked for when the phone was
      * turned while the app was in the background. */
@@ -109,6 +122,8 @@ class MainActivity : Activity() {
         if (epoch == homeEpoch) syncHome()
         // The address's sync may have become a day old meanwhile.
         if (kept != null) show(stack.last())
+        // The owner may have just turned notifications on in the settings.
+        else if (warned && Reminders.on(this)) show(stack.last())
     }
 
     override fun onDestroy() {
@@ -160,6 +175,7 @@ class MainActivity : Activity() {
     private fun show(screen: () -> Unit) {
         stopMedia()
         kept = null
+        warned = false
         epoch++
         screen()
     }
@@ -179,7 +195,56 @@ class MainActivity : Activity() {
         setContentView(ui.scroll())
     }
 
-    internal fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
+    private var note: View? = null
+
+    /** A short message at the bottom of the screen, above the keyboard. Drawn
+     * in the app's own window: the system draws a real toast in another
+     * process, and on Android 11 that counts as covering this app
+     * ([CoverGuard]). It goes to the activity on screen now. */
+    internal fun toast(s: String) = (shown ?: this).say(s)
+
+    private fun say(s: String) {
+        val decor = window.decorView as ViewGroup
+        note?.let { decor.removeView(it) }
+        val ui = Ui(this)
+        val v = TextView(this).apply {
+            text = s
+            textSize = 15f
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.rgb(0x32, 0x32, 0x32))
+            setPadding(ui.dp(16), ui.dp(12), ui.dp(16), ui.dp(12))
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        }
+        val below = decor.rootWindowInsets?.getInsets(WindowInsets.Type.ime() or WindowInsets.Type.systemBars())?.bottom ?: 0
+        val at = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM)
+        at.setMargins(ui.dp(16), 0, ui.dp(16), below + ui.dp(16))
+        decor.addView(v, at)
+        note = v
+        v.postDelayed({ decor.removeView(v) }, 4_000L + 50 * s.length)
+    }
+
+    /** Every dialog goes through here, so that none lacks [GuardedDialog]'s guard. */
+    private fun dialog(title: String, message: String, yes: String = "OK", no: String? = null, refuse: () -> Unit = {}, ok: () -> Unit = {}) {
+        val d = GuardedDialog(this)
+        d.setTitle(title)
+        d.setMessage(message)
+        d.setButton(DialogInterface.BUTTON_POSITIVE, yes) { _, _ -> ok() }
+        if (no != null) d.setButton(DialogInterface.BUTTON_NEGATIVE, no) { _, _ -> refuse() }
+        d.show()
+    }
+
+    /** Whether this screen shows the warning of [remindersOff]. */
+    private var warned = false
+
+    /** On the screens of held payments: without notifications no reminder appears. */
+    internal fun remindersOff(ui: Ui) {
+        if (Reminders.on(this)) return
+        warned = true
+        ui.text("Notifications are off for Aegis, so this phone will not remind you of payments on hold. The hold itself still works. Open Payments and holds to check it or cancel.", color = Ui.RED)
+        ui.button("Turn on notifications") {
+            startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName))
+        }
+    }
 
     /** The owner-facing text of a bridge error: its explanation when it has one
      * (ClockAhead), else the error itself. */
@@ -705,30 +770,26 @@ class MainActivity : Activity() {
         val reasons = r.optJSONArray("findings")?.join(" ") ?: errorText(r)
         if (r.optBoolean("built") && r.optBoolean("tampering")) {
             // §3.5: no computer took part. It may have reached the network already.
-            AlertDialog.Builder(this).setTitle("Payment refused")
-                .setMessage("Something changed since this phone built the payment, such as a payee you removed or a new address of yours that your wallet used since. If your signer already signed it, check whether it reached the network before you pay again.\n$reasons").setPositiveButton("OK", null).show()
+            dialog("Payment refused", "Something changed since this phone built the payment, such as a payee you removed or a new address of yours that your wallet used since. If your signer already signed it, check whether it reached the network before you pay again.\n$reasons")
         } else if (r.optBoolean("tampering")) {
             saveEvidence(proposal ?: unhex(r.getString("proposal")), r, "tampering")
-            AlertDialog.Builder(this).setTitle("Payment refused")
-                .setMessage("$TAMPERING\n$reasons\nA record is under \"Refused payments\" on the home screen.").setPositiveButton("OK", null).show()
+            dialog("Payment refused", "$TAMPERING\n$reasons\nA record is under \"Refused payments\" on the home screen.")
         } else if (r.optBoolean("shared_change")) {
             // §5.3: another approved payment used the change address. Too long for a toast.
-            AlertDialog.Builder(this).setTitle("Payment refused")
-                .setMessage(reasons).setPositiveButton("OK", null).show()
+            dialog("Payment refused", reasons)
         } else {
             toast("${r.optString("decision")}: $reasons")
         }
     }
 
     private fun notIntended(psbt: ByteArray, s: JSONObject) {
-        AlertDialog.Builder(this)
-            .setTitle("Discard this payment?")
-            .setMessage("Nothing was reserved or shown to the signer. If you did not ask the computer for this payment, treat the computer as compromised and do not approve anything on the hardware wallet for it.")
-            .setPositiveButton("Discard, computer may be compromised") { _, _ ->
-                saveEvidence(psbt, s, "not-intended-compromised"); resetHome()
-            }
-            .setNegativeButton("Discard") { _, _ -> saveEvidence(psbt, s, "not-intended"); resetHome() }
-            .show()
+        dialog(
+            "Discard this payment?",
+            "Nothing was reserved or shown to the signer. If you did not ask the computer for this payment, treat the computer as compromised and do not approve anything on the hardware wallet for it.",
+            "Discard, computer may be compromised",
+            "Discard",
+            refuse = { saveEvidence(psbt, s, "not-intended"); resetHome() },
+        ) { saveEvidence(psbt, s, "not-intended-compromised"); resetHome() }
     }
 
     /** §7 step 4: keep the rejected bytes and the reason, for export. */
@@ -744,7 +805,8 @@ class MainActivity : Activity() {
             text("This payment is no longer held.")
             return@page
         }
-        text("Nothing has been shown to the signer. The phone will remind you before ${Ui.time(a.getLong("release_at"))}.")
+        text("Nothing has been shown to the signer. The hold ends ${Ui.time(a.getLong("release_at"))}." + (if (Reminders.on(this@MainActivity)) " The phone will remind you before then." else ""))
+        remindersOff(this)
         text("Scammers often push for urgent payments. If anyone is rushing you, cancel.", color = Ui.AMBER)
         button("Cancel payment") { cancel(txid) }
         button("Home") { resetHome() }
@@ -841,6 +903,7 @@ class MainActivity : Activity() {
         }
         val a = view.getJSONArray("approvals")
         if (a.length() == 0) text("No approved payments in the last 30 days.")
+        if ((0 until a.length()).any { a.getJSONObject(it).getString("status") == "held" }) remindersOff(this)
         for (i in 0 until a.length()) {
             val p = a.getJSONObject(i)
             val txid = p.getString("txid")
@@ -1121,7 +1184,9 @@ class MainActivity : Activity() {
                     when {
                         unknown != null -> ask(
                             "Is this your server's certificate?",
-                            "No authority this phone knows vouches for ${e.host}. That is normal for a server you run. Compare this SHA-256 fingerprint with the one on your server, and accept only if they are the same:\n\n" +
+                            "This phone cannot tell whether it reached ${e.host}: no authority it knows vouches for this certificate and this name. That is normal only for a server you run with a certificate you made.\n\n" +
+                                "If this is a public server, or it connected before without this question, someone may be intercepting the connection. Then choose Cancel.\n\n" +
+                                "Accept only if this SHA-256 fingerprint is the same as the one you read on the server itself:\n\n" +
                                 unknown.chunked(4).joinToString(" "),
                             "Same, accept it",
                         ) { save(e.copy(pin = unknown)) }
@@ -1138,10 +1203,7 @@ class MainActivity : Activity() {
     }
 
     private fun ask(title: String, message: String, yes: String, ok: () -> Unit) {
-        AlertDialog.Builder(this).setTitle(title).setMessage(message)
-            .setPositiveButton(yes) { _, _ -> ok() }
-            .setNegativeButton("Cancel", null)
-            .show()
+        dialog(title, message, yes, "Cancel", ok = ok)
     }
 
     private fun saveServer(s: Server) {

@@ -253,10 +253,10 @@ impl SpendRules for Careless {
         &self,
         genesis_id: &Hash32,
         height: u64,
-        txs: &[Transaction],
+        block: &[u8],
         coins: &mut Coins<'_>,
     ) -> Result<bool, StoreError> {
-        self.0.connect(genesis_id, height, txs, coins)
+        self.0.connect(genesis_id, height, block, coins)
     }
 
     fn spend(
@@ -356,11 +356,11 @@ impl SpendRules for Failing {
         &self,
         genesis_id: &Hash32,
         height: u64,
-        txs: &[Transaction],
+        block: &[u8],
         coins: &mut Coins<'_>,
     ) -> Result<bool, StoreError> {
         working()?;
-        self.0.connect(genesis_id, height, txs, coins)
+        self.0.connect(genesis_id, height, block, coins)
     }
 
     fn spend(

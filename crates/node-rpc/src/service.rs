@@ -115,6 +115,18 @@ struct PendingParams {
 /// size.
 const PENDING_BYTES: usize = 2_000_000;
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WithinParams {
+    blocks: u32,
+}
+
+#[derive(Serialize)]
+struct FeeRate {
+    /// Atoms for 1,000 units of weight.
+    rate: u64,
+}
+
 #[derive(Serialize)]
 struct Waiting {
     /// If it changes from one page to the next, the pages do not fit together.
@@ -292,6 +304,11 @@ impl<F: ArchiveFs, I: UtxoIndex, R: TemplateRules> State<F, I, R> {
         })
     }
 
+    fn fee_rate(&mut self, blocks: u32, clock: u64) -> Result<u64, RpcError> {
+        self.mempool.follow(&self.store, clock)?;
+        Ok(self.mempool.pool().rate_within(blocks.into(), clock))
+    }
+
     fn info(&mut self, genesis_id: Hash32, clock: u64) -> Result<ChainInfo, RpcError> {
         self.mempool.follow(&self.store, clock)?;
         let tip = self.tip()?;
@@ -312,13 +329,13 @@ impl<F: ArchiveFs, I: UtxoIndex, R: TemplateRules> State<F, I, R> {
         })
     }
 
-    fn tip(&self) -> Result<&BlockEntry, RpcError> {
-        let tip = self.store.active_block(self.store.height());
+    fn tip(&self) -> Result<BlockEntry, RpcError> {
+        let tip = self.store.active_block(self.store.height())?;
         tip.ok_or_else(|| RpcError::new(RpcError::INTERNAL, "the active chain is empty"))
     }
 
     fn block_at(&self, height: u64) -> Result<Option<BlockAt>, RpcError> {
-        let Some(id) = self.store.active_block(height).map(|entry| entry.id) else {
+        let Some(id) = self.store.active_block(height)?.map(|entry| entry.id) else {
             return Ok(None);
         };
         let block = self.store.block(&id)?;
@@ -329,15 +346,16 @@ impl<F: ArchiveFs, I: UtxoIndex, R: TemplateRules> State<F, I, R> {
     }
 
     fn work_above(&self, id: &Hash32) -> Result<Option<WorkAbove>, RpcError> {
-        let Some(height) = self.store.active_height(id) else {
+        let Some(height) = self.store.active_height(id)? else {
             return Ok(None);
         };
         let tip = self.tip()?;
         // Genesis has no work, so nothing is missing if there is no block below.
         let below = height
             .checked_sub(1)
-            .and_then(|h| self.store.active_block(h));
-        let below = below.map_or(ChainWork::ZERO, |entry| entry.work);
+            .map(|h| self.store.active_block(h))
+            .transpose()?;
+        let below = below.flatten().map_or(ChainWork::ZERO, |entry| entry.work);
         let too_much = || RpcError::new(RpcError::INTERNAL, "the work is out of range");
         let work = work_between(&below, &tip.work).ok_or_else(too_much)?;
         let one = expand(tip.n_bits).and_then(|target| block_work(&target));
@@ -416,6 +434,11 @@ where
                 let params: PendingParams = params.read()?;
                 let waiting = self.state()?.waiting(params.after, (self.clock)())?;
                 result(&waiting)
+            }
+            "getfeerate" => {
+                let params: WithinParams = params.read()?;
+                let rate = self.state()?.fee_rate(params.blocks, (self.clock)())?;
+                result(&FeeRate { rate })
             }
             "getblock" => {
                 let params: HeightParams = params.read()?;
