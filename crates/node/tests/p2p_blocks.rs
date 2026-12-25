@@ -224,20 +224,31 @@ impl Raw {
     fn serve_headers(&mut self, chain: &Blocks) -> Option<Vec<Hash32>> {
         loop {
             match self.next()? {
-                Message::GetHeaders(request) => {
-                    let place = |id| chain.ids.iter().position(|i| i == id);
-                    let from = request.locator.iter().find_map(place).unwrap() + 1;
-                    let headers = chain.blocks[from..].iter().map(|b| b.header.clone());
-                    self.send(&Message::Headers(Headers {
-                        request_id: request.request_id,
-                        headers: headers.collect(),
-                    }));
-                }
+                Message::GetHeaders(request) => self.answer_headers(chain, &request),
                 Message::GetBlock(GetBlock::Full(ids)) => return Some(ids),
                 Message::Ping(nonce) => self.send(&Message::Pong(nonce)),
                 _ => {}
             }
         }
+    }
+
+    /// Answers one `getheaders` with the rest of this chain.
+    fn serve_one(&mut self, chain: &Blocks) {
+        loop {
+            if let Message::GetHeaders(request) = self.next().unwrap() {
+                return self.answer_headers(chain, &request);
+            }
+        }
+    }
+
+    fn answer_headers(&mut self, chain: &Blocks, request: &GetHeaders) {
+        let place = |id| chain.ids.iter().position(|i| i == id);
+        let from = request.locator.iter().find_map(place).unwrap() + 1;
+        let headers = chain.blocks[from..].iter().map(|b| b.header.clone());
+        self.send(&Message::Headers(Headers {
+            request_id: request.request_id,
+            headers: headers.collect(),
+        }));
     }
 
     fn ask(&mut self, request: GetBlock) -> Message {
@@ -409,6 +420,50 @@ fn a_block_that_is_not_there() {
     an_inbound_peer_has_it(&time, &node, &chain);
     raw.send(&Message::Ping(3));
     while raw.next().unwrap() != Message::Pong(3) {}
+}
+
+/// A seed that shows nothing, or a short chain, does not end the first sync, and the node still
+/// dials the others. Otherwise that seed could choose all other peers.
+#[test]
+fn one_seed_does_not_end_the_first_sync() {
+    for blocks in [0, 3] {
+        let time = Time::new();
+        let chain = Blocks::new().grow(blocks, b"a");
+        let seeds: Vec<_> = (0..3).map(|_| listener()).collect();
+        let addresses: Vec<_> = seeds.iter().map(|(_, a)| *a).collect();
+        let node = Node::new(&time, &addresses);
+        let is_first = || node.service.with_headers(|h| h.is_first_sync());
+        let mut open = Vec::new();
+        for (n, (socket, _)) in seeds.iter().enumerate() {
+            // The places of the others are kept, however many blocks the first ones gave.
+            let mut raw = Raw::accept(socket, &time, &node);
+            if n == 0 && blocks > 0 {
+                for id in raw.serve_headers(&chain).unwrap() {
+                    raw.send(&Message::Block(chain.find(&id).unwrap()));
+                }
+                until(&time, &[], || node.tip() == chain.tip());
+            } else {
+                raw.serve_one(&chain);
+            }
+            open.push(raw);
+            if n < 2 {
+                raw_is_done(open.last_mut().unwrap());
+                node.service.network().tick();
+                assert!(is_first(), "{blocks} blocks, {n}");
+            }
+        }
+        until(&time, &[], || {
+            node.service.network().tick();
+            !is_first()
+        });
+        assert!(node.service.is_synced());
+    }
+}
+
+/// The node has handled all that this peer has sent.
+fn raw_is_done(raw: &mut Raw) {
+    raw.send(&Message::Ping(9));
+    while raw.next().unwrap() != Message::Pong(9) {}
 }
 
 /// If this node's disk fails, the block is tried again after a while. No peer is to blame.

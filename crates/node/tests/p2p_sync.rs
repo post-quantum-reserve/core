@@ -300,17 +300,23 @@ fn first_sync_and_the_other_peers() {
     assert_eq!(next.stop_id, [0; 32]);
     assert_eq!(node.serve(2, &main), 2_000);
     assert!(!node.sync.is_ready());
+    let told_all = |node: &Node| [2, 3, 4].map(|id| node.sync.has_told_all(PeerId(id)));
+    assert_eq!(told_all(&node), [false; 3]);
     assert_eq!(node.serve(2, &main), 500);
     assert_eq!((node.best(), node.sync.syncs()), (main.tip(), 0));
 
     // Now all the others. The steps of the locator end 9, 11, 15, 23, 39, 71 and 135 below its tip,
     // so the first ID that the better chain has is at 4,365.
     assert!(!node.is_asked(2) && !node.is_asked(1));
+    assert_eq!(told_all(&node), [true, false, false]);
     node.serve(3, &main);
     assert!(!node.sync.is_ready());
     assert_eq!(node.serve(4, &better), 4_501 - 4_365);
     assert_eq!(node.best(), better.tip());
     assert!(node.sync.is_ready());
+    assert_eq!(told_all(&node), [true; 3]);
+    node.close(2);
+    assert_eq!(told_all(&node), [false, true, true]);
 }
 
 /// A peer that does not answer delays the choice of a chain by 60 s at most.

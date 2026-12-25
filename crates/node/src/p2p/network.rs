@@ -113,6 +113,9 @@ pub enum Verdict {
 pub trait Source: Send {
     /// Fills `part` with the bytes from `offset` on.
     fn read_at(&mut self, offset: u64, part: &mut [u8]) -> io::Result<()>;
+
+    /// The answer has ended, also if it was cut short, and this much of the payload was sent.
+    fn sent(&mut self, _bytes: u64) {}
 }
 
 /// The answer to a request.
@@ -979,7 +982,28 @@ impl<H: Handler> Shared<H> {
         start(length);
         let header = header.finish(magic(&self.config.genesis_id));
         socket.write_all(&header).map_err(Closed::Io)?;
-        parts(&mut |part| socket.write_all(part).map_err(Closed::Io))
+        let mut socket = Sent { socket, bytes: 0 };
+        let result = parts(&mut |part| socket.write_all(part).map_err(Closed::Io));
+        source.sent(socket.bytes);
+        result
+    }
+}
+
+/// Counts what it writes.
+struct Sent<'a, W> {
+    socket: &'a mut W,
+    bytes: u64,
+}
+
+impl<W: Write> Write for Sent<'_, W> {
+    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        let written = self.socket.write(buffer)?;
+        self.bytes += written as u64;
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.socket.flush()
     }
 }
 

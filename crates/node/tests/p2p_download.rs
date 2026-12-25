@@ -120,8 +120,7 @@ impl Node {
                         headers: chain.headers[from..to].to_vec(),
                     };
                     let now = self.now();
-                    let (verdict, more) = self.headers.headers(peer, answer, now);
-                    assert!(matches!(verdict, Verdict::Keep));
+                    let more = self.headers(peer, answer, now);
                     out.extend(more);
                 }
                 Message::GetBlock(GetBlock::Full(ids)) => self.asked.push((peer, ids)),
@@ -129,6 +128,14 @@ impl Node {
                 other => panic!("{other:?}"),
             }
         }
+    }
+
+    fn headers(&mut self, peer: PeerId, message: Headers, now: Now) -> Vec<(PeerId, Message)> {
+        let last = message.headers.last().map(|h| block_id(&quick, h));
+        let (verdict, out) = self.headers.headers(peer, message, now);
+        assert!(matches!(verdict, Verdict::Keep));
+        last.inspect(|id| self.blocks.shown(&self.headers, peer, id));
+        out
     }
 
     /// The peer announces the next block of its chain.
@@ -141,8 +148,7 @@ impl Node {
             headers: vec![self.chains[chain].headers[count + 1].clone()],
         };
         let now = self.now();
-        let (verdict, out) = self.headers.headers(peer, headers, now);
-        assert!(matches!(verdict, Verdict::Keep));
+        let out = self.headers(peer, headers, now);
         self.send(out);
         self.go_on();
     }
@@ -164,6 +170,10 @@ impl Node {
                         let now = self.now();
                         let headers = &mut self.headers;
                         self.blocks.added(headers, id, Some(outcome), false, now);
+                    }
+                    Action::MayEndFirstSync => {
+                        self.headers.first_sync_done();
+                        self.acts.push(Action::MayEndFirstSync);
                     }
                     Action::Remove(body) => assert!(self.bodies.remove(&u64::from(body.length))),
                     other => self.acts.push(other),
@@ -211,7 +221,7 @@ impl Node {
     fn deliver(&mut self, peer: PeerId, id: Hash32) {
         let now = self.now();
         self.blocks.answered(peer, &id, now);
-        if self.blocks.wants(&self.headers, &id) {
+        if self.blocks.wants(&self.headers, peer, &id) {
             self.counter += 1;
             self.bodies.insert(self.counter);
             let body = Body::imagined(self.counter, self.counter as u32);
@@ -391,13 +401,35 @@ fn the_end_of_a_sync_does_not_wait_for_a_silent_peer() {
     let done = [
         Action::Disconnect(PeerId(1)),
         Action::AtTip(true),
-        Action::FirstSyncDone,
+        Action::MayEndFirstSync,
     ];
     let useful = |a: &&Action| !matches!(a, Action::WasUseful(PeerId(2)));
     assert_eq!(
         node.acts.iter().filter(useful).cloned().collect::<Vec<_>>(),
         done
     );
+}
+
+/// The stall time doubles with each peer that has to go, from 2 s to 64 s. At the end of a sync it
+/// is at least 20 s, and 94 s while the speed is not known.
+#[test]
+fn the_stall_time_doubles() {
+    let mut node = Node::new(vec![chain(3)]);
+    (1..=9).for_each(|id| node.full(id, 0));
+    let mut last = 0;
+    for time in [94, 20, 20, 20, 32, 64, 64] {
+        let gone = loop {
+            // The line is so fast that the block time does not matter.
+            node.received.fetch_add(1 << 30, Ordering::Relaxed);
+            node.pass(secs(1));
+            if let Some(Action::Disconnect(id)) = node.acts.pop() {
+                break id;
+            }
+        };
+        assert_eq!(node.now.as_secs() - last, time);
+        last = node.now.as_secs();
+        node.close(gone);
+    }
 }
 
 /// Any answer ends the wait, and a peer that held up the sync gets one block at a time until it has
@@ -426,14 +458,17 @@ fn a_slow_peer_gets_one_block_at_a_time() {
             .count(),
         0
     );
-    // A second chain, longer by some blocks: peer 1 still owes 15, so it gets none of them.
-    let longer = chain.clone().grow(20, EASY, 2);
+    // Peer 1 still owes 15, so it is not asked for a new block that only it has.
+    let longer = chain.clone().grow(1, EASY, 2);
     node.chains.push(longer.clone());
     node.asked.clear();
-    node.connect(3, Some(Outbound::Full), 1, 53);
     node.peers.insert(PeerId(1), (1, 33));
     node.announce(1);
-    assert!(node.asked().iter().all(|(id, _)| *id != 1));
+    (2..=16).for_each(|h| {
+        assert!(node.asked().iter().all(|(id, _)| *id != 1), "{h}");
+        node.deliver(PeerId(1), chain.ids[h]);
+    });
+    assert_eq!(node.asked()[0], (1, vec![longer.ids[34]]));
 }
 
 #[test]
@@ -467,6 +502,100 @@ fn a_peer_without_the_block_is_not_asked_again() {
     assert_eq!(node.asked(), []);
     node.pass(Duration::from_millis(1));
     assert_eq!(node.asked().len(), 1);
+}
+
+/// Once it announces a block, it has that one and those before it.
+#[test]
+fn a_peer_that_gets_the_block_later() {
+    let (mut node, chain) = caught_up(20, 3, &[(1, FULL_PEER)]);
+    node.announce(1);
+    assert_eq!(node.asked(), [(1, vec![chain.ids[21]])]);
+    let now = node.now();
+    let lost = [chain.ids[21]];
+    node.blocks.not_found(&node.headers, PeerId(1), &lost, now);
+    node.pass(secs(1));
+    assert_eq!(node.asked(), []);
+    // An earlier header says nothing.
+    let again = |h: usize| Headers {
+        request_id: 0,
+        headers: vec![chain.headers[h].clone()],
+    };
+    for (height, asked) in [(20, vec![]), (21, vec![(1, lost.to_vec())])] {
+        let now = node.now();
+        let out = node.headers(PeerId(1), again(height), now);
+        node.send(out);
+        node.go_on();
+        assert_eq!(node.asked(), asked, "{height}");
+    }
+}
+
+/// While a block that has arrived is checked and written, nobody else is asked for it.
+#[test]
+fn a_block_that_is_being_checked() {
+    for is_synced in [false, true] {
+        let (mut node, chain) = if is_synced {
+            let (mut node, chain) = caught_up(20, 1, &[(1, FULL_PEER), (2, FULL_PEER)]);
+            node.announce(1);
+            node.announce(2);
+            (node, chain)
+        } else {
+            two_peers()
+        };
+        let id = if is_synced {
+            chain.ids[21]
+        } else {
+            chain.ids[1]
+        };
+        node.asked.clear();
+        let check = |node: &mut Node, peer: u64| {
+            let now = node.now();
+            node.blocks.answered(PeerId(peer), &id, now);
+            assert!(node.blocks.wants(&node.headers, PeerId(peer), &id));
+        };
+        let who_is_asked = |node: &mut Node| {
+            let asked = node.asked();
+            let asked = asked.iter().find(|(_, ids)| ids.contains(&id));
+            asked.map(|(peer, _)| *peer)
+        };
+        check(&mut node, 1);
+        if !is_synced {
+            node.full(2, 0);
+        }
+        node.pass(secs(30));
+        assert_eq!(who_is_asked(&mut node), None, "{is_synced}");
+        // This node's disk fails, so it pauses, and then asks again.
+        let now = node.now();
+        node.blocks.not_written(PeerId(1), now);
+        node.pass(PAUSE - Duration::from_millis(1));
+        assert_eq!(who_is_asked(&mut node), None, "{is_synced}");
+        node.pass(Duration::from_millis(1));
+        let first = who_is_asked(&mut node).unwrap();
+        if !is_synced {
+            continue; // the stall rule has asked both
+        }
+        // The body is wrong, so the peer goes, and the other one is asked.
+        check(&mut node, first);
+        node.pass(secs(1));
+        assert_eq!(who_is_asked(&mut node), None);
+        node.close(PeerId(first));
+        assert_eq!(who_is_asked(&mut node), Some(3 - first));
+    }
+}
+
+/// Only a peer that promised the full history is replaced for an old block that it lacks.
+#[test]
+fn a_peer_that_keeps_no_old_blocks() {
+    for (services, acts) in [(FULL_HISTORY, 1), (0, 0)] {
+        let chain = chain(40);
+        let mut node = Node::new(vec![chain.clone()]);
+        node.full(1, 0);
+        let now = node.now();
+        node.blocks.connected(PeerId(1), true, services, 40, now);
+        let lost = [chain.ids[5]];
+        node.blocks.not_found(&node.headers, PeerId(1), &lost, now);
+        node.go_on();
+        assert_eq!(node.acts.len(), acts);
+    }
 }
 
 /// A peer that lacks one of its last ten blocks has perhaps changed to another branch.
@@ -825,7 +954,7 @@ fn a_second_copy_is_dropped() {
     assert_eq!(node.blocks.asked(), 0);
     let now = node.now();
     node.blocks.answered(PeerId(1), &new, now);
-    assert!(!node.blocks.wants(&node.headers, &new));
+    assert!(!node.blocks.wants(&node.headers, PeerId(1), &new));
     // Two threads can both have found that the node wants it.
     node.bodies.insert(1_000_000);
     let body = Body::imagined(1_000_000, 1_000_000);
@@ -1076,6 +1205,26 @@ fn slow_lines() {
         assert!(result.seconds < longer * least, "{least}");
         assert!(result.honest_dropped <= dropped);
     }
+}
+
+/// Silent peers must not hold the few places that a slow line has.
+#[test]
+fn silent_peers_on_a_slow_line() {
+    let lines = [(0.75, 2), (0.9, 3), (1.0, 2), (1.05, 2)];
+    let run = |(down, silent)| {
+        move || {
+            let setting = Setting {
+                down,
+                ..table(300, silent)
+            };
+            let result = worst(&setting, 1..=3);
+            let least = 300.0 * f64::from(FULL) / (down * 125_000.0);
+            assert!(result.seconds < 1.2 * least, "{down}");
+            assert!(result.honest_dropped <= 25, "{down}");
+        }
+    };
+    let runs = lines.map(|line| std::thread::spawn(run(line)));
+    runs.into_iter().for_each(|run| run.join().unwrap());
 }
 
 /// If the peers are slow and not the line, asking fewer of them would only cost time.
