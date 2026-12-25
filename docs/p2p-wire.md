@@ -339,9 +339,9 @@ The receiver checks in this order, so that the expensive step comes last: size, 
 
 | Result | Action |
 | --- | --- |
-| Does not decode, or a key or signature is invalid | Disconnect |
+| Does not decode, or a signature is invalid | Disconnect |
 | Input unknown, or valid only in one of the two blocks after the next | Keep in the orphan pool within its limits |
-| Input already spent, below the fee floor, valid only later than that, or over a policy limit | Drop |
+| Input already spent, a wrong key, below the fee floor, valid only later than that, or over a policy limit | Drop. A wrong key costs the node one hash, and the sender the bytes (C21) |
 | A verification budget is used up | Keep it waiting (G15), and request nothing more from this peer until it is checked. A budget is used up when nothing is left in it, so one transaction can take it below zero |
 
 Two transactions can share a `txid` and differ in their signatures. The mempool holds one per `txid`, so a node must not treat a second `wtxid` as proof of misbehaviour.
@@ -587,7 +587,7 @@ The parts of G5 keep peers from blocking each other. A slow peer can hold memory
 
 A new inbound peer needs a place in G1 only once its handshake is complete, so an unfinished connection never pushes out a peer. A connection that has lost its place still holds a socket until the node has stopped working for it, for example reading a block from disk. G31 bounds those too. The node MUST also stop reading data for a peer that has gone. Without both, a few addresses that connect, ask for a block and leave used up all file handles of a test node.
 
-**Implemented:** C1 to C14, C18 to C20, C22 to C24, G1 to G14, G20, G21 and G24 to G31, in [`crates/node/src/p2p`](../crates/node/src/p2p/mod.rs). The logic of the relay of transactions, with C15 to C17, C21, G15 to G18 and G23, is in [`relay.rs`](../crates/node/src/p2p/relay.rs), but no connection uses it yet. G22 is not checked yet, because most of what it adds up does not exist.
+**Implemented:** all rows of the tables but G22, in [`crates/node/src/p2p`](../crates/node/src/p2p/mod.rs). G22 is not checked yet, because most of what it adds up does not exist.
 
 G22 leaves room for the other memory rows at the same time. G4, G5, G8, G15, G17, G20 and G26 add up to 180 MiB. C15, C17 and C19 take about 54 MiB for 123 peers at 32 bytes per ID, C18 at most 39 MiB, if every request is a `getblocktxn` of full length, and C24 31 MiB. In our node G27 takes at most 22 MiB and G29 less than 15 MiB (`crates/node/tests/p2p_memory.rs`). Together that is 341 MiB, before container overhead `[computed]`. G22 was 320 MiB in earlier drafts, which left out C18, C24 and G29. The header index stays outside of G22: its cache of 32 MiB is there without peers too, and to evict peers would not make it smaller. The list that G21 makes for a moment comes on top (section 7.3).
 

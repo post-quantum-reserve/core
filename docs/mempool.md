@@ -122,12 +122,11 @@ These are working defaults that Claude chose. Each can change in a release, befo
 
 ## 9. What is left
 
-1. Section 7: its logic is written and tested without a network ([`relay.rs`](../crates/node/src/p2p/relay.rs)). It has to be joined with the connections.
-2. The file for a restart.
+The file for a restart. No program runs the connections yet, so the methods of `node-rpc` still use a mempool of their own.
 
 ## 10. Tests
 
-[`crates/node/tests/p2p_relay.rs`](../crates/node/tests/p2p_relay.rs) covers section 7 without sockets: whom a node asks and when, each limit, and what it announces. In one test, 12 connected nodes pass on 100 payments, some of which spend others. Every node gets every payment and asks for it once.
+[`crates/node/tests/p2p_relay.rs`](../crates/node/tests/p2p_relay.rs) covers section 7 without sockets: whom a node asks and when, each limit, and what it announces. In one test, 12 connected nodes pass on 100 payments, some of which spend others. Every node gets every payment and asks for it once. [`crates/devnet/tests/payments.rs`](../crates/devnet/tests/payments.rs) does the same with whole nodes over real connections, and with a peer that sends what it should not.
 
 [`crates/node/tests/pool.rs`](../crates/node/tests/pool.rs) covers the two conditions of item T3: a full pool of cheap spam admits a better payment, and the heaviest and cheapest children cannot block a replacement. It also runs random additions, replacements and blocks against a slow model that tries every order of every cluster, and random additions to full pools against another that says what is given up, what the lowest rate becomes and which fee is the least. And it compares the memory that is counted with the memory that is used.
 

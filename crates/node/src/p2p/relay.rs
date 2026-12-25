@@ -7,7 +7,7 @@
 //! [`Outcome`]. [`Relay::go_on`] must be called about once a second too. After each call, the
 //! caller takes the [`Action`]s from [`Relay::take_out`].
 //!
-//! Status: not joined with [`super::service`] yet.
+//! [`super::service`] joins it with the connections.
 
 use super::budget::{Bucket, Budgets, Payer};
 use super::finder::{Now, Rng};
