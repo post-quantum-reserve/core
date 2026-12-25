@@ -115,12 +115,13 @@ impl SpendRules for Row {
 
     fn connect(
         &self,
-        _: &Hash32,
-        _: u64,
-        _: &[Transaction],
-        _: &mut Coins<'_>,
+        genesis_id: &Hash32,
+        height: u64,
+        block: &[u8],
+        coins: &mut Coins<'_>,
     ) -> Result<bool, StoreError> {
-        unreachable!("no block is added")
+        assert_eq!(height, 0, "no block is added after genesis");
+        Spending::REAL.connect(genesis_id, height, block, coins)
     }
 }
 

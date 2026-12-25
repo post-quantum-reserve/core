@@ -4,22 +4,26 @@
 //!
 //! It opens connections, exchanges addresses, syncs headers and blocks, and serves and announces the
 //! chain that this node has validated. A temporary peer shows it whether the others hide blocks.
-//! It does not relay compact blocks or transactions yet.
+//! It relays new blocks in compact form ([`super::compact`]). It does not relay transactions yet.
 //!
-//! One thread gives the blocks to the store, in order. The threads of the connections only check that
-//! a block belongs to its header, and put it on disk.
+//! One thread gives the blocks to the store, in order, and rebuilds compact ones. The threads of the
+//! connections only check that a full block belongs to its header, and put it on disk.
 //!
 //! Locks: the finder may be locked while the network locks its own state, as [`Finder::dial`] does.
 //! So nothing that the network calls with a lock held may lock the finder: that is
 //! [`Handler::evict`], and [`Handler::height`], which [`Network::connect`] calls. The headers and
 //! what is known of their blocks share one lock. It is never held together with the finder's, while a
-//! message is sent, or while a block is read, written or checked.
+//! message is sent, or while a block is read, written or checked. The lock of the compact blocks comes
+//! after it.
 
-use super::blocks::{Action, BlockSync, Outcome};
-use super::connection::{Closed, Wanted};
+use super::blocks::{Action, BlockSync, Outcome, NEAR};
+use super::compact::{Partial, Partials, Pool, Recent, RecentBlocks, TxnAnswer};
+use super::connection::{Closed, Wanted, MAX_QUEUED_BYTES};
 use super::finder::{evict_inbound, Finder, Now};
 use super::headers::HeaderRules;
-use super::message::{AddrEntry, GetBlock, Kind, Message, NotFound};
+use super::message::{
+    AddrEntry, BlockTxn, CmpctBlock, GetBlock, GetBlockTxn, Headers, Kind, Message, NotFound,
+};
 use super::network::{Answer, Clock, Config, Handler, Hash, Network, Peer, Source, Verdict};
 use super::peers::{InboundPeer, PeerId};
 use super::served::{Charge, Served, RECENT_BLOCKS};
@@ -29,9 +33,12 @@ use super::sync::{HeaderSync, Out};
 use super::Violation;
 use crate::chain::Added;
 use crate::error::StoreError;
+use core_types::block::read_block;
 use core_types::codec::{block_id, Block, BlockHeader, Reader, Wire, HEADER_BYTES};
 use core_types::Hash32;
-use std::collections::BTreeMap;
+use std::collections::hash_map::RandomState;
+use std::collections::{BTreeMap, BTreeSet};
+use std::hash::{BuildHasher, Hasher};
 use std::io;
 use std::net::{SocketAddr, TcpListener};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -70,6 +77,8 @@ impl<R: HeaderRules> Drop for Service<R> {
 
 enum Job {
     Add(Hash32, Body),
+    /// Rebuild the compact block that this peer sent.
+    Rebuild(PeerId, Hash32),
     Stop,
 }
 
@@ -78,6 +87,15 @@ struct Chains<R> {
     headers: HeaderSync<R>,
     /// `None` for a node that only follows the headers.
     blocks: Option<BlockSync>,
+}
+
+/// The compact blocks of this node and of its peers.
+#[derive(Default)]
+struct Relay {
+    recent: RecentBlocks,
+    partials: Partials,
+    /// The peers that asked this node to push new blocks.
+    wants: BTreeSet<PeerId>,
 }
 
 /// What the callbacks of the network work on.
@@ -95,6 +113,9 @@ struct Joined<R: HeaderRules> {
     /// in the right order.
     adding: Mutex<()>,
     served: Arc<Mutex<Served>>,
+    relay: Mutex<Relay>,
+    random: RandomState,
+    counter: AtomicU64,
     /// The last failure of this node's own disk.
     failure: Mutex<Option<String>>,
 }
@@ -108,13 +129,29 @@ struct HeadersAnswer<R> {
     charge: Charge,
 }
 
-/// The payload of an `addr`.
-struct AddrAnswer {
+/// The payload of a `blocktxn`, counted in G25.
+struct Charged {
+    source: TxnAnswer,
+    charge: Charge,
+}
+
+impl Source for Charged {
+    fn read_at(&mut self, offset: u64, part: &mut [u8]) -> io::Result<()> {
+        self.source.read_at(offset, part)
+    }
+
+    fn sent(&mut self, bytes: u64) {
+        self.charge.sent = bytes;
+    }
+}
+
+/// The payload of an `addr` or a `cmpctblock`.
+struct Bytes {
     payload: Vec<u8>,
     charge: Charge,
 }
 
-impl Source for AddrAnswer {
+impl Source for Bytes {
     fn read_at(&mut self, offset: u64, part: &mut [u8]) -> io::Result<()> {
         let offset = usize::try_from(offset).map_err(io::Error::other)?;
         let wanted = self.payload.get(offset..offset + part.len());
@@ -206,21 +243,31 @@ impl<R: HeaderRules> Service<R> {
             storage,
             adding: Mutex::new(()),
             served: Arc::new(Mutex::new(served)),
+            relay: Mutex::default(),
+            random: RandomState::new(),
+            counter: AtomicU64::new(0),
             failure: Mutex::new(None),
         };
         let network = Arc::new(Network::new(config, joined, hash, clock)?);
         let _ = network.handler().network.set(Arc::downgrade(&network));
         let mut adder = None;
         if network.handler().storage.is_some() {
-            let blocks = BlockSync::new(network.received(), now);
+            let mut blocks = BlockSync::new(network.received(), now);
+            if network.handler().pool().is_some() {
+                blocks.use_compact();
+            }
             network.handler().chains().blocks = Some(blocks);
             let of = Arc::downgrade(&network);
             let add = move || {
-                while let Ok(Job::Add(id, body)) = todo.recv() {
+                while let Ok(job) = todo.recv() {
                     let Some(network) = of.upgrade() else {
                         return;
                     };
-                    network.handler().add(&network, id, &body);
+                    match job {
+                        Job::Add(id, body) => network.handler().add(&network, id, &body),
+                        Job::Rebuild(peer, id) => network.handler().rebuild(&network, peer, id),
+                        Job::Stop => return,
+                    }
                 }
             };
             adder = Some(thread::Builder::new().name("blocks".into()).spawn(add)?);
@@ -264,6 +311,9 @@ impl<R: HeaderRules> Service<R> {
         let outcome = {
             let _adding = lock(&joined.adding);
             let outcome = storage.blocks.add(&id, block)?;
+            if outcome.added == Added::Active {
+                joined.keep_recent(id, block.to_vec());
+            }
             if matches!(outcome.added, Added::Active | Added::SideBranch) {
                 let chains = &mut *joined.chains();
                 chains.headers.add_own(header);
@@ -364,7 +414,12 @@ impl<R: HeaderRules> Joined<R> {
         let actions = {
             let chains = &mut *self.chains();
             match &mut chains.blocks {
-                Some(blocks) => blocks.go_on(&mut chains.headers, self.now()),
+                Some(blocks) => {
+                    let actions = blocks.go_on(&mut chains.headers, self.now());
+                    let is_owed = |peer, id: &Hash32| blocks.is_owed(peer, id);
+                    lock(&self.relay).partials.retain(is_owed);
+                    actions
+                }
                 None => {
                     let out = chains.headers.take_out().into_iter();
                     out.map(|(id, message)| Action::Send(id, message)).collect()
@@ -379,10 +434,19 @@ impl<R: HeaderRules> Joined<R> {
     fn act(&self, network: &Network<Self>, action: Action) {
         match action {
             Action::Send(peer, message) => {
-                let is_sent = network.send(peer, &message).is_ok();
-                if let (false, Message::GetBlock(GetBlock::Full(ids))) = (is_sent, message) {
-                    if let Some(blocks) = &mut self.chains().blocks {
-                        blocks.unsent(peer, &ids);
+                let message = self.in_compact_form(peer, message);
+                if network.send(peer, &message).is_ok() {
+                    return;
+                }
+                let now = self.now();
+                if let Some(blocks) = &mut self.chains().blocks {
+                    match message {
+                        Message::GetBlock(GetBlock::Full(ids)) => blocks.unsent(peer, &ids),
+                        Message::GetBlock(GetBlock::Compact(id)) => {
+                            blocks.compact_unsent(peer, id, now);
+                        }
+                        Message::SetRelay(true) => blocks.relay_unsent(peer),
+                        _ => {}
                     }
                 }
             }
@@ -440,8 +504,15 @@ impl<R: HeaderRules> Joined<R> {
         let is_lost = block.is_err();
         let before = {
             let _adding = lock(&self.adding);
-            let result = block.map_err(StoreError::from);
-            let result = result.and_then(|block| storage.blocks.add(&id, &block));
+            let result = block.map_err(StoreError::from).and_then(|block| {
+                let outcome = storage.blocks.add(&id, &block)?;
+                match outcome.added {
+                    Added::Active => self.keep_recent(id, block),
+                    Added::Invalid => lock(&self.relay).recent.remove(&id),
+                    _ => {}
+                }
+                Ok(outcome)
+            });
             let outcome = result.map_err(|e| self.failed(&e)).ok();
             let chains = &mut *self.chains();
             let before = chains.headers.tree().active();
@@ -458,9 +529,6 @@ impl<R: HeaderRules> Joined<R> {
 
     /// Checks that a block which has arrived belongs to its header, and puts it on disk.
     fn block(&self, network: &Network<Self>, peer: PeerId, block: Block) -> Verdict {
-        let Some(storage) = &self.storage else {
-            return Verdict::Keep;
-        };
         let id = block_id(&self.hash, &block.header);
         let is_wanted = {
             let chains = &mut *self.chains();
@@ -475,18 +543,285 @@ impl<R: HeaderRules> Joined<R> {
                 // The ID stays good, because another peer may have the right body.
                 return Verdict::Disconnect;
             };
-            let body = storage.bodies.write(&bytes);
-            let body = body.map_err(|e| self.failed(&e)).ok();
-            let chains = &mut *self.chains();
-            if let Some(blocks) = &mut chains.blocks {
-                match body {
-                    Some(body) => blocks.arrived(&chains.headers, peer, id, body),
-                    None => blocks.not_written(peer, self.now()),
-                }
-            }
+            self.arrived(network, peer, id, bytes, false);
         }
         self.go_on(network);
         Verdict::Keep
+    }
+
+    /// Puts a block, whose body belongs to its header, on disk until the store takes it.
+    fn arrived(
+        &self,
+        network: &Network<Self>,
+        peer: PeerId,
+        id: Hash32,
+        bytes: Vec<u8>,
+        is_push: bool,
+    ) {
+        let Some(storage) = &self.storage else {
+            return;
+        };
+        let body = storage.bodies.write(&bytes);
+        let body = body.map_err(|e| self.failed(&e)).ok();
+        let is_next = {
+            let chains = &mut *self.chains();
+            let Some(blocks) = &mut chains.blocks else {
+                return;
+            };
+            let is_wanted = body.is_some() && blocks.is_missing(&chains.headers, &id);
+            match body {
+                Some(body) => blocks.arrived(&chains.headers, peer, id, body, is_push),
+                None => blocks.not_written(peer, &id, self.now()),
+            }
+            let tree = chains.headers.tree();
+            let parent = tree.header(&id).map(|h| h.prev_hash);
+            // Its parent is validated, so it may go on at once.
+            is_wanted && blocks.is_synced() && id == tree.best() && parent == Some(tree.active())
+        };
+        if is_next {
+            self.keep_recent(id, bytes);
+            self.push(network, id);
+        }
+    }
+
+    // ------------------------------------------------------------ compact blocks
+
+    fn pool(&self) -> Option<&dyn Pool> {
+        self.storage.as_ref()?.pool.as_deref()
+    }
+
+    /// Keeps a block to send it in compact form, unless it is an old one.
+    fn keep_recent(&self, id: Hash32, bytes: Vec<u8>) {
+        let is_old = {
+            let chains = self.chains();
+            let tree = chains.headers.tree();
+            let height = |id: &Hash32| tree.height(id).unwrap_or(0);
+            // A block of this node's own is not in the tree yet.
+            tree.contains(&id) && height(&id) + (NEAR as u64) < height(&tree.best())
+        };
+        if is_old || lock(&self.relay).recent.get(&id).is_some() {
+            return;
+        }
+        let mut nonce = self.random.build_hasher();
+        nonce.write_u64(self.counter.fetch_add(1, Ordering::Relaxed));
+        if let Some(block) = Recent::new(self.hash, id, bytes, nonce.finish()) {
+            lock(&self.relay).recent.add(block);
+        }
+    }
+
+    /// Pushes a new block to the peers that asked for that. The store may not have checked it yet.
+    fn push(&self, network: &Network<Self>, id: Hash32) {
+        let (block, wants) = {
+            let relay = lock(&self.relay);
+            (relay.recent.get(&id).cloned(), relay.wants.clone())
+        };
+        let Some(block) = block else {
+            return;
+        };
+        let peers = self.chains().headers.push(&id, wants.into_iter());
+        if peers.is_empty() {
+            return;
+        }
+        let message = Message::CmpctBlock(block.compact().clone());
+        for peer in peers {
+            // A lost one does no harm, because the peer hears of the block from others.
+            let _ = network.send(peer, &message);
+        }
+    }
+
+    /// A peer that asked for pushes gets the compact block instead of an announcement.
+    fn in_compact_form(&self, peer: PeerId, message: Message) -> Message {
+        if let Message::Headers(Headers { headers, .. }) = &message {
+            if let [header] = &headers[..] {
+                let relay = lock(&self.relay);
+                if relay.wants.contains(&peer) {
+                    let block = relay.recent.get(&block_id(&self.hash, header));
+                    return block.map_or(message, |b| Message::CmpctBlock(b.compact().clone()));
+                }
+            }
+        }
+        message
+    }
+
+    /// A peer sent a compact block.
+    fn compact(
+        &self,
+        network: &Network<Self>,
+        peer: PeerId,
+        block: CmpctBlock,
+        is_push: bool,
+    ) -> Verdict {
+        let id = block_id(&self.hash, &block.header);
+        let mut verdict = Verdict::Keep;
+        let mut out = Out::new();
+        let work = {
+            let chains = &mut *self.chains();
+            let now = self.now();
+            if is_push && chains.headers.is_invalid(&id) {
+                // The peer may not have checked the block yet (§8.2), so it only pays for it.
+                return Verdict::Charge;
+            }
+            if is_push {
+                let announcement = Headers {
+                    request_id: 0,
+                    headers: vec![block.header.clone()],
+                };
+                (verdict, out) = chains.headers.headers(peer, announcement, now);
+                if let Some(blocks) = &mut chains.blocks {
+                    blocks.shown(&chains.headers, peer, &id);
+                }
+            }
+            let is_used = match &mut chains.blocks {
+                Some(blocks) if is_push && matches!(verdict, Verdict::Keep) => {
+                    let is_used = blocks.pushed(&chains.headers, peer, id, now);
+                    // The peer is not to blame if this node cannot read its headers.
+                    if !is_used && chains.headers.failure().is_none() {
+                        verdict = Verdict::Charge;
+                    }
+                    is_used
+                }
+                Some(blocks) if !is_push => {
+                    let is_missing = blocks.is_missing(&chains.headers, &id);
+                    let is_used = is_missing && blocks.is_owed(peer, &id);
+                    if !is_used {
+                        blocks.answered(peer, &id, now);
+                    }
+                    is_used
+                }
+                _ => false,
+            };
+            let work = chains.headers.tree().work(&id);
+            work.filter(|_| is_used)
+        };
+        if let Some(work) = work {
+            let partial = Partial::new(peer, id, is_push, work, block);
+            let gone = lock(&self.relay).partials.add(partial);
+            self.dropped(gone);
+            self.start(Job::Rebuild(peer, id));
+        }
+        self.send(network, out);
+        self.go_on(network);
+        verdict
+    }
+
+    /// A peer sent the transactions that a compact block lacked.
+    fn transactions(&self, peer: PeerId, answer: &BlockTxn) {
+        let gone = lock(&self.relay).partials.answer(peer, answer);
+        if let Some(gone) = gone {
+            self.dropped(gone);
+            self.start(Job::Rebuild(peer, answer.block_id));
+        } else if let Some(blocks) = &mut self.chains().blocks {
+            // Somebody else was faster.
+            blocks.answered(peer, &answer.block_id, self.now());
+        }
+    }
+
+    /// These blocks had no place (G8).
+    fn dropped(&self, gone: Vec<Partial>) {
+        if let Some(blocks) = &mut self.chains().blocks {
+            gone.iter().for_each(|b| blocks.unsent(b.peer, &[b.id]));
+        }
+    }
+
+    fn start(&self, job: Job) {
+        if let Some(jobs) = &self.jobs {
+            let _ = jobs.send(job);
+        }
+    }
+
+    /// Takes the next step with a compact block. Runs on the thread that adds blocks, because it
+    /// takes as much memory as a full block, and the message that led to it still holds some of G5.
+    fn rebuild(&self, network: &Network<Self>, peer: PeerId, id: Hash32) {
+        let partial = lock(&self.relay).partials.take(peer, &id);
+        let Some(mut partial) = partial else {
+            // The block has come from elsewhere, or there was no place. No answer is outstanding.
+            if let Some(blocks) = &mut self.chains().blocks {
+                blocks.unsent(peer, &[id]);
+            }
+            return;
+        };
+        if let (false, Some(pool)) = (partial.is_asked, self.pool()) {
+            partial.fill(self.hash, pool);
+        }
+        let missing = partial.missing();
+        if !missing.is_empty() && !partial.is_asked {
+            partial.is_asked = true;
+            // The answer may come at once.
+            let gone = lock(&self.relay).partials.put_back(partial);
+            self.dropped(gone);
+            let request = GetBlockTxn {
+                block_id: id,
+                indexes: missing,
+            };
+            if network.send(peer, &Message::GetBlockTxn(request)).is_err() {
+                lock(&self.relay).partials.remove(peer, &id);
+                if let Some(blocks) = &mut self.chains().blocks {
+                    blocks.unsent(peer, &[id]);
+                }
+            }
+            return self.go_on(network);
+        }
+        let is_push = partial.is_push;
+        let bytes = partial.block();
+        drop(partial);
+        lock(&self.relay).partials.done();
+        let bytes = bytes.filter(|bytes| read_block(&self.hash, bytes).is_ok());
+        let bytes = {
+            let chains = &mut *self.chains();
+            let Some(blocks) = &mut chains.blocks else {
+                return;
+            };
+            match &bytes {
+                Some(_) => blocks.answered(peer, &id, self.now()),
+                None => blocks.not_rebuilt(peer, id, self.now()),
+            }
+            // Another peer may have been faster.
+            bytes.filter(|_| blocks.wants(&chains.headers, peer, &id))
+        };
+        if let Some(bytes) = bytes {
+            self.arrived(network, peer, id, bytes, is_push);
+        }
+        self.go_on(network);
+    }
+
+    /// The answer to a request for a compact block. Another block comes in full.
+    fn compact_answer(&self, peer: PeerId, id: &Hash32) -> Option<Answer> {
+        if !self.chains().headers.tree().is_active(id) {
+            return None;
+        }
+        let block = lock(&self.relay).recent.get(id).cloned()?;
+        let message = Message::CmpctBlock(block.compact().clone());
+        let payload = message.encode_payload().ok()?;
+        let length = payload.len();
+        if length > MAX_QUEUED_BYTES {
+            return None;
+        }
+        let charge = self.charge(peer, length as u64, Some(id))?;
+        Some(Answer::Stored {
+            kind: Kind::CmpctBlock,
+            length: length as u32,
+            source: Box::new(Bytes { payload, charge }),
+        })
+    }
+
+    /// The answer to a request for some transactions of a block.
+    fn transactions_answer(&self, peer: PeerId, request: &GetBlockTxn) -> Answer {
+        let id = &request.block_id;
+        let Some(block) = lock(&self.relay).recent.get(id).cloned() else {
+            return Answer::Missing;
+        };
+        let Some(source) = TxnAnswer::new(block, request) else {
+            return Answer::Refused(Violation::WrongCount);
+        };
+        let length = source.length();
+        let Some(charge) = self.charge(peer, u64::from(length), Some(id)) else {
+            return Answer::Missing;
+        };
+        Answer::Stored {
+            kind: Kind::BlockTxn,
+            length,
+            source: Box::new(Charged { source, charge }),
+        }
     }
 
     fn failed(&self, error: &dyn std::error::Error) {
@@ -591,7 +926,7 @@ impl<R: HeaderRules> Handler for Joined<R> {
         }
     }
 
-    fn message(&self, peer: PeerId, message: Message, _: Received) -> Verdict {
+    fn message(&self, peer: PeerId, message: Message, received: Received) -> Verdict {
         let headers = match message {
             Message::Headers(headers) => headers,
             Message::Block(block) => {
@@ -607,6 +942,38 @@ impl<R: HeaderRules> Handler for Joined<R> {
                 }
                 if let Some(network) = self.network() {
                     self.go_on(&network);
+                }
+                return Verdict::Keep;
+            }
+            Message::CmpctBlock(block) => {
+                let is_push = received == Received::Push;
+                let network = self.network();
+                return network.map_or(Verdict::Keep, |n| self.compact(&n, peer, block, is_push));
+            }
+            Message::BlockTxn(answer) => {
+                self.transactions(peer, &answer);
+                return Verdict::Keep;
+            }
+            Message::NotFound(NotFound::BlockTxn(id)) => {
+                let is_known = lock(&self.relay).partials.remove(peer, &id).is_some();
+                if let Some(blocks) = &mut self.chains().blocks {
+                    if is_known {
+                        blocks.not_rebuilt(peer, id, self.now());
+                    } else {
+                        blocks.unsent(peer, &[id]);
+                    }
+                }
+                if let Some(network) = self.network() {
+                    self.go_on(&network);
+                }
+                return Verdict::Keep;
+            }
+            Message::SetRelay(on) => {
+                let wants = &mut lock(&self.relay).wants;
+                if on {
+                    wants.insert(peer);
+                } else {
+                    wants.remove(&peer);
                 }
                 return Verdict::Keep;
             }
@@ -658,7 +1025,7 @@ impl<R: HeaderRules> Handler for Joined<R> {
                 Answer::Stored {
                     kind: Kind::Addr,
                     length: length as u32,
-                    source: Box::new(AddrAnswer { payload, charge }),
+                    source: Box::new(Bytes { payload, charge }),
                 }
             }
             Wanted::Headers(request) => {
@@ -680,16 +1047,21 @@ impl<R: HeaderRules> Handler for Joined<R> {
                     }),
                 }
             }
-            // A block that is not in compact form is a right answer to both.
-            Wanted::Block(id) | Wanted::Compact(id) => {
-                self.block_answer(peer, id).unwrap_or(Answer::Missing)
+            Wanted::Block(id) => self.block_answer(peer, id).unwrap_or(Answer::Missing),
+            // A full block is a right answer too.
+            Wanted::Compact(id) => {
+                let answer = self.compact_answer(peer, id);
+                let answer = answer.or_else(|| self.block_answer(peer, id));
+                answer.unwrap_or(Answer::Missing)
             }
+            Wanted::BlockTxn(request) => self.transactions_answer(peer, request),
             _ => Answer::Missing,
         }
     }
 
     fn closed(&self, peer: PeerId, why: &Closed) {
         lock(&self.served).closed(peer);
+        lock(&self.relay).wants.remove(&peer);
         let out = {
             let chains = &mut *self.chains();
             if let Some(blocks) = &mut chains.blocks {
@@ -706,6 +1078,9 @@ impl<R: HeaderRules> Handler for Joined<R> {
             if let Some(own) = finder.address(peer) {
                 finder.connected_to_self(own);
             }
+        }
+        if matches!(why, Closed::Unreachable(_)) {
+            finder.unreachable(peer);
         }
         finder.closed(peer, self.now());
     }
@@ -746,7 +1121,7 @@ mod tests {
     use super::*;
     use crate::chain::BlockLink;
     use core_types::chainwork::ChainWork;
-    use core_types::codec::{BlockHeader, NBits, Timestamp};
+    use core_types::codec::*;
     use std::net::Ipv4Addr;
     use std::sync::mpsc;
     use std::thread;
@@ -770,10 +1145,30 @@ mod tests {
         }
     }
 
+    /// Every header is valid and adds 1 to the work.
+    struct AnyHeader;
+
+    impl HeaderRules for AnyHeader {
+        fn chain_work(&self, parent: &ChainEnd, _: &BlockHeader) -> Option<ChainWork> {
+            Some(ChainWork([parent.work.0[0] + 1, 0, 0, 0, 0, 0]))
+        }
+        fn outworks(&self, a: &ChainWork, b: &ChainWork) -> bool {
+            a > b
+        }
+        fn threshold(&self, _: &ChainEnd) -> ChainWork {
+            ChainWork::ZERO
+        }
+        fn height_bound(&self, _: &BlockLink, _: u64) -> u64 {
+            u64::MAX
+        }
+    }
+
     fn joined() -> Arc<Joined<NoRules>> {
-        let clock = Clock::Manual(Arc::default());
+        joined_with(NoRules, Clock::Manual(Arc::default()), |_, _| [0; 32])
+    }
+
+    fn joined_with<R: HeaderRules>(rules: R, clock: Clock, hash: Hash) -> Arc<Joined<R>> {
         let now = Now::read(&clock);
-        let hash = |_, _: &[u8]| [0; 32];
         let finder = Finder::new(finder::Config::default(), hash, [0; 32], now);
         let genesis = BlockHeader {
             nonce: [0; 32],
@@ -785,7 +1180,7 @@ mod tests {
         };
         let store = HeaderStore::in_memory().unwrap();
         let tree = HeaderTree::open(store, genesis, hash).unwrap();
-        let headers = HeaderSync::new(tree, NoRules, hash, now);
+        let headers = HeaderSync::new(tree, rules, hash, now);
         Arc::new(Joined {
             network: OnceLock::new(),
             clock,
@@ -800,6 +1195,9 @@ mod tests {
             jobs: None,
             adding: Mutex::new(()),
             served: Arc::new(Mutex::new(Served::new(now.mono))),
+            relay: Mutex::default(),
+            random: RandomState::new(),
+            counter: AtomicU64::new(0),
             failure: Mutex::new(None),
         })
     }
@@ -853,6 +1251,131 @@ mod tests {
         assert_eq!(joined.chains().headers.syncs(), 0);
     }
 
+    /// A block with only a coinbase. Each `salt` gives another one.
+    fn small_block(prev_hash: Hash32, salt: u8) -> Block {
+        let empty = || BoundedVec::new(vec![]).unwrap();
+        let coinbase = Coinbase::new(1, empty(), BoundedVec::new(vec![]).unwrap()).unwrap();
+        let witnesses = BoundedVec::new(vec![]).unwrap();
+        let coinbase = Transaction::new(BaseTx::Coinbase(coinbase), witnesses).unwrap();
+        Block {
+            header: BlockHeader {
+                nonce: [salt; 32],
+                prev_hash,
+                tx_merkle_root: [0; 32],
+                witness_commitment_root: [0; 32],
+                timestamp: Timestamp::new(1_800_000_120).unwrap(),
+                n_bits: NBits::new(0x2010_0000).unwrap(),
+            },
+            txs: BoundedVec::new(vec![coinbase]).unwrap(),
+        }
+    }
+
+    /// Two peers push blocks to a node that has caught up. The network does not know them, and no
+    /// thread rebuilds anything.
+    fn with_pushes(test: impl Fn(&Network<Joined<AnyHeader>>, &dyn Fn(u64, Hash32, u8) -> bool)) {
+        let clock = || Clock::Manual(Arc::new(AtomicU64::new(1_800_086_400_000_000_000)));
+        let mut joined =
+            Arc::into_inner(joined_with(AnyHeader, clock(), crate::rules::sha3)).unwrap();
+        let now = joined.now();
+        let mut blocks = BlockSync::new(Arc::default(), now);
+        {
+            let chains = &mut *lock(&joined.chains);
+            let mut out = Out::new();
+            for n in [1, 2] {
+                let ip = Ipv4Addr::new(20, n, 0, 1).into();
+                let id = PeerId(n.into());
+                out.extend(chains.headers.connected(id, Some(Outbound::Full), ip, now));
+                blocks.connected(id, true, 0, 0, now);
+            }
+            // They have no headers but the first.
+            while let Some((id, message)) = out.pop() {
+                if let Message::GetHeaders(request) = message {
+                    let nothing = Headers {
+                        request_id: request.request_id,
+                        headers: vec![],
+                    };
+                    out.extend(chains.headers.headers(id, nothing, now).1);
+                }
+            }
+            blocks.go_on(&mut chains.headers, now);
+            assert!(blocks.is_synced());
+            chains.blocks = Some(blocks);
+        }
+        joined.jobs = None;
+        let config = Config {
+            genesis_id: [0; 32],
+            services: 0,
+            agent: String::new(),
+            wants_transactions: false,
+        };
+        let network = Network::new(config, joined, crate::rules::sha3, clock()).unwrap();
+        // Whether the push was free.
+        let push = |peer: u64, prev_hash: Hash32, salt: u8| {
+            let block = small_block(prev_hash, salt);
+            let compact = CmpctBlock {
+                header: block.header,
+                nonce: 0,
+                full: vec![(0, block.txs.as_slice()[0].clone())],
+                short_ids: vec![[salt; 6]],
+            };
+            let joined = network.handler();
+            match joined.compact(&network, PeerId(peer), compact, true) {
+                Verdict::Keep => true,
+                Verdict::Charge => false,
+                Verdict::Disconnect => panic!("{peer}, {salt}"),
+            }
+        };
+        test(&network, &push);
+    }
+
+    fn id_of(prev_hash: Hash32, salt: u8) -> Hash32 {
+        block_id(&crate::rules::sha3, &small_block(prev_hash, salt).header)
+    }
+
+    /// A push costs the peer nothing only if the node uses it (§11).
+    #[test]
+    fn useless_pushes_are_charged() {
+        with_pushes(|network, push| {
+            let joined = network.handler();
+            let genesis = joined.chains().headers.tree().genesis().id;
+            assert!(push(1, genesis, 1));
+            assert!(!push(1, genesis, 1), "the same again");
+            // Each has another unknown parent.
+            for n in 0..20 {
+                assert!(!push(1, [n; 32], 2), "{n}");
+            }
+            // An honest peer may push a block that this node has already found invalid (§8.2).
+            assert!(push(1, genesis, 3));
+            let id = id_of(genesis, 3);
+            assert!(joined.chains().headers.mark_invalid(id, []).contains(&id));
+            assert!(!push(2, genesis, 3));
+            // The disk of the headers fails, which is no fault of the peer.
+            joined.chains().headers.close();
+            assert!(push(2, genesis, 4));
+            assert!(joined.chains().headers.failure().is_some());
+        });
+    }
+
+    /// G8: the oldest of 17 has no place, so nobody owes it any more.
+    #[test]
+    fn a_partial_block_without_a_place() {
+        with_pushes(|network, push| {
+            let joined = network.handler();
+            let genesis = joined.chains().headers.tree().genesis().id;
+            let peer = |salt: u8| u64::from(salt % 2) + 1;
+            let owed = || {
+                let chains = joined.chains();
+                let blocks = chains.blocks.as_ref().unwrap();
+                let is_owed = |s: &u8| blocks.is_owed(PeerId(peer(*s)), &id_of(genesis, *s));
+                (0..17).filter(is_owed).collect::<Vec<u8>>()
+            };
+            assert!((0..16).all(|salt| push(peer(salt), genesis, salt)));
+            assert_eq!(owed(), (0..16).collect::<Vec<_>>());
+            assert!(push(peer(16), genesis, 16));
+            assert_eq!(owed(), (1..17).collect::<Vec<_>>());
+        });
+    }
+
     /// A node that has a block of 200 bytes for every ID.
     fn with_one_block(name: &str) -> Joined<NoRules> {
         struct OneBlock;
@@ -872,6 +1395,7 @@ mod tests {
         joined.storage = Some(Storage {
             blocks: Arc::new(OneBlock),
             bodies: Bodies::open(&dir).unwrap(),
+            pool: None,
         });
         std::fs::remove_dir(&dir).unwrap();
         joined
@@ -941,7 +1465,20 @@ mod tests {
             locator: vec![genesis],
             stop_id: [0; 32],
         });
-        let kinds = [headers, Wanted::Addresses, Wanted::Block(genesis)];
+        let bytes = small_block([0; 32], 1).encode();
+        let recent = Recent::new(joined.hash, genesis, bytes, 0).unwrap();
+        lock(&joined.relay).recent.add(recent);
+        let transactions = Wanted::BlockTxn(GetBlockTxn {
+            block_id: genesis,
+            indexes: vec![0],
+        });
+        let kinds = [
+            headers,
+            Wanted::Addresses,
+            Wanted::Block(genesis),
+            Wanted::Compact(genesis),
+            transactions,
+        ];
         for (n, wanted) in kinds.iter().enumerate() {
             *lock(&joined.served) = Served::new(Duration::ZERO);
             let id = PeerId(n as u64);
