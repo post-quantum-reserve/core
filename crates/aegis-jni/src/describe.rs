@@ -335,17 +335,19 @@ fn utc(t: u64) -> String {
 }
 
 /// Why nothing may be dated before `seen` now, and what the owner can do
-/// (§3.1). The warning comes before the way out: someone who set the clock back
-/// would like the record erased.
+/// (§3.1). Someone who set the clock back would like the owner to install Aegis
+/// again, so it warns of that, and compares with another device: by this
+/// phone's own date, `seen` is always still to come.
 pub fn clock_behind(seen: u64) -> String {
     let date = utc(seen);
     format!(
-        "Aegis has on record that it was already {date}. That is later than this phone's clock and the chain data now say. \
-         Either the phone's date is wrong, or the server is holding back new blocks. If someone told you to change the date \
-         or the server, stop: it may be a scam. Set the date and time to automatic, sync from a server you trust, then try again.\n\n\
-         Only if {date} is really still to come: the phone's date was wrong during an earlier sync, and Aegis refuses this until \
-         then. The only other way is to uninstall Aegis and install it again. That erases the payees, limits, payments on hold \
-         and records on this phone. Your coins are not affected: their keys are in your signer."
+        "Aegis has on record that it was already {date}. This phone's clock now shows an earlier time. If someone told you to \
+         change the date or the server, or to install Aegis again, stop: it may be a scam. Set the date and time to automatic, \
+         sync from a server you trust, then try again.\n\n\
+         Only if another device also shows that {date} is still to come: this phone's date was wrong during an earlier sync, \
+         and Aegis refuses this until then. Waiting is the safe way. Installing Aegis again would clear the record, but it also \
+         erases the payees, limits, payments on hold and other records, and with them the check that stopped this. Your coins \
+         are not affected: their keys are in your signer."
     )
 }
 
