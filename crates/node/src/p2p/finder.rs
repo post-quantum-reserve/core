@@ -12,7 +12,8 @@
 
 use super::message::{AddrEntry, Hello, MAX_ADDRESSES, WANTS_TRANSACTIONS};
 use super::peers::{
-    Check, Group, InboundPeer, Outbound, PeerId, MAX_BLOCK_ONLY, MAX_FULL, MAX_TEMPORARY,
+    most_served, Check, Group, InboundPeer, Newcomer, Outbound, PeerId, MAX_BLOCK_ONLY, MAX_FULL,
+    MAX_TEMPORARY,
 };
 use super::table::{canonical, is_public, keyed, Damaged, Entry, HashFn, Table, OLD_AFTER};
 use core_types::chainwork::ChainWork;
@@ -66,6 +67,10 @@ pub const MAX_REMEMBERED_PER_GROUP: usize = 1_000;
 pub const MAX_FROM_PEER: usize = 1_000;
 /// Inbound peers protected for each of the four reasons.
 pub const PROTECTED: usize = 4;
+/// Inbound peers that a node with full places keeps in their first minute (G1).
+pub const MAX_NEW: usize = 32;
+/// How long an inbound peer counts as new.
+pub const NEW_FOR: Duration = Duration::from_secs(60);
 /// Most of its own addresses that a node remembers from connections to itself.
 const MAX_OWN: usize = 16;
 
@@ -862,11 +867,26 @@ fn operator(seed: &Seed) -> Operator {
     }
 }
 
-/// Which inbound peer to drop when their places are full (G1), or `None` to refuse the newcomer.
-/// It first protects the peers that are hardest to imitate, four for each reason, and then drops
-/// the newest peer of the address group with the most peers left.
-pub fn evict_inbound(peers: &[InboundPeer]) -> Option<PeerId> {
-    let mut left = peers.to_vec();
+/// Which inbound peer to drop for a newcomer when their places are full (G1), or `None` to refuse
+/// it.
+///
+/// A peer is new for a minute. If there would be more than 32 new ones, one of them goes, as
+/// [`most_served`] says. So a flood pushes out at most 32 of the others in a minute, and an honest
+/// new peer has time to ask for something. Otherwise one of the others goes. Those that are hardest
+/// to imitate are protected, four for each reason. Of the rest, it is the newest peer of the address
+/// group with the most peers left.
+pub fn evict_inbound(newcomer: &InboundPeer, peers: &[InboundPeer]) -> Option<PeerId> {
+    let now = newcomer.connected;
+    let all = peers.iter().chain([newcomer]).copied();
+    let (new, mut left): (Vec<_>, Vec<_>) = all.partition(|p| now < p.connected + NEW_FOR);
+    if new.len() > MAX_NEW {
+        let new = new.iter().map(|p| Newcomer {
+            id: p.id,
+            crowding: p.crowding,
+            arrived: p.arrived,
+        });
+        return most_served(new, now).filter(|id| *id != newcomer.id);
+    }
     protect(&mut left, |p| p.last_block.map(Reverse));
     protect(&mut left, |p| p.last_tx.map(Reverse));
     protect(&mut left, |p| p.lowest_ping);

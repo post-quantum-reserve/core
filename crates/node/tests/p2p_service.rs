@@ -1134,6 +1134,10 @@ fn a_full_node_makes_room() {
     node.listen(socket).unwrap();
     let mut peers: Vec<_> = (0..=MAX_INBOUND as u64)
         .map(|n| {
+            if n == MAX_INBOUND as u64 {
+                // Nobody else is new any more.
+                time.pass(60);
+            }
             let raw = Raw::connect(address, n);
             settle(&[&node]);
             time.pass(1);

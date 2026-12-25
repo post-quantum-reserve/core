@@ -314,8 +314,8 @@ impl<R: HeaderRules> Handler for Joined<R> {
         finder.closed(peer, self.now());
     }
 
-    fn evict(&self, peers: &[InboundPeer]) -> Option<PeerId> {
-        evict_inbound(peers)
+    fn evict(&self, newcomer: &InboundPeer, peers: &[InboundPeer]) -> Option<PeerId> {
+        evict_inbound(newcomer, peers)
     }
 
     fn tick(&self) {
@@ -341,7 +341,7 @@ impl<R: HeaderRules> Handler for Joined<R> {
 mod tests {
     use super::super::finder;
     use super::super::headers::ChainEnd;
-    use super::super::peers::Outbound;
+    use super::super::peers::{Group, Outbound};
     use super::*;
     use crate::chain::BlockLink;
     use core_types::chainwork::ChainWork;
@@ -400,7 +400,17 @@ mod tests {
         let _locked = (joined.finder(), joined.headers());
         let (tell, told) = mpsc::channel();
         let other = joined.clone();
-        thread::spawn(move || tell.send((other.height(), other.evict(&[]))));
+        let newcomer = InboundPeer {
+            id: PeerId(0),
+            group: Group::V4([0; 2]),
+            crowding: 1,
+            arrived: Duration::ZERO,
+            connected: Duration::ZERO,
+            lowest_ping: None,
+            last_block: None,
+            last_tx: None,
+        };
+        thread::spawn(move || tell.send((other.height(), other.evict(&newcomer, &[]))));
         assert_eq!(told.recv_timeout(Duration::from_secs(20)), Ok((7, None)));
     }
 
