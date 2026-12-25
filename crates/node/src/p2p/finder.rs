@@ -407,7 +407,13 @@ impl Finder {
                 }
             }
         }
-        if self.open(Outbound::BlockOnly) < MAX_BLOCK_ONLY {
+        // The places of saved peers that are tried again within a minute stay free.
+        let soon = |a: &&SocketAddr| {
+            let tried = self.tried.get(a);
+            tried.is_some_and(|t| t.again <= t.last + RETRY_ALONE)
+        };
+        let waiting = self.saved.iter().filter(soon).count();
+        if self.open(Outbound::BlockOnly) + waiting < MAX_BLOCK_ONLY {
             return self.pick().map(|addr| (addr, Outbound::BlockOnly));
         }
         None

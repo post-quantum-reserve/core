@@ -37,6 +37,7 @@ use super::session::Received;
 use super::storage::{check_body, BlockAnswer, Body, Storage, Waiting};
 use super::sync::{HeaderSync, Out};
 use super::Violation;
+use crate::archive::MAX_BLOCK_BYTES;
 use crate::chain::Added;
 use crate::error::StoreError;
 use crate::mempool::Refused;
@@ -1060,8 +1061,11 @@ impl<R: HeaderRules> Joined<R> {
         if !self.chains().headers.tree().is_active(id) {
             return None;
         }
+        // To get the length, the store reads the whole block. So the longest one counts before that,
+        // or a peer that may have no more could cause those reads for nothing. In the end only what
+        // was sent counts.
+        let charge = self.charge(peer, MAX_BLOCK_BYTES as u64, Some(id))?;
         let length = blocks.size(id).map_err(|e| self.failed(&e)).ok()??;
-        let charge = self.charge(peer, u64::from(length), Some(id))?;
         Some(Answer::Stored {
             kind: Kind::Block,
             length,
@@ -1642,28 +1646,69 @@ mod tests {
 
     /// A node that has a block of 200 bytes for every ID.
     fn with_one_block(name: &str) -> Joined<NoRules> {
-        struct OneBlock;
+        with_counted_reads(name).0
+    }
+
+    /// The same, and how often the store had to read a whole block for its length.
+    fn with_counted_reads(name: &str) -> (Joined<NoRules>, Arc<AtomicU64>) {
+        struct OneBlock(Arc<AtomicU64>);
         impl Blocks for OneBlock {
             fn add(&self, _: &Hash32, _: &[u8]) -> Result<Outcome, StoreError> {
                 Err(StoreError::NeedsReopen)
             }
             fn size(&self, _: &Hash32) -> Result<Option<u32>, StoreError> {
+                self.0.fetch_add(1, Ordering::SeqCst);
                 Ok(Some(200))
             }
             fn read_part(&self, _: &Hash32, _: u64, _: &mut [u8]) -> Result<(), StoreError> {
                 Ok(())
             }
         }
+        let reads = Arc::new(AtomicU64::new(0));
         let mut joined = Arc::into_inner(joined()).unwrap();
         let dir = std::env::temp_dir().join(format!("pqr-{name}-{}", std::process::id()));
         joined.storage = Some(Storage {
-            blocks: Arc::new(OneBlock),
+            blocks: Arc::new(OneBlock(reads.clone())),
             bodies: Bodies::open(&dir).unwrap(),
             pool: None,
             waiting: None,
         });
         std::fs::remove_dir(&dir).unwrap();
-        joined
+        (joined, reads)
+    }
+
+    /// G25: the node reads no block for a peer that may not have it. After its last block, such a
+    /// peer has a little left that no other block fits in.
+    #[test]
+    fn no_read_for_a_peer_that_has_had_enough() {
+        const MOST: u64 = 2_097_152;
+        let (joined, reads) = with_counted_reads("reads");
+        let genesis = joined.chains().headers.tree().genesis().id;
+        let has_had = |n: u8, bytes: u64| {
+            let id = PeerId(n.into());
+            lock(&joined.served).connected(id, Ipv4Addr::new(20, n, 0, 1).into());
+            let mut charge = joined.charge(id, bytes, None).unwrap();
+            charge.sent = bytes;
+            id
+        };
+        let enough = has_had(1, served::GROUP_SHARE - MOST + 1);
+        let nearly = has_had(2, served::GROUP_SHARE - MOST);
+        has_had(3, served::SHARED_FROM);
+        let gets = |id| {
+            matches!(
+                joined.answer(id, &Wanted::Block(genesis)),
+                Answer::Stored { .. }
+            )
+        };
+        for _ in 0..40 {
+            assert!(!gets(enough));
+        }
+        assert_eq!(reads.load(Ordering::SeqCst), 0);
+        assert!(gets(nearly));
+        assert_eq!(reads.load(Ordering::SeqCst), 1);
+        // The first copy of a recent block does not count.
+        lock(&joined.served).set_recent(&[genesis]);
+        assert!(gets(enough));
     }
 
     /// G25: a peer that has had enough gets no more blocks. Asking for anything else ends its

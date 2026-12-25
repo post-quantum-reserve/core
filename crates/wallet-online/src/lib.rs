@@ -5,23 +5,25 @@
 //! the same wallet file, and every payment goes through the same review and signer.
 #![forbid(unsafe_code)]
 
+mod saved;
+
 use core_types::codec::{single_sig_locking_digest, txid, BaseTx, Spend, Transaction, Wire};
 use core_types::weight::W_MAX;
 use core_types::Hash32;
 use node_rpc::client::{call, CallError};
 use node_rpc::hex::Hex;
 use node_rpc::jsonrpc::RpcError;
+use saved::SavedScan;
 use serde::Deserialize;
 use serde_json::json;
 use std::collections::HashSet;
 use std::io::{BufRead, Write};
 use std::net::{Ipv4Addr, SocketAddr};
-use std::sync::Mutex;
 use wallet::cli::{address_of, print, read_file, read_wallet, sign_reviewed, Args, Result};
 use wallet::file::{from_hex, to_hex, Wallet};
 use wallet::keys::{Branch, KeyPath};
 use wallet::pay::{pay, Fee, MIN_RATE};
-use wallet::scan::{fate, scan, Coin, Fate, Found, COINBASE_MATURITY, GAP};
+use wallet::scan::{fate, resume, Coin, Fate, Found, COINBASE_MATURITY, GAP};
 use wallet::tagged_sha3;
 use wallet::text::{atoms_from_text, coins_text, Address};
 
@@ -46,6 +48,8 @@ pqr-wallet-online: test wallet that uses a node on this computer. Pre-launch: no
 
 Every command takes --port <n>, the node's port (19332 if absent). The first three take --gap <n>,
 the number of unused addresses to search after the last used one (20 if absent, and never fewer).
+The first three also keep what they have read of the chain in <wallet>.scan, so that the next one is
+fast. It holds no secret key, but shows the wallet's coins. Without it they read the chain again.
 Amounts are in PQR, such as 0.05. The other wallet commands, such as new and backup, are in
 pqr-wallet.
 ";
@@ -202,22 +206,37 @@ fn paid_by(txs: &[Transaction], digests: &HashSet<Hash32>) -> Vec<String> {
 }
 
 /// Searches the chain and the payments that wait for a block, as they are without the ones that a
-/// payment instead of `old` replaces. Refuses if another payment of this wallet is among these,
-/// because its payee would lose it without a word.
-fn find(node: SocketAddr, gap: u32, wallet: &Wallet, old: Option<&Spend>) -> Result<Found> {
+/// payment instead of `old` replaces. Goes on from the scan that was saved next to the wallet file
+/// at `path`, and saves this one. Refuses if another payment of this wallet is among the replaced
+/// ones, because its payee would lose it without a word.
+fn find(
+    node: SocketAddr,
+    gap: u32,
+    path: &str,
+    wallet: &Wallet,
+    old: Option<&Spend>,
+) -> Result<Found> {
     let mut waiting = waiting(node)?;
     let replaced = old.map(|old| take_replaced(&mut waiting, old));
-    let digests = Mutex::new(HashSet::new());
-    let digest = |path: &KeyPath| {
-        let digest = wallet.key(path).locking_digest();
-        // Nothing can panic while it is locked.
-        let mut digests = digests.lock().unwrap_or_else(|e| e.into_inner());
-        digests.insert(digest);
-        digest
-    };
-    let found = scan(&wallet.genesis_id, gap, digest, blocks(node)?, &waiting)
-        .map_err(|e| e.to_string())?;
-    let digests = digests.into_inner().unwrap_or_else(|e| e.into_inner());
+    let digest = |path: &KeyPath| wallet.key(path).locking_digest();
+    let file = SavedScan::of(path);
+    let saved = file.read(wallet);
+    let (found, history) = resume(
+        &wallet.genesis_id,
+        gap,
+        saved.clone(),
+        digest,
+        blocks(node)?,
+        &waiting,
+    )
+    .map_err(|e| e.to_string())?;
+    if saved.as_ref() != Some(&history) {
+        if let Err(e) = file.write(wallet, &history) {
+            // The result is right without it, and a program may read the output.
+            eprintln!("The next command will be slow, because this scan was not saved: {e}");
+        }
+    }
+    let digests = history.digests().copied().collect();
     let ours = paid_by(&replaced.unwrap_or_default(), &digests);
     if !ours.is_empty() {
         return Err(format!(
@@ -242,7 +261,7 @@ fn gap(args: &mut Args) -> Result<u32> {
 fn balance(node: SocketAddr, args: &mut Args, output: &mut dyn Write) -> Result<()> {
     let gap = gap(args)?;
     let [path] = args.files(["the wallet file"])?;
-    let found = find(node, gap, &read_wallet(&path)?, None)?;
+    let found = find(node, gap, &path, &read_wallet(&path)?, None)?;
     let next = found.height.saturating_add(1);
     let total = |wanted: &dyn Fn(&Coin) -> bool| {
         let coins = found.coins.iter().filter(|coin| wanted(coin));
@@ -265,7 +284,7 @@ fn receive(node: SocketAddr, args: &mut Args, output: &mut dyn Write) -> Result<
     let (scheme, gap) = (args.scheme()?, gap(args)?);
     let [path] = args.files(["the wallet file"])?;
     let wallet = read_wallet(&path)?;
-    let path = find(node, gap, &wallet, None)?
+    let path = find(node, gap, &path, &wallet, None)?
         .unused
         .next(scheme, Branch::Receive);
     print(output, &format!("{}\n", address_of(&wallet, &path)))
@@ -292,7 +311,7 @@ fn send(
     let to = Address::parse_for(wallet.network, &to).map_err(|e| format!("{to}: {e}"))?;
 
     let old = old.as_ref().map(|old| &old.spend);
-    let found = find(node, gap, &wallet, old)?;
+    let found = find(node, gap, &path, &wallet, old)?;
     let fee = match fee {
         Some(fee) => Fee::Atoms(fee),
         None => Fee::Rate(fee_rate(node, within)?),
