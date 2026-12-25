@@ -20,7 +20,7 @@ use std::sync::Mutex;
 use wallet::cli::{address_of, print, read_file, read_wallet, sign_reviewed, Args, Result};
 use wallet::file::{from_hex, to_hex, Wallet};
 use wallet::keys::{Branch, KeyPath};
-use wallet::pay::{pay, Fee};
+use wallet::pay::{pay, Fee, MIN_RATE};
 use wallet::scan::{fate, scan, Coin, Fate, Found, COINBASE_MATURITY, GAP};
 use wallet::tagged_sha3;
 use wallet::text::{atoms_from_text, coins_text, Address};
@@ -32,13 +32,14 @@ pqr-wallet-online: test wallet that uses a node on this computer. Pre-launch: no
       Says what the wallet holds.
   receive <wallet> [--scheme shake|sha2]
       Prints the first address that has never been used.
-  send <wallet> <address> <amount> --out <file> [--instead-of <file>] [--fee <amount>]
-       [--scheme shake|sha2] [--yes]
+  send <wallet> <address> <amount> --out <file> [--instead-of <file>]
+       [--fee <amount> | --within <blocks>] [--scheme shake|sha2] [--yes]
       Shows the payment, asks, signs it, writes it to the file and gives it to the node.
       --instead-of names an older payment that is in no block yet. The new one spends all of its
       coins, so that they cannot both go through. --scheme is for the key of the change. The fee
-      is the least that nodes pass on, and with --instead-of also the older payment's fee, unless
-      --fee names one.
+      is the least that gets the payment into one of the next 3 blocks, or as many as --within
+      says, if nothing better comes. With --instead-of it is at least the older payment's fee and
+      the lowest one. --fee names another.
   submit <file>
       Gives a signed payment to the node again, or for the first time. If it is already in a
       block, or another payment has taken its coins there, says in which one.
@@ -50,6 +51,13 @@ pqr-wallet.
 ";
 
 const DEFAULT_PORT: u16 = 19332;
+
+/// Blocks within which a payment should be mined.
+const BLOCKS: u32 = 3;
+
+/// The highest rate that is taken from the node without asking. A faulty or lying node must not
+/// make the wallet pay whatever it likes, above all with `--yes`.
+const MAX_RATE: u64 = 100 * MIN_RATE;
 
 /// A transaction as large as a block, as text with a line end.
 const MAX_TRANSACTION_TEXT: u64 = 2 * W_MAX + 2;
@@ -273,24 +281,44 @@ fn send(
     let yes = args.flag("--yes");
     let (scheme, gap) = (args.scheme()?, gap(args)?);
     let fee = args.option("--fee")?;
+    let within = args.number("--within", BLOCKS)?;
     let old = args.option("--instead-of")?;
     let [path, to, amount] = args.files(["the wallet file", "the address", "the amount"])?;
     let atoms = |text: &str| atoms_from_text(text).ok_or(format!("{text} is not an amount"));
     let amount = atoms(&amount)?;
-    let fee = match fee {
-        Some(fee) => Fee::Atoms(atoms(&fee)?),
-        None => Fee::Lowest,
-    };
+    let fee = fee.map(|fee| atoms(&fee)).transpose()?;
     let old = old.map(|path| Payment::read(&path)).transpose()?;
     let wallet = read_wallet(&path)?;
     let to = Address::parse_for(wallet.network, &to).map_err(|e| format!("{to}: {e}"))?;
 
     let old = old.as_ref().map(|old| &old.spend);
     let found = find(node, gap, &wallet, old)?;
+    let fee = match fee {
+        Some(fee) => Fee::Atoms(fee),
+        None => Fee::Rate(fee_rate(node, within)?),
+    };
     let request = pay(&wallet, &found, &to, amount, fee, scheme, old).map_err(|e| e.to_string())?;
     let reviewed = request.review(&wallet).map_err(|e| e.to_string())?;
     sign_reviewed(&wallet, reviewed, &out, yes, input, output)?;
     submit_file(node, &out, old, output)
+}
+
+/// The rate at which a payment is mined within so many blocks, if nothing better comes.
+fn fee_rate(node: SocketAddr, blocks: u32) -> Result<u64> {
+    #[derive(Deserialize)]
+    struct Answer {
+        rate: u64,
+    }
+    let blocks = json!({ "blocks": blocks });
+    let answer: Answer = call(node, "getfeerate", blocks).map_err(|e| e.to_string())?;
+    if answer.rate > MAX_RATE {
+        return Err(format!(
+            "The node asks for more than {} times the lowest fee. If you want to pay that, name \
+             the fee with --fee.",
+            MAX_RATE / MIN_RATE
+        ));
+    }
+    Ok(answer.rate)
 }
 
 fn submit(node: SocketAddr, args: &mut Args, output: &mut dyn Write) -> Result<()> {

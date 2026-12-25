@@ -122,9 +122,8 @@ These are working defaults that Claude chose. Each can change in a release, befo
 
 ## 9. What is left
 
-1. The node tells the wallet which rate would be mined within 1, 3 and 10 blocks if nothing new came. Until then the wallet pays the [lowest rate](./wallet-format.md#6-payments).
-2. Section 7, after block sync.
-3. The file for a restart.
+1. Section 7, after block sync.
+2. The file for a restart.
 
 ## 10. Tests
 
