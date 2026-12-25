@@ -7,7 +7,8 @@ use core_types::chainwork::{block_work, ChainWork};
 use core_types::codec::{block_id, BlockHeader, NBits, Timestamp};
 use core_types::Hash32;
 use node::chain::BlockLink;
-use node::p2p::headers::{ChainEnd, HeaderRules};
+use node::p2p::header_store::HeaderStore;
+use node::p2p::headers::{ChainEnd, HeaderRules, HeaderTree};
 use node::p2p::network::Hash;
 
 pub const START: u64 = 1_800_000_000;
@@ -84,6 +85,11 @@ pub fn header(prev_hash: Hash32, timestamp: u64, n_bits: u32, salt: u8) -> Block
 
 pub fn genesis() -> BlockHeader {
     header([0; 32], START, EASY, 0)
+}
+
+/// A header tree that is on no disk.
+pub fn tree(hash: Hash) -> HeaderTree {
+    HeaderTree::open(HeaderStore::in_memory().unwrap(), genesis(), hash).unwrap()
 }
 
 /// A chain from genesis, with the IDs.

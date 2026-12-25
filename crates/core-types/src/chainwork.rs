@@ -142,8 +142,8 @@ mod kani_proofs {
 
     /// `block_work` is exact for every target, given that `div_rem` is.
     ///
-    /// Proved here: for `T` from 1 to `2^256 - 2` it divides `n = 2^256 - d` by `d = T + 1` once
-    /// and returns the quotient plus one, which is `floor((n + d) / d) = floor(2^256 / (T + 1))`.
+    /// Proved here: for `T` from 1 to `2^256 - 2` it divides `n = 2^256 - d` by `d = T + 1` and
+    /// returns the quotient plus one, which is `floor((n + d) / d) = floor(2^256 / (T + 1))`.
     #[kani::proof]
     #[kani::unwind(33)]
     #[kani::stub(U256::div_rem, any_division)]
