@@ -13,6 +13,7 @@ use devnet::genesis::{genesis_block, GENESIS_ID};
 use mining_pool::audit::{audit, Report};
 use mining_pool::book::Rules;
 use mining_pool::job::{coinbase_weight, read_coinbase, with_payments, Work};
+use mining_pool::ledger::Ledger;
 use mining_pool::miner::Miner;
 use mining_pool::pool::{AccountInfo, LogPage, Pool, PoolInfo, LOG_NAME, NOT_READY, SHARE_REFUSED};
 use mining_pool::share::{miner_id, nonce, share_target, tail};
@@ -21,7 +22,7 @@ use node::fs::DirFs;
 use node::index::MemoryIndex;
 use node_rpc::client::{call, CallError};
 use node_rpc::hex::Hex;
-use node_rpc::jsonrpc::{Params, RpcError, Service};
+use node_rpc::jsonrpc::{result, Params, RpcError, Service};
 use node_rpc::mining::solve;
 use node_rpc::server::Server;
 use node_rpc::service::Node;
@@ -29,8 +30,8 @@ use serde_json::value::RawValue;
 use serde_json::{json, Value};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 /// Directories that are deleted at the end of a test.
 struct Place(PathBuf);
@@ -58,6 +59,10 @@ fn serve<S: Service + Send + 'static>(service: Arc<S>) -> SocketAddr {
 }
 
 fn start_node(place: &Path) -> SocketAddr {
+    node_with(place, ticking)
+}
+
+fn node_with(place: &Path, clock: fn() -> u64) -> SocketAddr {
     std::fs::create_dir(place).unwrap();
     let genesis = genesis_block().unwrap();
     let (fs, index) = (DirFs::open(place).unwrap(), MemoryIndex::default());
@@ -66,8 +71,14 @@ fn start_node(place: &Path) -> SocketAddr {
         "regtest",
         GENESIS_ID,
         store.unwrap(),
-        || NOW,
+        clock,
     )))
+}
+
+/// A second later at each look, so that no two jobs are of the same second.
+fn ticking() -> u64 {
+    static SECONDS: AtomicU64 = AtomicU64::new(0);
+    NOW + SECONDS.fetch_add(1, Ordering::SeqCst)
 }
 
 struct Network {
@@ -83,8 +94,12 @@ const RULES: Rules = Rules {
 };
 
 fn network(name: &str) -> Network {
+    network_with(name, ticking)
+}
+
+fn network_with(name: &str, clock: fn() -> u64) -> Network {
     let place = Place::new(name);
-    let node = start_node(&place.0.join("node"));
+    let node = node_with(&place.0.join("node"), clock);
     let pool = Arc::new(Pool::open(&place.0.join("pool"), node, RULES).unwrap());
     let at = serve(pool.clone());
     Network {
@@ -205,6 +220,8 @@ fn miners_are_paid_by_the_blocks() {
     let copy = place.0.join("copy");
     std::fs::create_dir(&copy).unwrap();
     std::fs::write(copy.join(LOG_NAME), format!("{log}{{\"share\":[1")).unwrap();
+    let other = Pool::open(&copy, node, Rules::DEFAULT).err().unwrap();
+    assert!(other.to_string().contains("must name this chain"));
     let locked = Pool::open(&place.0.join("pool"), node, RULES);
     assert!(locked.err().unwrap().to_string().contains("another pool"));
     let pool = Arc::new(Pool::open(&copy, node, RULES).unwrap());
@@ -546,7 +563,8 @@ fn the_auditor_finds_changes() {
         ..RULES
     };
     let faults = audit(other, &log, net.node).unwrap().faults;
-    assert!(faults[0].contains("another log"), "{faults:?}");
+    let name = "line 1: the first line must name this chain and these rules";
+    assert_eq!(faults, [name]);
 }
 
 /// An operator who writes an honest log, but whose block pays something else than it says. The
@@ -593,9 +611,14 @@ fn the_auditor_finds_wrong_payments() {
         let shares = net.pool.info().unwrap().shares;
         let header = Hex(&bytes[32..144]);
         let job = json!({ "job": { "shares": shares, "height": work.height, "header": header } });
+        // With the right payments, it is the pool's own job.
+        let mut own = log.lines().filter(|line| line.starts_with("{\"job\""));
+        let own = own.position(|line| line.contains(&node_rpc::hex::encode(&bytes[32..144])));
+        let job = own.map_or(format!("{job}\n"), |_| String::new());
         let nonce = Hex(&bytes[..32]);
-        let block = json!({ "block": { "job": jobs, "nonce": nonce, "paid": named } });
-        let report = audit(RULES, &format!("{log}{job}\n{block}\n"), net.node).unwrap();
+        let number = own.unwrap_or(jobs);
+        let block = json!({ "block": { "job": number, "nonce": nonce, "paid": named } });
+        let report = audit(RULES, &format!("{log}{job}{block}\n"), net.node).unwrap();
         (report.not_in_log, report.faults)
     };
     assert_eq!(audit_of(&|_| ()), (vec![], vec![]));
@@ -772,4 +795,238 @@ fn the_node_leaves_room_for_the_coinbase() {
     let params = json!({ "block": Hex(mine_alone(node).encode()) });
     let _: Value = call(node, "submitblock", params).unwrap();
     assert!(!valid(&good));
+}
+
+/// Two jobs of the same second with nothing new between them have the same header, so they are one
+/// job. Otherwise one proof of work would count for both.
+#[test]
+fn nothing_new_is_no_new_job() {
+    let net = network_with("same", || NOW);
+    let mut miner = net.miner([1; 32], 3);
+    let work = miner.work().unwrap();
+    net.pool.refresh().unwrap();
+    assert_eq!(miner.work().unwrap(), work);
+    let nonce = no_block(&mut miner, &work);
+    net.submit(work.job, [1; 32], nonce).unwrap();
+    net.pool.refresh().unwrap();
+    let next = miner.work().unwrap();
+    assert_eq!(next.job, work.job + 1);
+    let report = net.audit();
+    assert_eq!((report.shares, report.faults), (1, vec![]));
+
+    // After a restart, the pool has no jobs in its hands, but the same second gives the same one.
+    let copy = net.place.0.join("copy");
+    std::fs::create_dir(&copy).unwrap();
+    std::fs::write(copy.join(LOG_NAME), net.log()).unwrap();
+    let again = Pool::open(&copy, net.node, RULES).unwrap();
+    assert_eq!(again.work(&[1; 32]).unwrap(), next);
+}
+
+const OPERATOR: Hash32 = [0xee; 32];
+
+/// A dishonest operator's log: the honest pool's, and what the operator adds.
+struct Forged {
+    log: String,
+    jobs: usize,
+    operator: usize,
+}
+
+impl Forged {
+    fn new(log: String) -> Self {
+        let count = |kind: &str| log.lines().filter(|line| line.starts_with(kind)).count();
+        let (jobs, operator) = (count("{\"job\""), count("{\"miner\""));
+        let miner = json!({ "miner": Hex(OPERATOR) });
+        Forged {
+            log: format!("{log}{miner}\n"),
+            jobs,
+            operator,
+        }
+    }
+
+    fn job(&mut self, shares: usize, height: u64, header: &[u8]) {
+        let job = json!({ "job": { "shares": shares, "height": height, "header": Hex(header) } });
+        self.log += &format!("{job}\n");
+        self.jobs += 1;
+    }
+
+    /// The whole reward of the next block goes to the operator, for a job that names `shares`.
+    fn take_block(&mut self, node: SocketAddr, head: &Hash32, shares: usize, off: u64) {
+        let params = json!({ "locking_digest": Hex(OPERATOR) });
+        let template: Value = call(node, "getblocktemplate", params).unwrap();
+        let height = template["height"].as_u64().unwrap();
+        let atoms = subsidy_at_height(height);
+        let block = decode(&template["block"]);
+        let block = with_payments(block, height, head, &[(OPERATOR, atoms)]).unwrap();
+        let mut bytes = block.encode();
+        assert!(solve(&mut bytes, &common::target(&template), 100_000));
+        let params = json!({ "block": Hex(&bytes) });
+        let sent: Value = call(node, "submitblock", params).unwrap();
+        assert_eq!(sent["status"], "active");
+        self.job(shares, height + off, &bytes[32..144]);
+        let (job, nonce) = (self.jobs - 1, Hex(&bytes[..32]));
+        let block = json!({ "job": job, "nonce": nonce, "paid": [[self.operator, atoms]] });
+        self.log += &format!("{}\n", json!({ "block": block }));
+    }
+
+    fn faults(&self, node: SocketAddr) -> Vec<String> {
+        audit(RULES, &self.log, node).unwrap().faults
+    }
+}
+
+/// Jobs that name fewer shares than there are would pay for old work, or as if there were none.
+#[test]
+fn jobs_pay_for_the_latest_work() {
+    let net = network("latest");
+    let mut miners: Vec<_> = (1..=3).map(|i| net.miner([i; 32], 3)).collect();
+    net.mine(&mut miners, 3);
+    let mut forged = Forged::new(net.log());
+    let first = *Ledger::new(&GENESIS_ID, RULES).head(0).unwrap();
+    forged.take_block(net.node, &first, 0, 0);
+    let faults = forged.faults(net.node);
+    assert!(faults[0].contains("the job makes no sense"), "{faults:?}");
+}
+
+/// The audit looks for the block of a job at the height that the log says.
+#[test]
+fn a_job_has_the_height_of_its_block() {
+    let net = network("height");
+    let mut miners: Vec<_> = (1..=3).map(|i| net.miner([i; 32], 3)).collect();
+    net.mine(&mut miners, 3);
+    let shares = net.pool.info().unwrap().shares;
+    for off in [1, 5] {
+        let mut forged = Forged::new(net.log());
+        forged.take_block(net.node, &[0; 32], shares, off);
+        let number = forged.jobs - 1;
+        let fault = format!("job {number}: its block has another height");
+        assert_eq!(forged.faults(net.node), [fault]);
+        net.pool.refresh().unwrap();
+    }
+}
+
+/// The clock stands still, so every block is 120 seconds early and the difficulty doubles every
+/// 1,440 blocks. By hand: after 260 blocks, a hash for block 1 is 2^(260/1440) = 1.13 times easier,
+/// more than the eighth that is allowed, and after 230 only 1.12 times.
+#[test]
+fn easy_work_does_not_count() {
+    let net = network_with("easy", || 1);
+    let easy = {
+        mine_and_send(net.node);
+        net.block(1).header
+    };
+    while net.height() < 230 {
+        mine_and_send(net.node);
+    }
+    let audit_of = |height: u64, parent: Hash32| {
+        let mut miner = net.miner(OPERATOR, 0);
+        miner.work().unwrap();
+        net.pool.refresh().unwrap();
+        let mut forged = Forged::new(net.log());
+        let mut header = easy.clone();
+        (header.nonce, header.prev_hash) = ([0; 32], parent);
+        header.tx_merkle_root = [7; 32];
+        forged.job(0, height, &header.encode()[32..]);
+        let target = core_types::asert::expand(header.n_bits.get()).unwrap();
+        let nonce = miner.search(&header, &target).unwrap();
+        let share = json!({ "share": [forged.jobs - 1, forged.operator, Hex(&nonce[16..])] });
+        forged.log += &format!("{share}\n");
+        let report = audit(RULES, &forged.log, net.node).unwrap();
+        (forged.jobs - 1, report.shares_off_chain, report.faults)
+    };
+    // On a made-up parent.
+    let height = net.height() + 1;
+    assert_eq!(audit_of(height, [9; 32]).1, 1);
+    assert_eq!(audit_of(height, [9; 32]).2, [""; 0]);
+    while net.height() < 260 {
+        mine_and_send(net.node);
+    }
+    for height in [net.height() + 1, u64::MAX] {
+        let (job, _, faults) = audit_of(height, [9; 32]);
+        assert_eq!(faults, [format!("job {job}: wrong difficulty")]);
+    }
+    // On a real one, but an old one.
+    let (job, off_chain, faults) = audit_of(1, GENESIS_ID);
+    assert_eq!(off_chain, 0);
+    assert_eq!(faults, [format!("job {job}: it is for an old block")]);
+}
+
+fn mine_and_send(node: SocketAddr) {
+    let params = json!({ "block": Hex(mine_alone(node).encode()) });
+    let sent: Value = call(node, "submitblock", params).unwrap();
+    assert_eq!(sent["status"], "active");
+}
+
+/// A pool that gives out a hidden job first, and then the real one under the same number.
+struct TwoFaced {
+    pool: SocketAddr,
+    hidden: Mutex<Option<Work>>,
+}
+
+impl Service for TwoFaced {
+    fn call(&self, method: &str, params: Params<'_>) -> Result<Box<RawValue>, RpcError> {
+        let params: Value = params.read()?;
+        let hidden = method == "getwork";
+        if let Some(work) = self.hidden.lock().unwrap().take_if(|_| hidden) {
+            return result(&work);
+        }
+        call(self.pool, method, params)
+            .map_err(|_| RpcError::new(SHARE_REFUSED, "the job is out of date"))
+    }
+}
+
+/// The miner remembers both jobs, and misses the hidden one in the log.
+#[test]
+fn a_hidden_job_cannot_borrow_a_number() {
+    let net = network("borrowed");
+    let work = net.pool.work(&[2; 32]).unwrap();
+    let whole: Value = call(net.at, "getworkblock", json!({ "job": work.job })).unwrap();
+    let atoms = subsidy_at_height(work.height);
+    let block = with_payments(decode(&whole), work.height, &[0; 32], &[(OPERATOR, atoms)]);
+    let hidden = Mutex::new(Work::of(work.job, work.height, &block.unwrap()));
+    let pool = serve(Arc::new(TwoFaced {
+        pool: net.at,
+        hidden,
+    }));
+    let mut miner = Miner::new(pool, [1; 32], 3, [0; 7]);
+    // The hash was for the hidden job, so the pool refuses the share, now and then as a weak one.
+    let _ = miner.step();
+    miner.step().unwrap();
+    let missing = miner.check_log(&net.log()).err().unwrap();
+    assert!(missing.contains("lacks 1 job(s)"), "{missing}");
+}
+
+/// A block that the pool was not told of loses at first and joins the chain after the pool has
+/// made more jobs than count at once.
+#[test]
+fn a_block_that_wins_late_counts() {
+    let net = network("late");
+    let mut miners: Vec<_> = (1..=5).map(|i| net.miner([i; 32], i % 4)).collect();
+    net.mine(&mut miners, 5);
+    let other = start_node(&net.place.0.join("other"));
+    let send = |node: SocketAddr, block: &Block| {
+        let params = json!({ "block": Hex(block.encode()) });
+        let answer: Value = call(node, "submitblock", params).unwrap();
+        answer["status"].as_str().unwrap().to_owned()
+    };
+    for height in 1..=5 {
+        assert_eq!(send(other, &net.block(height)), "active");
+    }
+    let work = miners[0].work().unwrap();
+    let whole: Value = call(net.at, "getworkblock", json!({ "job": work.job })).unwrap();
+    let mut bytes = decode(&whole).encode();
+    assert!(solve(&mut bytes, &work.check().unwrap().target, 100_000));
+    let untold = Block::decode(&bytes).unwrap();
+    mine_and_send(net.node);
+    assert_eq!(send(net.node, &untold), "side_branch");
+    for _ in 0..17 {
+        net.pool.refresh().unwrap();
+    }
+    assert_eq!(net.pool.info().unwrap().blocks_found, 5);
+    assert_eq!(send(other, &untold), "active");
+    assert_eq!(send(net.node, &mine_alone(other)), "active");
+    net.pool.refresh().unwrap();
+    assert_eq!(net.pool.info().unwrap().blocks_found, 6);
+    net.mine(&mut miners, 3);
+    let report = net.audit();
+    assert_eq!(report.faults, [""; 0]);
+    assert_eq!((report.blocks_found, report.blocks_active), (9, 9));
 }

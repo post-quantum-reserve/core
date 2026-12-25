@@ -93,6 +93,8 @@ struct State {
     parent: Hash32,
     /// For each found block, whether it was in the active chain below `parent`.
     active: Vec<bool>,
+    /// Blocks of the chain that were compared with the jobs, as were those below them.
+    compared: BTreeSet<(u64, Hash32)>,
     /// Found blocks that the node has not answered for.
     unsent: Vec<Vec<u8>>,
     /// Who asked for work first. Paid while there are no shares.
@@ -122,6 +124,7 @@ struct ChainSpec {
 
 #[derive(Deserialize)]
 struct BlockAt {
+    id: Hex<Hash32>,
     block: Hex<Vec<u8>>,
 }
 
@@ -280,7 +283,8 @@ impl Pool {
         let mut ledger = Ledger::new(&spec.genesis_id.0, rules);
         std::fs::create_dir_all(directory)?;
         let journal = Journal::open(&directory.join(LOG_NAME), &mut ledger)?;
-        Ok(Pool {
+        let new = journal.length() == 0;
+        let pool = Pool {
             node,
             network: spec.network,
             genesis_id: spec.genesis_id.0,
@@ -290,12 +294,18 @@ impl Pool {
                 live: BTreeMap::new(),
                 parent: [0; 32],
                 active: Vec::new(),
+                compared: BTreeSet::new(),
                 unsent: Vec::new(),
                 first: None,
                 broken: false,
             }),
             making: Mutex::new(()),
-        })
+        };
+        if new {
+            let genesis_id = spec.genesis_id;
+            pool.state()?.record(&Entry::Pool { genesis_id, rules })?;
+        }
+        Ok(pool)
     }
 
     fn state(&self) -> Result<MutexGuard<'_, State>, PoolError> {
@@ -342,12 +352,13 @@ impl Pool {
             "coinbase_weight": coinbase_weight(payees),
         });
         let template: Template = call(self.node, "getblocktemplate", params)?;
-        self.adopt_blocks(&template)?;
+        let compared = self.adopt_blocks(&template)?;
         let active = self.active_blocks(&template)?;
         let info: ChainInfo = call(self.node, "getchaininfo", json!({}))?;
         if info.tip.0 != template.parent.0 {
             return Ok(Tried::NewTip);
         }
+        self.state()?.compared.extend(compared);
 
         let (height, reward) = (template.height, template.reward_atoms);
         let (payments, head) = {
@@ -387,66 +398,79 @@ impl Pool {
         }
 
         let mut state = self.state()?;
-        let job = u32::try_from(state.ledger.jobs().len());
-        let job = job.map_err(|_| PoolError::Other("there are too many jobs"))?;
+        // If nothing is new since a job of the same second, it is that job again.
+        let known = state.ledger.job_of(&pow_context(&sha3, &block.header));
+        let next = u32::try_from(state.ledger.jobs().len());
+        let next = next.map_err(|_| PoolError::Other("there are too many jobs"))?;
+        let job = known.unwrap_or(next);
         let work = Work::of(job, height, &block);
         let work = work.ok_or(PoolError::Other("the job has no coinbase"))?;
-        state.record(&Entry::Job {
-            shares,
-            height,
-            header: work.header.clone(),
-        })?;
+        if known.is_none() {
+            state.record(&Entry::Job {
+                shares,
+                height,
+                header: work.header.clone(),
+            })?;
+        }
         // The block commits to the shares so far, so they must not get lost any more.
         state.sync()?;
         if state.parent != template.parent.0 {
             state.live.clear();
             state.parent = template.parent.0;
         }
-        while state.live.len() >= LIVE_JOBS {
-            state.live.pop_first();
-        }
         state.active = active;
         state.live.insert(job, Live { block, work });
+        while state.live.len() > LIVE_JOBS {
+            state.live.pop_first();
+        }
         Ok(Tried::Done)
     }
 
-    /// Records blocks of the last jobs that are in the chain without a share. A miner can send a
+    /// Records blocks of the pool's jobs that are in the chain without a share. A miner can send a
     /// block to the network itself. Its payments are real, so the balances must know them.
-    fn adopt_blocks(&self, template: &Template) -> Result<(), PoolError> {
+    ///
+    /// Looks from the tip down to the first block that an earlier call has seen, because such a
+    /// block can also lose at first and join the chain later. Returns what it has compared.
+    fn adopt_blocks(&self, template: &Template) -> Result<Vec<(u64, Hash32)>, PoolError> {
+        let mut compared = Vec::new();
         let heights: BTreeSet<u64> = {
-            let state = self.state()?;
+            let mut state = self.state()?;
             if state.parent == template.parent.0 {
-                return Ok(());
+                return Ok(compared);
             }
-            let latest = state.ledger.jobs().iter().rev().take(LIVE_JOBS);
-            latest.map(|job| job.height).collect()
+            let lowest = template.height.saturating_sub(SETTLED_DEPTH);
+            state.compared.retain(|(height, _)| *height >= lowest);
+            let heights = state.ledger.jobs().iter().map(|job| job.height);
+            heights
+                .filter(|height| (lowest..template.height).contains(height))
+                .collect()
         };
-        for height in heights {
+        for height in heights.into_iter().rev() {
             let params = json!({ "height": height });
             let Some(at) = call::<Option<BlockAt>>(self.node, "getblock", params)? else {
                 continue;
             };
+            if self.state()?.compared.contains(&(height, at.id.0)) {
+                break;
+            }
+            compared.push((height, at.id.0));
             let block = Block::decode(&at.block.0);
             let block = block.map_err(|_| PoolError::Other("the node's block does not decode"))?;
             let context = pow_context(&sha3, &block.header);
             let id = block_id(&sha3, &block.header);
 
             let mut state = self.state()?;
-            let mut jobs = state
-                .ledger
-                .jobs()
-                .iter()
-                .rposition(|j| j.context == context);
+            let mut jobs = state.ledger.job_of(&context);
             if state.ledger.book().found().iter().any(|f| f.id == id) {
                 jobs = None;
             }
             let first = block.txs.as_slice().first();
             let coinbase = first.and_then(|tx| read_coinbase(tx.base()));
             if let (Some(job), Some((payments, _))) = (jobs, coinbase) {
-                state.add_block(job as u32, &block.header.nonce, &payments)?;
+                state.add_block(job, &block.header.nonce, &payments)?;
             }
         }
-        Ok(())
+        Ok(compared)
     }
 
     /// Asks the node which of the found blocks are in the active chain.

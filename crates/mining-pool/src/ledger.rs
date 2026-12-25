@@ -28,6 +28,11 @@ pub const LIVE_JOBS: usize = 16;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase", deny_unknown_fields)]
 pub enum Entry {
+    /// The first line, and only that one: the chain, and what the pool promises.
+    Pool {
+        genesis_id: Hex<Hash32>,
+        rules: Rules,
+    },
     /// A new miner, by the locking digest that it is paid at. The first one has number 0.
     Miner(Hex<Hash32>),
     /// A block to mine, which pays for the first `shares` shares.
@@ -50,14 +55,18 @@ pub enum Entry {
 /// Why an entry does not belong into the log.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fault {
+    /// The first line names another chain or other rules, or an entry comes before or after it that
+    /// must not.
+    Name,
     RepeatedMiner,
     UnknownMiner,
     UnknownJob,
-    /// The header does not decode, or the job pays for shares that do not exist.
+    /// The header does not decode, or the job pays for shares that do not exist, or leaves out some
+    /// that came before the last job.
     BadJob,
     /// The level is above the pool's limit, or too high for the target.
     Level,
-    /// Newer jobs have replaced this one.
+    /// Newer jobs have replaced this one, or the newest one has another parent.
     Stale,
     Repeated,
     /// The hash is above the share target.
@@ -69,6 +78,7 @@ pub enum Fault {
 impl fmt::Display for Fault {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
+            Fault::Name => "the first line must name this chain and these rules",
             Fault::RepeatedMiner => "the miner is already in the log",
             Fault::UnknownMiner => "there is no such miner",
             Fault::UnknownJob => "there is no such job",
@@ -92,15 +102,23 @@ pub struct Job {
     /// `pow_context` of the header. It is the same for every nonce, so it names the job.
     pub context: Hash32,
     target: U256,
-    seen: BTreeSet<(Miner, Tail)>,
+    /// The nonces that were counted.
+    seen: BTreeSet<Hash32>,
 }
 
 pub struct Ledger {
     pub rules: Rules,
+    genesis_id: Hash32,
+    /// Whether the first line was there.
+    named: bool,
     book: Book,
     miners: Vec<Hash32>,
     numbers: HashMap<Hash32, Miner>,
     jobs: Vec<Job>,
+    /// The job of each `pow_context`.
+    numbers_of_jobs: HashMap<Hash32, u32>,
+    /// How many shares there were when the last job was added.
+    before_job: usize,
     /// The head after each number of shares.
     heads: Vec<Hash32>,
 }
@@ -124,10 +142,14 @@ impl Ledger {
     pub fn new(genesis_id: &Hash32, rules: Rules) -> Self {
         Ledger {
             rules,
+            genesis_id: *genesis_id,
+            named: false,
             book: Book::default(),
             miners: Vec::new(),
             numbers: HashMap::new(),
             jobs: Vec::new(),
+            numbers_of_jobs: HashMap::new(),
+            before_job: 0,
             heads: vec![first_head(genesis_id, &rules)],
         }
     }
@@ -157,6 +179,11 @@ impl Ledger {
         self.heads.get(shares)
     }
 
+    /// The number of the job with this `pow_context`.
+    pub fn job_of(&self, context: &Hash32) -> Option<u32> {
+        self.numbers_of_jobs.get(context).copied()
+    }
+
     /// The digest after each number of shares.
     pub fn heads(&self) -> &[Hash32] {
         &self.heads
@@ -171,7 +198,8 @@ impl Ledger {
         tail: &Tail,
     ) -> Result<(BlockHeader, bool), Fault> {
         let found = self.jobs.get(job as usize).ok_or(Fault::UnknownJob)?;
-        if job as usize + LIVE_JOBS < self.jobs.len() {
+        let newest = self.jobs.last().map(|job| job.header.prev_hash);
+        if job as usize + LIVE_JOBS < self.jobs.len() || newest != Some(found.header.prev_hash) {
             return Err(Fault::Stale);
         }
         let level = level(tail);
@@ -179,14 +207,13 @@ impl Ledger {
             return Err(Fault::Level);
         }
         let target = share_target(&found.target, level).ok_or(Fault::Level)?;
-        let known = self.number(payee);
-        if known.is_some_and(|miner| found.seen.contains(&(miner, *tail))) {
-            return Err(Fault::Repeated);
-        }
         let header = BlockHeader {
             nonce: nonce(payee, tail),
             ..found.header.clone()
         };
+        if found.seen.contains(&header.nonce) {
+            return Err(Fault::Repeated);
+        }
         let hash = U256::from_be_bytes(&pow_hash(&sha3, &blake3, &header));
         if hash > target {
             return Err(Fault::TooWeak);
@@ -196,7 +223,16 @@ impl Ledger {
 
     /// Checks the next entry and adds it. After an error, the ledger is as before.
     pub fn apply(&mut self, entry: &Entry) -> Result<(), Fault> {
+        if self.named == matches!(entry, Entry::Pool { .. }) {
+            return Err(Fault::Name);
+        }
         match entry {
+            Entry::Pool { genesis_id, rules } => {
+                if (genesis_id.0, rules) != (self.genesis_id, &self.rules) {
+                    return Err(Fault::Name);
+                }
+                self.named = true;
+            }
             Entry::Miner(payee) => {
                 if self.numbers.contains_key(&payee.0) {
                     return Err(Fault::RepeatedMiner);
@@ -213,11 +249,22 @@ impl Ledger {
                 let bytes = [&[0; 32][..], &header.0].concat();
                 let header = BlockHeader::decode(&bytes).map_err(|_| Fault::BadJob)?;
                 let target = expand(header.n_bits.get()).ok_or(Fault::BadJob)?;
-                if *shares > self.book.shares() || *height == 0 {
+                // A job is made after the one before it, so it knows all shares that came before
+                // that one. Without this, a pool could go on paying for old work.
+                let known = self.before_job..=self.book.shares();
+                if !known.contains(shares) || *height == 0 {
                     return Err(Fault::BadJob);
                 }
+                let context = pow_context(&sha3, &header);
+                // With the same header under two numbers, one proof of work would count twice.
+                if self.numbers_of_jobs.contains_key(&context) {
+                    return Err(Fault::Repeated);
+                }
+                let number = u32::try_from(self.jobs.len()).map_err(|_| Fault::BadJob)?;
+                self.numbers_of_jobs.insert(context, number);
+                self.before_job = self.book.shares();
                 self.jobs.push(Job {
-                    context: pow_context(&sha3, &header),
+                    context,
                     shares: *shares,
                     height: *height,
                     header,
@@ -237,7 +284,7 @@ impl Ledger {
                 data.extend_from_slice(&header.nonce);
                 data.extend_from_slice(&payee);
                 self.heads.push(sha3(TAG_LOG, &data));
-                self.jobs[*job as usize].seen.insert((*miner, *tail));
+                self.jobs[*job as usize].seen.insert(header.nonce);
                 self.book.add_share(*miner, units(level(tail)));
             }
             Entry::Block { job, nonce, paid } => {

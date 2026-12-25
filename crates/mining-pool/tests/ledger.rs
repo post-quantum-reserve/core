@@ -2,7 +2,7 @@
 //! dishonest pool would not make them.
 
 use core_types::block::pow_hash;
-use core_types::codec::{Block, BlockHeader, Wire, MAX_SUPPLY_ATOMS};
+use core_types::codec::{Block, BlockHeader, Timestamp, Wire, MAX_SUPPLY_ATOMS};
 use core_types::u256::U256;
 use core_types::Hash32;
 use devnet::genesis::genesis_block;
@@ -23,7 +23,7 @@ fn header(number: u8) -> BlockHeader {
     let genesis = Block::decode(&genesis_block().unwrap()).unwrap();
     let mut header = genesis.header;
     header.nonce = [0; 32];
-    header.prev_hash = [number; 32];
+    header.timestamp = Timestamp::new(u64::from(number)).unwrap();
     header
 }
 
@@ -56,8 +56,27 @@ fn share(number: u8, tail: Tail) -> Entry {
     Entry::Share(u32::from(number), 0, Hex(tail))
 }
 
+fn name(genesis_id: Hash32, rules: Rules) -> Entry {
+    let genesis_id = Hex(genesis_id);
+    Entry::Pool { genesis_id, rules }
+}
+
+/// The first line says whose log it is, so an old one cannot be continued with other rules.
+#[test]
+fn the_first_line() {
+    let mut ledger = Ledger::new(&[9; 32], RULES);
+    assert_eq!(ledger.apply(&Entry::Miner(Hex(PAYEE))), Err(Fault::Name));
+    let wrong = name([9; 32], Rules::DEFAULT);
+    assert_eq!(ledger.apply(&wrong), Err(Fault::Name));
+    assert_eq!(ledger.apply(&name([8; 32], RULES)), Err(Fault::Name));
+    ledger.apply(&name([9; 32], RULES)).unwrap();
+    assert_eq!(ledger.apply(&name([9; 32], RULES)), Err(Fault::Name));
+    ledger.apply(&Entry::Miner(Hex(PAYEE))).unwrap();
+}
+
 fn ledger() -> Ledger {
     let mut ledger = Ledger::new(&[9; 32], RULES);
+    ledger.apply(&name([9; 32], RULES)).unwrap();
     ledger.apply(&Entry::Miner(Hex(PAYEE))).unwrap();
     ledger.apply(&Entry::Miner(Hex([2; 32]))).unwrap();
     ledger.apply(&job(0, 0, 1)).unwrap();
@@ -74,7 +93,34 @@ fn jobs_and_miners() {
     assert_eq!(ledger.apply(&job(1, 0, 0)), Err(Fault::BadJob));
     ledger.apply(&share(0, work(0, 0, None))).unwrap();
     assert_eq!(ledger.apply(&job(1, 2, 1)), Err(Fault::BadJob));
-    ledger.apply(&job(1, 1, 1)).unwrap();
+    // It can come while the job is made, so the job need not have it.
+    ledger.apply(&job(1, 0, 1)).unwrap();
+    // The next job must.
+    assert_eq!(ledger.apply(&job(2, 0, 1)), Err(Fault::BadJob));
+    ledger.apply(&job(2, 1, 1)).unwrap();
+    // The same header again, under another number.
+    for number in 0..3 {
+        assert_eq!(ledger.apply(&job(number, 1, 1)), Err(Fault::Repeated));
+    }
+    assert_eq!(ledger.jobs().len(), 3);
+}
+
+/// Work for an old tip does not count.
+#[test]
+fn a_new_parent_ends_the_older_jobs() {
+    let mut ledger = ledger();
+    let mut next = header(1);
+    next.prev_hash = [7; 32];
+    let tail = work(0, 0, None);
+    ledger.apply(&job(1, 0, 1)).unwrap();
+    let rest = Hex(next.encode()[32..].try_into().unwrap());
+    let next = Entry::Job {
+        shares: 0,
+        height: 2,
+        header: rest,
+    };
+    ledger.apply(&next).unwrap();
+    assert_eq!(ledger.apply(&share(0, tail)), Err(Fault::Stale));
 }
 
 /// A share counts for the 16 latest jobs, once, and up to the highest level of the rules.

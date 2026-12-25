@@ -4,13 +4,16 @@ use crate::book::{split, Miner, Rules};
 use crate::job::read_coinbase;
 use crate::journal::parse;
 use crate::ledger::{Entry as LogEntry, Job, Ledger};
+use core_types::asert::expand;
 use core_types::block::expected_n_bits;
 use core_types::codec::{pow_context, BaseTx, Block, BlockHeader, Wire};
 use core_types::emission::subsidy_at_height;
+use core_types::u256::U256;
 use core_types::Hash32;
 use node::rules::sha3;
 use node_rpc::client::{call, CallError};
 use node_rpc::hex::Hex;
+use serde::de::IgnoredAny;
 use serde::Deserialize;
 use serde_json::json;
 use std::collections::btree_map::Entry;
@@ -21,7 +24,8 @@ use std::net::SocketAddr;
 #[derive(Debug, Default)]
 pub struct Report {
     pub shares: usize,
-    /// Shares on parents that are not in the auditor's chain. Their difficulty cannot be checked.
+    /// Shares on parents that are not in the auditor's chain. Their difficulty can only be
+    /// compared with the chain's at about the same height.
     pub shares_off_chain: usize,
     pub blocks_found: usize,
     /// Those in the auditor's chain.
@@ -32,6 +36,14 @@ pub struct Report {
     /// Payee, and credit or negative advance, without the zeros.
     pub balances: Vec<(Hash32, i64)>,
     pub faults: Vec<String>,
+}
+
+/// A reorganization can bring a pool to a lower height, but never by this much.
+const DEEPEST_STEP: u64 = 100;
+
+#[derive(Deserialize)]
+struct ChainInfo {
+    height: u64,
 }
 
 #[derive(Deserialize)]
@@ -51,6 +63,8 @@ struct ChainBlock {
 /// The auditor's chain. It asks its node once for each block.
 struct Chain {
     node: SocketAddr,
+    /// The height of its tip when the audit began.
+    height: u64,
     known: BTreeMap<u64, Option<ChainBlock>>,
 }
 
@@ -76,19 +90,45 @@ impl Chain {
         Ok(self.known.get(&height).and_then(Option::as_ref))
     }
 
-    /// Whether a job has the right difficulty, or `None` if its parent is not in the active chain.
-    fn difficulty(&mut self, genesis: &BlockHeader, job: &Job) -> Result<Option<bool>, CallError> {
+    /// Whether a job's parent is in the active chain, but not where the job says.
+    fn at_another_height(&mut self, job: &Job) -> Result<bool, CallError> {
         let parent = self.block(job.height - 1)?;
-        let parent = parent.filter(|parent| parent.id == job.header.prev_hash);
-        Ok(parent.map(|parent| {
-            let expected = expected_n_bits(
+        if parent.is_some_and(|parent| parent.id == job.header.prev_hash) {
+            return Ok(false);
+        }
+        let params = json!({ "block_id": Hex(job.header.prev_hash) });
+        let work: Option<IgnoredAny> = call(self.node, "getworkabove", params)?;
+        Ok(work.is_some())
+    }
+
+    /// The target after the active block below `height`, or after the tip if that is lower.
+    fn target(&mut self, genesis: &BlockHeader, height: u64) -> Result<Option<U256>, CallError> {
+        let below = self.height.min(height - 1);
+        let parent = self.block(below)?;
+        let n_bits = parent.and_then(|parent| {
+            expected_n_bits(
                 genesis.n_bits.get(),
                 genesis.timestamp.get(),
                 parent.header.timestamp.get(),
-                job.height,
-            );
-            expected == Some(job.header.n_bits.get())
-        }))
+                below + 1,
+            )
+        });
+        Ok(n_bits.and_then(expand))
+    }
+
+    /// Whether a job has the right difficulty, and whether its parent is in the active chain. If it
+    /// is not, its time is unknown. Block times differ between branches, by up to two hours at the
+    /// tip, and make targets differ by 3%. An eighth allows for eight hours.
+    fn difficulty(&mut self, genesis: &BlockHeader, job: &Job) -> Result<(bool, bool), CallError> {
+        let parent = self.block(job.height - 1)?;
+        let active = parent.is_some_and(|parent| parent.id == job.header.prev_hash);
+        let expected = self.target(genesis, job.height)?;
+        let own = expand(job.header.n_bits.get());
+        let right = expected.zip(own).is_some_and(|(expected, own)| {
+            let limit = expected.checked_add(&expected.shr(3));
+            own == expected || !active && limit.is_some_and(|limit| own <= limit)
+        });
+        Ok((right, active))
     }
 }
 
@@ -96,7 +136,12 @@ impl Chain {
 pub fn audit(rules: Rules, lines: &str, node: SocketAddr) -> Result<Report, CallError> {
     let mut report = Report::default();
     let known = BTreeMap::new();
-    let mut chain = Chain { node, known };
+    let info: ChainInfo = call(node, "getchaininfo", json!({}))?;
+    let mut chain = Chain {
+        node,
+        height: info.height,
+        known,
+    };
     let genesis = chain.block(0)?.cloned();
     let genesis = genesis.ok_or(CallError::Connection("the node has no genesis".into()))?;
     if !rules.sound() {
@@ -125,14 +170,31 @@ pub fn audit(rules: Rules, lines: &str, node: SocketAddr) -> Result<Report, Call
     report.shares = book.shares();
     report.blocks_found = book.found().len();
 
+    let mut parents = BTreeSet::new();
+    let mut highest = 0;
+    for (number, job) in ledger.jobs().iter().enumerate() {
+        // The checks below look for a job's block at its height.
+        if parents.insert((job.header.prev_hash, job.height)) && chain.at_another_height(job)? {
+            let fault = format!("job {number}: its block has another height");
+            report.faults.push(fault);
+        }
+        // Work on an old block can be much easier than work on the tip.
+        if job.height.saturating_add(DEEPEST_STEP) < highest {
+            let fault = format!("job {number}: it is for an old block");
+            report.faults.push(fault);
+        }
+        highest = highest.max(job.height);
+    }
+
     for (&number, &shares) in &shares_of {
-        match chain.difficulty(&genesis.header, &ledger.jobs()[number as usize])? {
-            Some(true) => {}
-            Some(false) => {
-                let fault = format!("job {number}: wrong difficulty");
-                report.faults.push(fault);
-            }
-            None => report.shares_off_chain += shares,
+        let job = &ledger.jobs()[number as usize];
+        let (right, active) = chain.difficulty(&genesis.header, job)?;
+        if !right {
+            let fault = format!("job {number}: wrong difficulty");
+            report.faults.push(fault);
+        }
+        if !active {
+            report.shares_off_chain += shares;
         }
     }
 

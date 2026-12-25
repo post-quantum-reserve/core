@@ -16,7 +16,7 @@ use node::rules::{blake3, sha3};
 use node_rpc::client::{call, CallError};
 use node_rpc::hex::Hex;
 use serde_json::json;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::net::SocketAddr;
 
 /// Hashes for one share. The test network needs 15 for a whole block.
@@ -31,7 +31,7 @@ pub struct Miner {
     pub machine: [u8; 7],
     counter: u64,
     /// What the pool asked for and accepted. [`Miner::check_log`] looks for it.
-    jobs: BTreeMap<u32, HeaderRest>,
+    jobs: BTreeSet<(u32, HeaderRest)>,
     shares: BTreeSet<(u32, Tail)>,
 }
 
@@ -43,7 +43,7 @@ impl Miner {
             level,
             machine,
             counter: 0,
-            jobs: BTreeMap::new(),
+            jobs: BTreeSet::new(),
             shares: BTreeSet::new(),
         }
     }
@@ -62,7 +62,8 @@ impl Miner {
             .map_err(|e| format!("the pool's job is wrong: {e}"))?;
         let found = self.search(&checked.header, &checked.target);
         let nonce = found.ok_or("the target is too hard for this test miner")?;
-        self.jobs.insert(work.job, work.header.0);
+        // A pool could give out two jobs under one number, so both are kept.
+        self.jobs.insert((work.job, work.header.0));
         let share = json!({
             "job": work.job,
             "locking_digest": Hex(self.payee),
@@ -83,9 +84,7 @@ impl Miner {
             match parse(line).map_err(|e| format!("the pool's log: {e}"))? {
                 Entry::Miner(payee) => payees.push(payee.0),
                 Entry::Job { header, .. } => {
-                    if jobs.get(&number) == Some(&header.0) {
-                        jobs.remove(&number);
-                    }
+                    jobs.remove(&(number, header.0));
                     number += 1;
                 }
                 Entry::Share(job, miner, tail) => {
@@ -93,7 +92,7 @@ impl Miner {
                         shares.remove(&(job, tail.0));
                     }
                 }
-                Entry::Block { .. } => {}
+                Entry::Pool { .. } | Entry::Block { .. } => {}
             }
         }
         if jobs.is_empty() && shares.is_empty() {
