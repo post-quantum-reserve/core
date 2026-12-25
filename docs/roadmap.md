@@ -1,12 +1,12 @@
 # L1 roadmap to Mainnet
 
-Status as of 2026-12-23 (`main` at `9a143f4`), from the files on `main` and the open issues and pull requests. This page records state and order. It decides nothing: rules live in [`ARCHITECTURE.md`](../ARCHITECTURE.md), the [wave 2 specification](../rfcs/specs/wave2-tier1-consensus.md) and the [Constitution](../CONSTITUTION.md). The Aegis phone verifier is a separate product with its own [roadmap](../aegis/roadmap.md). PR heads move with each review round, so the tables give exit gates rather than commit hashes. The gates decided on 23 and 24 December and the [testnet work list](#testnet-work-list) were updated on 2026-12-24.
+Status as of 2026-12-23 (`main` at `9a143f4`; the specifications in §1 as of 2026-12-25), from the files on `main` and the open issues and pull requests. This page records state and order. It decides nothing: rules live in [`ARCHITECTURE.md`](../ARCHITECTURE.md), the [wave 2 specification](../rfcs/specs/wave2-tier1-consensus.md) and the [Constitution](../CONSTITUTION.md). The Aegis phone verifier is a separate product with its own [roadmap](../aegis/roadmap.md). PR heads move with each review round, so the tables give exit gates rather than commit hashes. The gates decided on 23 and 24 December and the [testnet work list](#testnet-work-list) were updated on 2026-12-24.
 
-Testnet v0 needs seven locked Lean specifications and a node that validates blocks, which does not exist yet. Three specifications are locked and proved (DomainMerkle, AsertSpec, EmissionSpec), and none is admitted yet. The node's foundations and storage (slices N0 and N2) are on `main`. The critical path runs through the wire codec (#87, PR #427), then SpendSpec, then `crates/node` (#86). Everything after Testnet v0 is specified in outline only.
+Testnet v0 needs seven locked Lean specifications and a node that validates blocks, which does not exist yet. All seven are locked and proved (DomainMerkle, CodecSpec, AsertSpec, ChainSpec, WeightSpec, SpendSpec, EmissionSpec), and none is admitted yet. ChainSpec still lacks its genesis and `prev_hash` statements. The node's foundations and storage (slices N0 and N2) are on `main`. The critical path runs through admission, then `crates/node` (#86). Everything after Testnet v0 is specified in outline only.
 
 ```mermaid
 flowchart TD
-    A["1. Admit consensus rules (ARCHITECTURE §8)<br/>Specified, not yet admitted: DomainMerkle, AsertSpec, EmissionSpec, ChainSpec (no genesis)<br/>Done: BLAKE3 and SLH-DSA §8(b)<br/>Open PR: CodecSpec #427<br/>No spec on main: WeightSpec, SpendSpec"]
+    A["1. Admit consensus rules (ARCHITECTURE §8)<br/>Specified, not yet admitted: DomainMerkle, CodecSpec, AsertSpec, ChainSpec (no genesis), WeightSpec, SpendSpec, EmissionSpec<br/>Done: BLAKE3 and SLH-DSA §8(b)"]
     B["2. Build crates/node (#86) in slices N0–N4<br/>N0 and N2 done"]
     G1{{"Testnet v0 launch"}}
     C["3. Close the pre-Mainnet gates<br/>Emission sign-off, coin types, shared-signature decision,<br/>GPU miner and pool,<br/>Rust rule code proved to match the specs,<br/>264-signature benchmark, fuzzing, supply soundness,<br/>reproducible builds, genesis tool"]
@@ -26,11 +26,11 @@ No phase has a date yet, because `crates/node` has no estimate.
 | Rule | Issue | PR | State | Exit gate | Blocked by |
 | --- | --- | --- | --- | --- | --- |
 | DomainMerkleSpec (Merkle, tags `0x00`–`0x04`) | #56 | #185, #334 (merged) | Specified, proved (including claimed counts of another depth), vectors in CI. Not yet admitted | Registry entry (§8(a) condition 4) | — |
-| CodecSpec (header, transaction, `n_bits`, 228 B sighash, `0x00`–`0x4F` tags) | #87 | #427, building on #116 | Locked and proved in #427 (15 statements). A prototype codec in `core-types` replays the vectors. Not yet admitted | Merge #427, which needs `spec-lock-approved`; then the registry entry (§8(a) condition 4) | — (critical path) |
+| CodecSpec (header, transaction, `n_bits`, 228 B sighash, `0x00`–`0x4F` tags) | #87 | #427 (merged), building on #116 | Locked and proved (15 statements). A prototype codec in `core-types` replays the vectors. Not yet admitted | Registry entry (§8(a) condition 4) | — |
 | AsertSpec (timestamps, MTP-11, ASERT-2d, canonical `n_bits`) | #114 (1 of 4) | #254 (merged) | Locked and proved (13 statements with non-vacuity refutations). `core-types` replays all four vector tables (#347, #355). Not yet admitted | Registry entry (§8(a) condition 4) | — |
 | ChainSpec (`W(T)` chainwork, `pow_hash ≤ expand`, fork choice, genesis) | #114 (2 of 4) | #420 | 18 locked statements proved, each with a refuted wrong rule; vectors in CI, replayed against the chainwork kernel in `core-types` (#336). Genesis identity and `prev_hash` linkage are not stated yet. Not yet admitted | Genesis statements; `consensus_spec_files` entry (§8(a) condition 4) | Genesis needs CodecSpec |
-| WeightSpec (1-D block weight, #65) | #114 (3 of 4) | — | No spec on `main`; Testnet v0 uses `extra_sig_weight = (0, 0)` | Locked, proved, vectors in CI | CodecSpec |
-| SpendSpec: all of wave 2 §§4.2–4.4 | #114 (4 of 4) | #426 (merged) | Locked and proved (18 statements), with refutations, a proof that they allow only one set of rules, and 88 test blocks replayed by a Rust prototype. Covers coinbase position and height, `OutPoint` uniqueness, value conservation with `BurnData`, coinbase ≤ subsidy + fees, height locks and 720-block coinbase maturity, and `0x00 SingleSig` key binding with the 228 B sighash. Not yet admitted | Registry entry (§8(a) condition 4) | — |
+| WeightSpec (1-D block weight, #65) | #114 (3 of 4) | #423 (merged) | Locked and proved (16 statements), vectors in CI, replayed by `core-types`. Testnet v0 uses `extra_sig_weight = (0, 0)`. Not yet admitted | Registry entry (§8(a) condition 4) | — |
+| SpendSpec: all of wave 2 §§4.2–4.4 | #114 (4 of 4) | #426 (merged) | Locked and proved (18 statements), with refutations, a proof that they allow only one set of rules, and 91 test blocks replayed by a Rust prototype. Covers coinbase position and height, `OutPoint` uniqueness, value conservation with `BurnData`, coinbase ≤ subsidy + fees, height locks and 720-block coinbase maturity, and `0x00 SingleSig` key binding with the 228 B sighash. Not yet admitted | Negative vectors with real `SLH-DSA` signatures (wave 2 §4.4), then a registry entry (§8(a) condition 4) | — |
 | EmissionSpec (`K = 10 y` schedule) | #126, #142 | #422 | Locked and proved (10 statements with refutations). `core-types` replays the 21 anchors in `vectors/emission_vectors.json` and applies a division-free check. Not yet admitted | Registry entries for the spec and the vector file (§8(a) condition 4) | — |
 | BLAKE3 inner PoW hash, §8(b) | #86 | #327, #335 (merged) | Done: pinned pure-Rust `blake3`, the designers' vectors, and differential tests against a second implementation, including exact 144 B headers. The `0x07`/`0x08` PoW wrapper is separate §8(a) logic, in `CodecSpec` (`PowBindsStmt`) | — | — |
 | SLH-DSA-SHA2-128s and SHAKE-128s, §8(b) | #85 (closed) | #135 (merged) | Meets the conditions: pinned `slh-dsa` and `fips205`, NIST ACVP demo vectors, and differential tests on valid and malformed inputs. `scheme_id` dispatch and message encoding are separate §8(a) logic | — | — |
@@ -125,12 +125,11 @@ Open: the length of the red-team window and its restart rule. One proposal from 
 
 | # | Item | Pending action | Unblocks |
 | --- | --- | --- | --- |
-| 1 | #427 CodecSpec | `spec-lock-approved`, then merge | SpendSpec, ChainSpec genesis, node slice N1 |
-| 2 | DomainMerkle, AsertSpec and EmissionSpec admission | Registry entries in a `spec-lock-approved` PR | `crates/node` may call them; manifest generator output |
-| 3 | #88 RFC-006 | Two counted passes and a `Learning:` line, or fold its rules into the node slices | `crates/node` |
-| 4 | `crates/node` | Confirm slices N1–N4 and who builds them | Testnet v0 |
-| 5 | #126, #152 | Outside review of the economics, before the freeze | Mainnet emission sign-off |
-| 6 | Red-team window | Length, restart rule, bounty funding | Mainnet date |
+| 1 | DomainMerkle, AsertSpec and EmissionSpec admission | Registry entries in a `spec-lock-approved` PR | `crates/node` may call them; manifest generator output |
+| 2 | #88 RFC-006 | Two counted passes and a `Learning:` line, or fold its rules into the node slices | `crates/node` |
+| 3 | `crates/node` | Confirm slices N1–N4 and who builds them | Testnet v0 |
+| 4 | #126, #152 | Outside review of the economics, before the freeze | Mainnet emission sign-off |
+| 5 | Red-team window | Length, restart rule, bounty funding | Mainnet date |
 
 ## 6. Not on the critical path
 
