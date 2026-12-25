@@ -321,6 +321,7 @@ class CheckReviewPassesCategoryTests(unittest.TestCase):
                 git(ws, "branch", "-M", "main")
                 git(tmp, "clone", "-q", "--bare", str(ws), "origin.git")
                 git(ws, "remote", "add", "origin", str(Path(tmp, "origin.git")))
+                git(ws, "checkout", "-qb", "pr")
                 if earlier:  # a change in an earlier commit of the branch
                     earlier(ws)
                     git(ws, "commit", "-qam", "earlier")
@@ -334,6 +335,10 @@ class CheckReviewPassesCategoryTests(unittest.TestCase):
                     mutate(ws)
                 git(ws, "add", "-A")
                 git(ws, "commit", "-qm", "pr", "--allow-empty")
+                # What GitHub checks out: a merge commit whose first parent is
+                # main as it was when the ref was made.
+                git(ws, "checkout", "-q", "main")
+                git(ws, "merge", "-q", "--no-ff", "-m", "merge", "pr")
                 env = dict(os.environ, GITHUB_EVENT_NAME=event, GITHUB_REF=ref, PR_LABELS=labels,
                            DEFAULT_BRANCH="main", RUNNER_TEMP=tmp, GH_TOKEN="")
                 return subprocess.run(["bash", "-c", script], cwd=ws, env=env, capture_output=True).returncode
@@ -366,7 +371,8 @@ class CheckReviewPassesCategoryTests(unittest.TestCase):
         for name, mutate, labels, expected in cases:
             with self.subTest(case=name):
                 self.assertEqual(run(mutate, labels), expected)
-        # #345: the copies are compared with main as fetched now, not HEAD^1.
+        # A change in any commit of the branch counts. #345: the copies are compared
+        # with main as fetched now, not HEAD^1: only the main_after cases tell them apart.
         self.assertEqual(run(edit(table), earlier=edit(checker)), 1)
         self.assertEqual(run(earlier=edit(checker)), 1)
         self.assertEqual(run(main_after=edit(checker)), 1)
