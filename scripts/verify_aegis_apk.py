@@ -10,8 +10,9 @@ directory. This script allows exactly that and compares every other byte. A
 pass means the two APKs are the same but for the signature. It says nothing
 about who signed: `apksigner verify --print-certs` must print exactly one
 certificate, the one whose fingerprint the project publishes. It also does not
-check that the signature is valid, which apksigner does, or look inside the v2
-and v3 signature blocks, whose extra data no app code reads.
+check that the signature is valid, which apksigner does. In the v2 and v3
+signature blocks it checks only that each holds one signer. Extra data inside
+that signer goes unnoticed; no app code reads it.
 
 Standard library only; reads the files and runs nothing from them.
 """
@@ -68,8 +69,13 @@ def signing_block(body: bytes) -> tuple[bytes, list[int]]:
             raise Mismatch("malformed APK Signing Block")
         if block_id not in BLOCK_IDS or block_id in ids:
             raise Mismatch(f"unexpected or repeated block 0x{block_id:08x} in the APK Signing Block")
-        if block_id == PADDING_ID and any(pairs[pos + 12:pos + 8 + length]):
+        data = pairs[pos + 12:pos + 8 + length]
+        if block_id == PADDING_ID and any(data):
             raise Mismatch("the APK Signing Block's padding is not zero")
+        # Two lengths, then one signer that fills the block. With a second signer
+        # in it, apksigner can still print only our certificate.
+        if block_id != PADDING_ID and data[:8] != struct.pack("<LL", max(len(data) - 4, 0), max(len(data) - 8, 0)):
+            raise Mismatch(f"block 0x{block_id:08x} does not hold exactly one signer")
         ids.append(block_id)
         pos += 8 + length
     if not set(ids) - {PADDING_ID}:

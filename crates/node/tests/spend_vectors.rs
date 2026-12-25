@@ -174,7 +174,7 @@ fn the_blocks_of_the_specification() {
     let vectors = Json::parse(SPEND_VECTORS);
     let parent = coins(vectors.get("spend_utxo"));
     let rows = vectors.get("spend_blocks").arr();
-    assert!(rows.len() >= 81);
+    assert!(rows.len() >= 88);
     let any = transaction(
         rows.iter()
             .find_map(|r| r.get("txs").arr().first())
