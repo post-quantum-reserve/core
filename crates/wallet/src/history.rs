@@ -77,10 +77,14 @@ impl Keys {
                 }));
             }
         }
+        // Most blocks need no new key, and starting threads for nothing takes longer than the block.
+        if paths.is_empty() {
+            return false;
+        }
         for (path, digest) in paths.iter().zip(derive(&paths, digest)) {
             self.push(number(path), digest);
         }
-        !paths.is_empty()
+        true
     }
 }
 

@@ -83,6 +83,10 @@ class Ui(private val ctx: Context) {
         fun time(unix: Long): String =
             SimpleDateFormat("EEE d MMM HH:mm", Locale.getDefault()).format(Date(unix * 1000))
 
+        /** With the year and the zone, for a time that may be far off. */
+        fun date(unix: Long): String =
+            SimpleDateFormat("d MMMM yyyy, HH:mm z", Locale.getDefault()).format(Date(unix * 1000))
+
         fun decisionColor(d: String) = when (d) {
             "MATCH" -> GREEN
             "WAIT" -> AMBER

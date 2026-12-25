@@ -2,20 +2,36 @@
 
 Run from the repository root after `lake build` in the package:
 python3 -I scripts/lean_check.py lean/CoreLemmas [--paranoid]
-python3 -m unittest discover -s scripts -p test_lean_check.py
+python3 -I scripts/test_lean_check.py
 
 1. Coverage: every module under lean/<pkg>/, executable roots included, must
    have a built .olean that is newer than its source, so a module outside the
    default targets cannot escape the replay, and neither can a stale or
    pre-seeded .olean (CI also deletes every .lake directory before
    `lake build`).
-2. scripts/lean_export.lean exports the constants those modules declare,
-   with all their dependencies, and `lake check --from-export` replays the
+2. Clean tree: elaborating a proof file can run any code, so everything below
+   .lake after the build is only a claim. The checks run in a copy of the
+   package's sources. There, each G1-locked module (every *Spec.lean) is compiled
+   again, and it may import only locked modules: otherwise an unlocked file could
+   change what a locked statement says. For the other modules the .olean files of
+   step 1 are copied next to those. Lean is started directly, with the toolchain's
+   library ahead of that directory, so no file in .lake can stand in for
+   LeanExport, Lean or a locked spec.
+3. scripts/lean_export.lean exports the constants those modules declare,
+   with all their dependencies and, for the library modules, every constant of the
+   required packages they load: the same build could write to those packages'
+   .lake, and their own replay sees another build. `lake check --from-export` replays the
    export in a bwrap sandbox, accepting only propext, Classical.choice and
    Quot.sound. A plain `lake check` cannot be used here: its sandbox cannot
    read `require ... from "../CoreLemmas"`, two default-target executables
    collide on `main`, and its whole-environment export of `import Std` made
    nanoda exceed 30 GB on monetary-invariants.
+4. The package's Axioms.lean, if any, runs on the same files, so the theorems it
+   ties to locked statements are tied to the freshly compiled ones.
+So a proof file can still forge its own .olean, but not one in which a theorem that
+Axioms.lean lists is missing, unproved or about another statement. That assumes a well-formed
+file: Lean maps an .olean without checking its layout. The damaged ones tried so far crashed the
+exporter, which fails the check.
 Library modules are replayed in one export. Each lean_exe root is replayed in
 an export of its own, restricted to its proofs (theorems, axioms, and Prop-typed
 definitions; skipped if it has none), because every root defines `main`. So declaring a module as an
@@ -38,8 +54,10 @@ RSS of the largest child process.
 """
 import argparse
 import json
+import os
 import re
 import resource
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -47,6 +65,16 @@ import time
 import tomllib
 from pathlib import Path
 
+# Import spec_manifest.py from a folder that holds nothing else. With scripts/ on sys.path, an unlocked file
+# in it could stand in for that script or for a standard module (Gemini review of #598).
+with tempfile.TemporaryDirectory() as alone:
+    Path(alone, "spec_manifest.py").symlink_to(Path(__file__).resolve().with_name("spec_manifest.py"))
+    sys.path.insert(0, alone)
+    from spec_manifest import CI_GATES, ManifestError, parse_g1_patterns, shell_match
+    sys.path.remove(alone)
+
+REPO = Path(__file__).resolve().parents[1]
+OLEAN_PARTS = (".olean", ".olean.server", ".olean.private", ".ir")
 TEXT_ONLY = {"lakefile.lean"}
 MANIFEST = "AxiomCheck.lean"
 EXPORTER = Path(__file__).resolve().with_name("lean_export.lean")
@@ -55,6 +83,13 @@ NAME_PART = re.compile(r"«([^»]*)»|([^.«»]+)")
 DIR_KEYS = {"srcDir": ".", "buildDir": ".lake/build", "leanLibDir": "lib/lean",
             "lakeDir": ".lake", "packagesDir": ".lake/packages",
             "manifestFile": "lake-manifest.json"}
+
+
+def clean_env(**extra: str) -> dict[str, str]:
+    """The environment without the caller's Lean and Lake settings or shared build cache."""
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith(("LEAN", "LAKE")) and k != "ELAN_TOOLCHAIN"}
+    return env | {"LAKE_NO_CACHE": "true", "LAKE_ARTIFACT_CACHE": "false"} | extra
 
 
 def lean_name(name: str) -> tuple[str, ...]:
@@ -132,10 +167,13 @@ def lake_config(pkg: Path) -> dict:
         return config
     if not (pkg / "lakefile.lean").is_file():
         return {}
-    with tempfile.TemporaryDirectory() as d:
-        out = Path(d) / "lakefile.toml"
-        subprocess.run(["lake", "translate-config", "toml", str(out)], cwd=pkg, check=True,
-                       stdout=subprocess.DEVNULL)
+    with tempfile.TemporaryDirectory() as d:  # not in pkg: Lake would load .lake/config from there
+        for name in ("lakefile.lean", "lean-toolchain"):
+            if (pkg / name).is_file():
+                shutil.copyfile(pkg / name, Path(d) / name)
+        out = Path(d) / "translated.toml"
+        subprocess.run(["lake", "translate-config", "toml", str(out)], cwd=d, check=True,
+                       stdout=subprocess.DEVNULL, env=clean_env())
         config = tomllib.loads(out.read_text())
     check_dirs(config)
     check_requires(pkg, config)
@@ -203,23 +241,136 @@ def is_manifest(text: str) -> bool:
 
 
 def uncovered(pkg: Path, mods: list[Path] | None = None) -> list[str]:
-    """Return modules under pkg, exe roots included, with no .olean or a stale one.
-
-    An .olean reached through a symlink (the file or any directory below .lake) does
-    not count: it could point at a pre-built file from anywhere.
-    """
-    out = pkg / ".lake" / "build" / "lib" / "lean"
+    """Return modules under pkg, exe roots included, with no .olean or a stale one."""
     missing = []
     for rel in sum(split_modules(pkg), []) if mods is None else mods:
-        olean = out / rel.with_suffix(".olean")
-        linked = any(p.is_symlink() for p in [olean, *olean.parents][:len(rel.parts) + 4])
-        if (linked or not olean.is_file()
-                or olean.stat().st_mtime <= (pkg / rel).stat().st_mtime):
+        olean = built_file(pkg, rel, ".olean")
+        if olean is None or olean.stat().st_mtime <= (pkg / rel).stat().st_mtime:
             missing.append(str(rel))
     return missing
 
 
-def replay(pkg: Path, libs: list[Path], exes: list[Path], paranoid: bool) -> int:
+def built_file(pkg: Path, rel: Path, suffix: str) -> Path | None:
+    """The file that `lake build` wrote for a module, or None.
+
+    One reached through a symlink (the file or any directory below .lake) does
+    not count: it could point at a pre-built file from anywhere.
+    """
+    path = pkg / ".lake" / "build" / "lib" / "lean" / rel.with_suffix(suffix)
+    linked = any(p.is_symlink() for p in [path, *path.parents][:len(rel.parts) + 4])
+    return path if path.is_file() and not linked else None
+
+
+def dependencies(pkg: Path) -> list[Path]:
+    """The sibling packages that pkg requires, directly or through another one."""
+    found, queue = [pkg.resolve()], [pkg.resolve()]
+    while queue:
+        here = queue.pop()
+        for req in lake_config(here).get("require", []):
+            dep = (here / req["path"]).resolve()
+            if dep not in found:
+                found.append(dep)
+                queue.append(dep)
+    return found[1:]
+
+
+def repo_path(pkg: Path, rel: Path) -> str:
+    """The path that the G1 patterns see. Test packages outside the repository count as lean/<name>."""
+    pkg = pkg.resolve()
+    where = pkg.relative_to(REPO) if pkg.is_relative_to(REPO) else Path("lean") / pkg.name
+    return (where / rel).as_posix()
+
+
+def locked_modules(pkgs: list[Path], clean: Path, mods: list[Path]) -> set[tuple[Path, Path]]:
+    """The G1-locked modules of pkgs[0] and all they import, as (package, relative path).
+
+    Fails if an unlocked module is among them. Reads import lines only, so nothing unlocked has
+    been elaborated by then. Lake leaves out the toolchain's own modules, and any it cannot
+    find, which then fail to build.
+    """
+    patterns = parse_g1_patterns((REPO / CI_GATES).read_text())
+    locked = [rel for rel in mods if shell_match(repo_path(pkgs[0], rel), patterns)]
+    if not locked:
+        return set()
+    lists = subprocess.run(["lake", "query", "--json", *(f"./{rel}:transImports" for rel in locked)],
+                           cwd=clean / pkgs[0].name, check=True, env=clean_env(),
+                           stdout=subprocess.PIPE).stdout.splitlines()
+    if len(lists) != len(locked):
+        raise ValueError("lake query did not list the imports of every locked module")
+    closure = {(pkgs[0], rel) for rel in locked}
+    for rel, names in zip(locked, lists):
+        for name in json.loads(names):
+            *above, last = lean_name(name)
+            source = Path(*above, last + ".lean")
+            owners = [p for p in pkgs if (clean / p.name / source).is_file()]
+            if len(owners) != 1:
+                raise ValueError(f"{len(owners)} packages have a file for module {name}")
+            path = repo_path(owners[0], source)
+            if not shell_match(path, patterns):
+                raise ValueError(f"the locked {rel} imports {path}, which is not G1-locked, so a "
+                                 "change there could alter a locked statement unseen: lock that "
+                                 "file too or drop the import")
+            closure.add((owners[0], source))
+    return closure
+
+
+def clean_tree(pkg: Path, mods: list[Path], root: Path) -> tuple[Path, dict[str, str]]:
+    """Copy the package's sources below root and gather its compiled modules there.
+
+    Returns the copied package and an environment in which Lean finds the toolchain's modules
+    first, then the locked modules as compiled here from source, then the others as pkg/.lake
+    has them.
+    """
+    pkgs = [pkg.resolve(), *dependencies(pkg)]
+    clean, lib = root / "src", root / "lib"
+    for p in pkgs:
+        shutil.copytree(p, clean / p.name, symlinks=True,
+                        ignore=shutil.ignore_patterns(".lake", "*.olean"))
+    for path in clean.rglob("*"):
+        if path.is_symlink():  # a locked path could point at an unlocked file
+            raise ValueError(f"{path.relative_to(clean)} is a symlink")
+
+    fresh = locked_modules(pkgs, clean, mods)
+    if fresh:
+        built = subprocess.run(["lake", "build", *(f"./{rel}" for p, rel in sorted(fresh) if p == pkgs[0])],
+                               cwd=clean / pkgs[0].name, env=clean_env(), text=True,
+                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        if built.returncode:
+            raise ValueError(f"the locked modules do not build on their own:\n{built.stdout[-4000:]}")
+
+    for p in pkgs:
+        for rel in mods if p == pkgs[0] else modules(p):
+            for suffix in OLEAN_PARTS:
+                file = built_file(clean / p.name if (p, rel) in fresh else p, rel, suffix)
+                if file is None:  # e.g. a module of a dependency that pkg does not import
+                    continue
+                dest = lib / rel.with_suffix(suffix)
+                if dest.exists():
+                    raise ValueError(f"two packages have a module {rel}")
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(file, dest)
+
+    sysroot = subprocess.run(["lean", "--print-prefix"], cwd=clean / pkgs[0].name, check=True,
+                             env=clean_env(), stdout=subprocess.PIPE, text=True).stdout.strip()
+    return clean / pkgs[0].name, clean_env(LEAN_PATH=f"{sysroot}/lib/lean{os.pathsep}{lib}")
+
+
+def judge(pkg: Path, libs: list[Path], exes: list[Path], paranoid: bool) -> int:
+    """Replay the package and run its Axioms.lean, both on a clean tree."""
+    with tempfile.TemporaryDirectory() as d:
+        clean, env = clean_tree(pkg, libs + exes, Path(d).resolve())
+        code = replay(clean, env, libs, exes, paranoid)
+        if code == 0 and (clean / "Axioms.lean").is_file():
+            axioms = subprocess.run(["lean", "--run", "Axioms.lean"], cwd=clean, env=env, text=True,
+                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            code = axioms.returncode
+            if code:
+                print(axioms.stdout[-4000:], file=sys.stderr)
+        return code
+
+
+def replay(pkg: Path, env: dict[str, str], libs: list[Path], exes: list[Path],
+           paranoid: bool) -> int:
     """Replay the library modules together, then the theorems of each executable root.
 
     Executable roots each define `main`, so they cannot share one environment. Each root's
@@ -230,24 +381,30 @@ def replay(pkg: Path, libs: list[Path], exes: list[Path], paranoid: bool) -> int
     groups = ([([module_name(rel) for rel in libs], False)] if libs else []) + \
         [([module_name(rel)], True) for rel in exes]
     for names, thms_only in groups:
-        code = replay_group(pkg, ["/".join(name) for name in names], thms_only, paranoid)
+        code = replay_group(pkg, env, ["/".join(name) for name in names], thms_only, paranoid)
         if code:
             return code
     return 0
 
 
-def replay_group(pkg: Path, names: list[str], thms_only: bool, paranoid: bool) -> int:
+def replay_group(pkg: Path, env: dict[str, str], names: list[str], thms_only: bool,
+                 paranoid: bool) -> int:
     flag = ["--theorems-only"] if thms_only else []
     with tempfile.NamedTemporaryFile(suffix=".ndjson") as export:
-        code = subprocess.run(["lake", "env", "lean", "--run", str(EXPORTER), *flag, "--", *names],
-                              cwd=pkg, stdout=export).returncode
+        code = subprocess.run(["lean", "--run", str(EXPORTER), *flag, "--", *names],
+                              cwd=pkg, env=env, stdout=export).returncode
         if code:  # `lean --run` reports errors on stdout
             print(Path(export.name).read_text()[:4000], file=sys.stderr)
             return code
-        if thms_only and Path(export.name).stat().st_size == 0:
-            return 0  # an executable root with no theorems or axioms
+        if Path(export.name).stat().st_size == 0:
+            if thms_only:
+                return 0  # an executable root with no theorems or axioms
+            # lean_export.lean fails when it has nothing to export; `lake check` accepts an empty file
+            print("lean_export.lean wrote nothing for the library modules", file=sys.stderr)
+            return 1
         cmd = ["lake", "check", f"--from-export={export.name}"]
-        return subprocess.run(cmd + (["--paranoid"] if paranoid else []), cwd=pkg).returncode
+        return subprocess.run(cmd + (["--paranoid"] if paranoid else []), cwd=pkg,
+                              env=clean_env()).returncode
 
 
 def main(argv=None) -> int:
@@ -284,8 +441,9 @@ def main(argv=None) -> int:
         code, result = 1, "not run"
     else:
         try:
-            code = replay(args.pkg, libs, exes, args.paranoid)
-        except OSError as err:  # e.g. `lake` missing for a lakefile.toml-only package
+            code = judge(args.pkg, libs, exes, args.paranoid)
+        except (OSError, ValueError, KeyError, TypeError, ManifestError,
+                subprocess.CalledProcessError) as err:  # e.g. `lake` is missing
             print(f"::error::{args.pkg}: cannot run the replay: {err}", file=sys.stderr)
             code = 1
         result = "accepted" if code == 0 else f"failed (exit {code})"
