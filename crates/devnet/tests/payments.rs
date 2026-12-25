@@ -482,9 +482,17 @@ fn what_a_peer_says_reaches_the_relay() {
     assert_eq!(picky.heard(), []);
     let own = spend(&[coin[1]], FEE, 1, SOUND);
     let offer = Message::TxInv(ids(&[&own]));
-    for again in [false, true] {
+    // The wallet has signed the same payment anew. The node keeps the first.
+    let twist = Twist {
+        bad_signature: true,
+        ..SOUND
+    };
+    let signed_anew = spend(&[coin[1]], FEE, 1, twist);
+    assert_ne!(ids(&[&signed_anew]), ids(&[&own]));
+    for again in [None, Some(&own), Some(&signed_anew)] {
         let known = Err(Refused::Unwanted(Refusal::Known));
-        assert_eq!(node.pay(&own), if again { known } else { Ok(()) });
+        let paid = node.pay(again.unwrap_or(&own));
+        assert_eq!(paid, if again.is_some() { known } else { Ok(()) });
         time.pass(&all, 90);
         assert_eq!(hears.heard(), std::slice::from_ref(&offer));
         assert_eq!(mute.heard(), []);

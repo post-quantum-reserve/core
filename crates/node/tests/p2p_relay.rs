@@ -12,7 +12,7 @@ use node::p2p::finder::Now;
 use node::p2p::message::*;
 use node::p2p::peers::PeerId;
 use node::p2p::relay::*;
-use node::pool::{Payment, Pool, MEMORY};
+use node::pool::{fee_at, Payment, Pool, MEMORY};
 use node::rules::sha3;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::net::{IpAddr, Ipv4Addr};
@@ -108,13 +108,17 @@ impl Node {
     fn with_seed(seed: u8) -> Self {
         let now = Duration::from_secs(1_000);
         let mut relay = Relay::new(sha3, [seed; 32], at(now));
-        relay.set_ready(true);
+        relay.set_ready(true, &Pool::new(MEMORY), at(now));
         Node {
             relay,
             pool: Pool::new(MEMORY),
             now,
             accounts: HashMap::new(),
         }
+    }
+
+    fn set_ready(&mut self, is_ready: bool) {
+        self.relay.set_ready(is_ready, &self.pool, at(self.now));
     }
 
     fn connect(&mut self, n: u64, outbound: bool, ip: [u8; 4]) -> PeerId {
@@ -484,14 +488,43 @@ fn announcements_are_limited() {
 fn a_node_that_syncs_requests_nothing() {
     let mut node = Node::new();
     let peer = node.outbound(1);
-    node.relay.set_ready(false);
+    node.set_ready(false);
     let txs = txs(0..2);
     node.announce(peer, &txs[..1]);
     node.pass(30);
     assert_eq!(node.relay.take_out(), []);
-    node.relay.set_ready(true);
+    // The peer will not announce it a second time.
+    node.set_ready(true);
+    assert_eq!(node.requests(), [(1, ids(&txs[..1]))]);
+    node.set_ready(true);
     node.announce(peer, &txs[1..]);
     assert_eq!(node.requests(), [(1, ids(&txs[1..]))]);
+}
+
+/// Of many, the node asks for the newest, but not for what it has announced itself.
+#[test]
+fn a_node_that_has_synced_asks_for_the_newest() {
+    let mut node = Node::new();
+    let peer = node.outbound(1);
+    node.set_ready(false);
+    let txs = txs(1..MAX_OFFERS as u64 + 5);
+    node.announce(peer, &txs[..500]);
+    let own = simple(0);
+    node.own(&own);
+    node.pass(300);
+    assert_eq!(node.announcements(), [(1, vec![id(&own)])]);
+    node.pool.remove([read(&own).txid]);
+    node.announce(peer, &txs[500..]);
+    node.set_ready(true);
+    let mut asked = Vec::new();
+    while let [(1, wtxids)] = &node.requests()[..] {
+        for wtxid in wtxids {
+            node.relay
+                .not_found(peer, &[*wtxid], &node.pool, at(node.now));
+        }
+        asked.extend(wtxids.clone());
+    }
+    assert_eq!(asked, ids(&txs[4..]));
 }
 
 /// The peer sends transactions that the node refuses until it is asked for no more. Returns how many.
@@ -942,6 +975,32 @@ fn the_number_of_orphans_is_shared_by_number() {
     assert!(kept.len() < 36 && kept.starts_with(&ids(&small)));
 }
 
+/// If as many addresses have one orphan each as there are places, a new one takes the place of the
+/// oldest. Else it would go at once, however new it is.
+#[test]
+fn many_addresses_do_not_keep_new_orphans_out() {
+    let mut node = Node::new();
+    let orphan = |n| child_of(&simple(1_000 + n), FEE);
+    for n in 0..MAX_ORPHANS as u64 {
+        let spy = node.inbound(n);
+        node.announce(spy, &[orphan(n)]);
+        node.pass(20);
+        node.arrive(spy, &orphan(n));
+        assert_eq!(node.check().unwrap().1, Outcome::Later);
+    }
+    let honest = node.outbound(200);
+    node.deliver(honest, &orphan(200));
+    assert_eq!(node.check().unwrap().1, Outcome::Later);
+    node.tip(&[]);
+    let mut kept = Vec::new();
+    while let Some(check) = node.take() {
+        kept.push(check.wtxid);
+        node.end(check, Outcome::Later, 0);
+    }
+    let expected: Vec<_> = (1..MAX_ORPHANS as u64).chain([200]).map(orphan).collect();
+    assert_eq!(kept, ids(&expected));
+}
+
 #[test]
 fn a_broken_transaction_ends_the_connection() {
     let mut node = Node::new();
@@ -963,6 +1022,11 @@ fn a_broken_transaction_ends_the_connection() {
     node.arrive(b, &tx);
     assert_eq!(node.disconnected(), [2]);
     assert_eq!(node.check(), None);
+    // Nothing is left of it, so the next one who announces it is asked at once.
+    node.close(b);
+    let c = node.outbound(3);
+    node.relay.announced(c, &[wtxid], &node.pool, at(node.now));
+    assert_eq!(node.requests(), [(3, vec![wtxid])]);
 }
 
 #[test]
@@ -1038,7 +1102,9 @@ fn a_parent_is_announced_again_with_its_child() {
     node.pass(1_000);
     let family = ids(&[parent.clone(), child.clone()]);
     assert_eq!(node.announcements(), [(1, family.clone())]);
-    assert_eq!(node.relay.serve(peer, &id(&parent)), Some(true));
+    // The peer can come again before each child, or push out the note, so the parent is not free.
+    assert_eq!(node.relay.serve(peer, &id(&parent)), Some(false));
+    assert_eq!(node.relay.serve(peer, &id(&child)), Some(true));
 
     // So many payments came between them that C17 has pushed out the note of the parent.
     for others in [MAX_KNOWN as u64 - 1, MAX_KNOWN as u64] {
@@ -1102,11 +1168,44 @@ fn a_parent_and_its_child_stay_within_the_limits() {
     let heard = node.announcements();
     let lengths: Vec<_> = heard.iter().map(|(_, ids)| ids.len()).collect();
     assert_eq!(lengths, [MAX_TXINV_IDS - 1, 1_201 - (MAX_TXINV_IDS - 1)]);
-    let heard: Vec<_> = heard.into_iter().flat_map(|(_, ids)| ids).collect();
-    let both = parents.iter().zip(&children);
-    let both = both.flat_map(|(a, b)| [id(a), id(b)]);
-    let all: Vec<_> = std::iter::once(id(&alone)).chain(both).collect();
-    assert_eq!(heard, all);
+    // Whole families, and in each message the parents before all children.
+    let mut first = ids(&parents[..499]);
+    first.push(id(&alone));
+    first.sort();
+    first.extend(sorted(&children[..499]));
+    assert_eq!(heard[0].1, first);
+    let rest = [sorted(&parents[499..]), sorted(&children[499..])];
+    assert_eq!(heard[1].1, rest.concat());
+}
+
+fn sorted(txs: &[Transaction]) -> Vec<Hash32> {
+    let mut ids = ids(txs);
+    ids.sort();
+    ids
+}
+
+/// A peer that sends payments of its own could tell from the order between which two of them another
+/// one came, although it hears of all only after a random delay.
+#[test]
+fn the_order_of_announcements_does_not_show_that_of_arrival() {
+    let parents = txs(0..50);
+    let children: Vec<_> = parents[..9].iter().map(|tx| child_of(tx, FEE)).collect();
+    let grandchildren: Vec<_> = children.iter().map(|tx| child_of(tx, FEE)).collect();
+    let heard = |came: Vec<&Transaction>| {
+        let mut node = Node::new();
+        node.outbound(1);
+        node.inbound(2);
+        came.into_iter().for_each(|tx| node.own(tx));
+        node.pass(600);
+        node.announcements().into_iter().map(|(_, ids)| ids)
+    };
+    let generations = [&parents[..], &children, &grandchildren];
+    let expected = generations.map(sorted).concat();
+    let in_order: Vec<_> = heard(generations.into_iter().flatten().collect()).collect();
+    assert_eq!(in_order, [expected.clone(), expected]);
+    let backwards = generations.into_iter().flat_map(|txs| txs.iter().rev());
+    let backwards: Vec<_> = heard(backwards.collect()).collect();
+    assert_eq!(backwards, in_order);
 }
 
 /// The others must not notice a temporary peer (`docs/p2p-wire.md` §10.1). Once it is a full one, it
@@ -1274,7 +1373,31 @@ fn a_falling_filter_keeps_the_queue() {
     node.relay.filter(peer, 0);
     node.pass(600);
     let sent = node.announcements().into_iter().flat_map(|a| a.1);
-    assert_eq!(sent.collect::<Vec<_>>(), ids(&[low, high]));
+    assert_eq!(sent.collect::<Vec<_>>(), sorted(&[low, high]));
+}
+
+/// If a filter held back more than C17, the newest go to the peer. It is more likely to have the
+/// others, from before its filter was so high, and nobody else may know the newest.
+#[test]
+fn a_falling_filter_lets_go_of_the_newest() {
+    let mut node = Node::new();
+    let peer = node.outbound(1);
+    node.relay.filter(peer, 20_000);
+    let txs = txs(0..MAX_KNOWN as u64 + 3);
+    txs.iter().for_each(|tx| node.own(tx));
+    node.pass(6_000);
+    assert_eq!(node.announcements(), []);
+    node.relay.filter(peer, 1_000);
+    let fresh = payment(&[coin(1_000_000)], 100 * FEE, 1);
+    node.own(&fresh);
+    node.pass(600);
+    let mut heard: Vec<_> = node
+        .announcements()
+        .into_iter()
+        .flat_map(|(_, ids)| ids)
+        .collect();
+    heard.sort();
+    assert_eq!(heard, sorted(&[&txs[4..], &[fresh]].concat()));
 }
 
 #[test]
@@ -1308,6 +1431,57 @@ fn peers_hear_the_lowest_rate() {
     assert_eq!(node.filters(), [(1, 1_000)]);
     node.pass(6_100);
     assert_eq!(node.filters(), []);
+}
+
+/// While the lowest rate is raised, a peer with the same mempool hears of a payment that pays what
+/// `getfeerate` names. The two rates differ, because the peer tells its own in steps.
+#[test]
+fn the_recommended_rate_passes_the_filter_of_a_peer() {
+    let mut node = Node::new();
+    node.pool = Pool::new(10 * read(&simple(1)).memory());
+    let unix = |node: &Node| node.now.as_secs();
+    let accept = |node: &mut Node, tx: &Transaction| {
+        let payment = read(tx);
+        node.pool.add(payment.clone(), unix(node)).unwrap();
+        node.relay.accepted(&payment.wtxid, &payment.txid);
+    };
+    // The worst has to go, so nothing below 11,000 is accepted any more. Then a block takes the rest.
+    (0..11).for_each(|n| accept(&mut node, &payment(&[coin(n)], FEE + n, 1)));
+    let left: Vec<_> = node.pool.wtxids().copied().collect();
+    let left = left.iter().map(|id| node.pool.by_wtxid(id).unwrap().txid);
+    let left: Vec<_> = left.collect();
+    node.pool.remove(left);
+    assert_eq!(node.pool.floor(unix(&node)), 11_000);
+
+    let peer = node.outbound(1);
+    let weight = read(&simple(1)).weight;
+    let mut told = 0;
+    for n in 100..160 {
+        let rate = node.pool.rate_within(3, unix(&node));
+        let tx = payment(&[coin(n)], fee_at(rate, weight), 1);
+        // The filter of the peer is what this node would tell.
+        let mut heard = Vec::new();
+        for _ in 0..600 {
+            node.pass(1);
+            for action in node.relay.take_out() {
+                match action {
+                    Action::Send(_, Message::FeeFilter(rate)) => {
+                        node.relay.filter(peer, rate);
+                        told += 1;
+                    }
+                    Action::Send(_, Message::TxInv(ids)) => heard.extend(ids),
+                    _ => {}
+                }
+            }
+            if node.now.as_millis() % 60_000 == 1_000 {
+                accept(&mut node, &tx);
+            }
+        }
+        assert_eq!(heard, [id(&tx)], "{rate}");
+        node.pool.remove([read(&tx).txid]);
+        node.pass(4_800);
+    }
+    assert!(told > 5);
 }
 
 #[test]
@@ -1378,7 +1552,9 @@ fn messages_that_were_not_sent_keep_their_order() {
             }
         }
     }
-    assert_eq!(sent, ids(&own));
+    // The first message is full, and the child comes after it.
+    assert_eq!(sent[..MAX_TXINV_IDS], sorted(&own[..MAX_TXINV_IDS]));
+    assert_eq!(sent[MAX_TXINV_IDS..], ids(&own[MAX_TXINV_IDS..]));
 }
 
 /// Lets a minute pass in which the peer `honest` delivers `tx` if it is asked, and everything is

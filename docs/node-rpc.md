@@ -98,7 +98,7 @@ One answer holds about 2 MB. If there are more, `next` is a number, and passing 
 
 ### `getfeerate {blocks}`
 
-Gives `rate`, the least that a payment with one input and two outputs has to pay to be mined within this many blocks, in atoms for 1,000 units of weight. It assumes that nothing better comes and that all miners have the same transactions, so it is no promise. A heavier payment can come later. If the waiting transactions leave room, it is the lowest rate that the node accepts.
+Gives `rate`, the least that a payment with one input and two outputs has to pay to be mined within this many blocks, in atoms for 1,000 units of weight. It assumes that nothing better comes and that all miners have the same transactions, so it is no promise. A heavier payment can come later. If the waiting transactions leave room, it is the lowest rate that the node accepts, rounded up to the next step of [`feefilter`](./mempool.md#7-passing-them-on). Other nodes do not hear of a payment below that step.
 
 ### `getblock {height}`
 

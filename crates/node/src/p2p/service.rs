@@ -393,10 +393,15 @@ impl<R: HeaderRules> Service<R> {
             return Ok(None);
         };
         let added = waiting.add(tx, joined.now().unix)?;
-        let id = wtxid(&joined.hash, tx);
+        let id = txid(&joined.hash, tx.base());
         match added {
-            Ok(()) => lock(payments).accepted(&id, &txid(&joined.hash, tx.base())),
-            Err(Refused::Unwanted(Refusal::Known)) => lock(payments).announce_again(&id),
+            Ok(()) => lock(payments).accepted(&wtxid(&joined.hash, tx), &id),
+            Err(Refused::Unwanted(Refusal::Known)) => joined.with_relay(|relay, pool, _| {
+                // It may wait with another signature.
+                if let Some(payment) = pool.get(&id) {
+                    relay.announce_again(&payment.wtxid);
+                }
+            }),
             Err(_) => {}
         }
         joined.send_check();
@@ -649,7 +654,7 @@ impl<R: HeaderRules> Joined<R> {
             }
             Action::AtTip(at_tip) => {
                 network.set_at_tip(at_tip);
-                self.with_relay(|relay, _, _| relay.set_ready(at_tip));
+                self.with_relay(|relay, pool, now| relay.set_ready(at_tip, pool, now));
             }
             Action::MayEndFirstSync => self.end_first_sync(network),
         }

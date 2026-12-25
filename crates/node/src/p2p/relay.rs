@@ -15,9 +15,10 @@ use super::message::{Message, MAX_TXINV_IDS, MAX_TX_BYTES};
 use super::peers::{Group, PeerId};
 use super::session::MAX_TXS_ASKED;
 use super::table::HashFn;
-use crate::pool::{Payment, Pool};
+use crate::pool::{step_from, Payment, Pool};
 use core_types::codec::{txid, wtxid, BaseTx, Transaction, Wire};
 use core_types::Hash32;
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -215,6 +216,8 @@ enum Known {
     Delivered,
     /// This node announced it, and has not sent it yet.
     Announced,
+    /// This node has sent it, or announced it a second time because of a child. It may go to the peer
+    /// again and again in that way, so only the child is free (G25).
     Sent,
 }
 
@@ -320,16 +323,6 @@ fn random_delay(rng: &mut Rng, mean: Duration) -> Duration {
     Duration::from_nanos((mean.as_nanos() as u64 / 1_000_000).saturating_mul(millionths))
 }
 
-/// The next of 1,000, 1,250, 1,563, 1,954 and so on that is not below `rate`, so that a `feefilter`
-/// does not identify the node.
-fn rounded(rate: u64) -> u64 {
-    let mut step = crate::pool::MIN_RATE;
-    while step < rate {
-        step = step.saturating_add(step.div_ceil(4));
-    }
-    step
-}
-
 impl Relay {
     /// `random` must be 32 fresh random bytes from the operating system at every start.
     pub fn new(hash: HashFn, random: Hash32, now: Now) -> Self {
@@ -363,9 +356,24 @@ impl Relay {
         std::mem::take(&mut self.out)
     }
 
-    /// Whether the node has caught up with the chain. It requests nothing before.
-    pub fn set_ready(&mut self, is_ready: bool) {
-        self.is_ready = is_ready;
+    /// Whether the node has caught up with the chain. It requests nothing before. Then it asks for
+    /// what its peers have announced until now, because they will not announce it again.
+    pub fn set_ready(&mut self, is_ready: bool, pool: &Pool, now: Now) {
+        if std::mem::replace(&mut self.is_ready, is_ready) || !is_ready {
+            return;
+        }
+        let ids: Vec<_> = self.peers.keys().copied().collect();
+        for id in ids {
+            let known = self.peers.get(&id).map(|peer| &peer.known);
+            let theirs = known.into_iter().flat_map(|known| {
+                let ids = known.order.iter().rev();
+                ids.filter(|id| known.notes.get(*id) == Some(&Known::Theirs))
+            });
+            // The newest, because the others are more likely to be in a block by now.
+            let mut wtxids: Vec<_> = theirs.take(MAX_OFFERS).copied().collect();
+            wtxids.reverse();
+            self.announced(id, &wtxids, pool, now);
+        }
     }
 
     // ------------------------------------------------------------ peers
@@ -659,6 +667,7 @@ impl Relay {
         }
         peer.known.insert(id_of_tx, Known::Theirs);
         let BaseTx::Spend(spend) = tx.base() else {
+            self.forget_from(id, &id_of_tx);
             self.out.push(Action::Disconnect(id));
             return;
         };
@@ -826,7 +835,8 @@ impl Relay {
         self.ask_from(id, pool, mono);
     }
 
-    /// Keeps G17. Whoever has the most orphans loses the oldest one.
+    /// Keeps G17. Whoever has the most orphans loses the oldest one. If several have as many, it is the
+    /// oldest of theirs. Else a new one would go at once when many addresses have one each.
     fn drop_orphans(&mut self, now: Duration) {
         self.orphans
             .retain(|orphan| now < orphan.since + ORPHAN_FOR);
@@ -846,15 +856,11 @@ impl Relay {
                     *held.entry(check.sender.owner).or_default() += 1;
                 }
             }
-            let owners = self.orphans.iter().map(|o| o.check.sender.owner);
-            let most = owners.max_by_key(|owner| held.get(owner));
-            let is_theirs = |o: &Orphan| Some(o.check.sender.owner) == most;
-            let theirs = self
-                .orphans
-                .iter()
-                .enumerate()
-                .filter(|(_, o)| is_theirs(o));
-            let Some((place, _)) = theirs.min_by_key(|(_, orphan)| orphan.since) else {
+            let orphans = self.orphans.iter().enumerate();
+            let goes = orphans
+                .max_by_key(|(_, o)| (held.get(&o.check.sender.owner), Reverse(o.since)))
+                .map(|(place, _)| place);
+            let Some(place) = goes else {
                 return;
             };
             if let Some(orphan) = self.orphans.remove(place) {
@@ -948,7 +954,7 @@ impl Relay {
         for id in ids {
             self.ask_from(id, pool, mono);
         }
-        let wanted = rounded(pool.wanted(now.unix));
+        let wanted = step_from(pool.wanted(now.unix));
         let inbound_is_due = mono >= self.announce_inbound_at;
         if inbound_is_due {
             self.announce_inbound_at = mono + random_delay(&mut self.rng, DELAY_INBOUND);
@@ -1001,6 +1007,9 @@ impl Peer {
     /// Takes one message from the front of the queue, without what has left the mempool, what the
     /// peer knows, and what is below its filter. One message at a time, so that [`Relay::unsent`] can
     /// put it back in its place.
+    ///
+    /// Parents come first, and otherwise the order says nothing. The order in which they arrived would
+    /// tell the peer when each one did, by those that it has sent itself, whatever the delay is.
     fn take_announcements(&mut self, pool: &Pool) -> Vec<Hash32> {
         let mut chosen = Vec::new();
         while let Some(wtxid) = self.queue.front() {
@@ -1009,13 +1018,19 @@ impl Peer {
                 if chosen.len() + family.len() > MAX_TXINV_IDS {
                     break;
                 }
-                for wtxid in family {
-                    self.known.insert(wtxid, Known::Announced);
-                    chosen.push(wtxid);
+                for id in family {
+                    let is_parent = id != *wtxid;
+                    let note = match is_parent {
+                        true => Known::Sent,
+                        false => Known::Announced,
+                    };
+                    self.known.insert(id, note);
+                    chosen.push(id);
                 }
             }
             self.queue.pop_front();
         }
+        chosen.sort_by_cached_key(|wtxid| (generation(pool, wtxid), *wtxid));
         chosen
     }
 
@@ -1058,9 +1073,18 @@ impl Peer {
                 in_order.push_back(payment.wtxid);
             }
         }
-        in_order.truncate(MAX_KNOWN);
+        // The peer is more likely to have the old ones, from before the filter was so high.
+        in_order.drain(..in_order.len().saturating_sub(MAX_KNOWN));
         self.queue = in_order;
     }
+}
+
+/// How many waiting transactions there are above this one, on the longest way.
+fn generation(pool: &Pool, wtxid: &Hash32) -> usize {
+    let payment = pool.by_wtxid(wtxid).into_iter();
+    let parents = payment.flat_map(|payment| waiting_parents(pool, payment));
+    let above = parents.map(|id| 1 + generation(pool, &id)).max();
+    above.unwrap_or(0)
 }
 
 /// The `wtxid` of each waiting transaction that `payment` spends outputs of.

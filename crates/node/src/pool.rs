@@ -113,6 +113,16 @@ pub fn fee_at(rate: u64, weight: u64) -> u64 {
     u64::try_from(fee).unwrap_or(u64::MAX)
 }
 
+/// The next of 1,000, 1,250, 1,563, 1,954 and so on that is not below `rate`. Nodes tell each other
+/// their lowest rate in these steps, so that it does not identify them.
+pub fn step_from(rate: u64) -> u64 {
+    let mut step = MIN_RATE;
+    while step < rate {
+        step = step.saturating_add(step.div_ceil(4));
+    }
+    step
+}
+
 /// Why a transaction is not kept. None of these makes it invalid, and it can still be mined.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refusal {
@@ -400,7 +410,8 @@ impl Pool {
     }
 
     /// The lowest rate at which a payment is mined within `blocks` blocks, if nothing better comes
-    /// and all miners have the same transactions.
+    /// and all miners have the same transactions. It is not below the rate that nodes tell each other
+    /// ([`step_from`]), or no peer would hear of the payment.
     pub fn rate_within(&self, blocks: u64, now: u64) -> u64 {
         // A block without the payment has no room left for it, so this much is better.
         let mut room = blocks.saturating_mul(W_MAX - RESERVED_WEIGHT - PAYMENT_WEIGHT);
@@ -410,7 +421,7 @@ impl Pool {
             room = room.saturating_sub(chunk.weight);
             !fits
         });
-        let wanted = self.wanted(now);
+        let wanted = step_from(self.wanted(now));
         in_the_way.map_or(wanted, |chunk| wanted.max(chunk.rate().beaten_by()))
     }
 

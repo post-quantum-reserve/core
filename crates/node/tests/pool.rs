@@ -9,8 +9,8 @@ use core_types::codec::{
 };
 use core_types::Hash32;
 use node::pool::{
-    fee_at, Chunk, Left, Payment, Pool, Refusal, FLOOR_HALF_LIFE, MAX_CHILD_WEIGHT, MAX_CLUSTER,
-    MAX_WEIGHT, MEMORY, MIN_OUTPUT, MIN_RATE, RESERVED_WEIGHT,
+    fee_at, step_from, Chunk, Left, Payment, Pool, Refusal, FLOOR_HALF_LIFE, MAX_CHILD_WEIGHT,
+    MAX_CLUSTER, MAX_WEIGHT, MEMORY, MIN_OUTPUT, MIN_RATE, RESERVED_WEIGHT,
 };
 use node::rules::sha3;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -1242,7 +1242,14 @@ fn the_rate_to_be_mined_within_some_blocks() {
     // A full pool asks for more than its worst, however many blocks there are.
     let mut full = Pool::new(1_700);
     put(&mut full, light(1, &[coin(1)], 9_000, 45_000));
-    assert_eq!(within(&full), [5_001, 5_001, 5_001]);
+    assert_eq!(full.wanted(0), 5_001);
+    // Peers hear the next step: 1,000, 1,250, 1,563, 1,954, 2,443, 3,054, 3,818, 4,773, 5,967. They
+    // would not hear of a payment below it.
+    assert_eq!(within(&full), [5_967, 5_967, 5_967]);
+    assert_eq!(
+        [0, 1_000, 1_001, 1_563, 1_564].map(step_from),
+        [1_000, 1_000, 1_250, 1_563, 1_954]
+    );
 }
 
 /// Payments with one input and two outputs, of which a block holds 233.

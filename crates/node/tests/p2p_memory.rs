@@ -249,7 +249,7 @@ fn lists_of_the_relay() {
     let pool = Pool::new(MEMORY);
     let (held, _relay) = peak_memory(|| {
         let mut relay = Relay::new(hash, [1; 32], now);
-        relay.set_ready(true);
+        relay.set_ready(true, &pool, now);
         for n in 0..123u64 {
             let new = NewPeer {
                 id: PeerId(n),
