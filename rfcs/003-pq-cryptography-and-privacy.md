@@ -1,8 +1,8 @@
 # RFC-003: Post-Quantum Cryptography, Supply Auditability & Privacy
 
-- **Status:** Testnet v0 Tier-1 Wire, `O(1)` Sighash & `SingleSig` Baseline Ratified ([`wave2-tier1-consensus.md`](./specs/wave2-tier1-consensus.md) `v5.7`, [`#92`](https://github.com/post-quantum-reserve/core/issues/92)); Pre-Mainnet Templates, `#63`/`#72` Slots & Off-Consensus Sync Proofs Open
+- **Status:** Testnet v0 Tier-1 Wire, `O(1)` Sighash & `SingleSig` Baseline Ratified ([`wave2-tier1-consensus.md`](./specs/wave2-tier1-consensus.md) `v5.6`, [`#92`](https://github.com/post-quantum-reserve/core/issues/92)); Pre-Mainnet Templates, `#63`/`#72` Slots & Off-Consensus Sync Proofs Open
 - **Reward Eligibility:** Tier T2 (Benchmarks/Differential Harnesses), Tier T3 (Ratified Extensions), Tier T4 (Executable Red-Team Breaks)
-- **Baseline Anchor:** See [`ARCHITECTURE.md`](../ARCHITECTURE.md) (§3, §4.1, §4.3–§4.4, §5–§6) and [`wave2-tier1-consensus.md`](./specs/wave2-tier1-consensus.md) (`v5.7`, §§2, 4, 7) — Testnet v0 ships pure FIPS 205 `SLH-DSA-128s` (`7,856 B` sig) with transparent UTXOs and **permanently rejects a custom STARK VM / recursive prover on L1**.
+- **Baseline Anchor:** See [`ARCHITECTURE.md`](../ARCHITECTURE.md) (§3, §4.1, §4.3–§4.4, §5–§6) and [`wave2-tier1-consensus.md`](./specs/wave2-tier1-consensus.md) (`v5.6`, §§2, 4, 7) — Testnet v0 ships pure FIPS 205 `SLH-DSA-128s` (`7,856 B` sig) with transparent UTXOs and **permanently rejects a custom STARK VM / recursive prover on L1**.
 
 ---
 
@@ -10,7 +10,7 @@
 
 Elliptic-curve signatures (ECDSA, Schnorr) are vulnerable to Shor's algorithm. However, post-quantum signatures are significantly larger than ECDSA, and adding default shielded privacy introduces a direct tension with trivial, trustless auditability of the hard supply cap.
 
-## Ratified Testnet v0 Tier-1 Cryptographic & Transaction Wire Baseline (`wave2` `v5.7` / `#92` — Admission Subject to [`ARCHITECTURE.md` §8](../ARCHITECTURE.md))
+## Ratified Testnet v0 Tier-1 Cryptographic & Transaction Wire Baseline (`wave2` `v5.6` / `#92` — Admission Subject to [`ARCHITECTURE.md` §8](../ARCHITECTURE.md))
 
 1. **Transparent UTXO Supply & Dual-Family Pure FIPS 205 `SLH-DSA-128s` Agility (`ARCHITECTURE.md` §4.1):**
    - L1 uses **transparent UTXOs** (`sum(UTXOs) ≤ scheduledSupplyAfter(h) ≤ MAX_SUPPLY_CAP`) with **zero L1 STARK verifiers** (permanently rejecting default shielded L1 pools and L1 consensus STARK signature-aggregation circuits).
