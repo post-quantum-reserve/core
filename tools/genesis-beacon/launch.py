@@ -435,6 +435,7 @@ class NodeCheckResult:
     btc_hash_be: str | None
     h_btc_mtp: int | None
     confirmations: int
+    block_hashes: tuple[str, ...]  # one per height from `start_height` to `tip_height`
 
 
 def verify_bitcoin_node_file(
@@ -519,6 +520,17 @@ def verify_bitcoin_node_file(
                 f"(prev_hash {prev_hash_field[::-1].hex()} != parent hash {prev_dbl_sha_internal[::-1].hex()})"
             )
 
+        # Bitcoin requires each timestamp to exceed the parent's median time past, so the median
+        # never decreases and `H_btc` is unique (§6.1 Step 1). The median is the sixth largest of
+        # the parent's 11 timestamps. Where the file holds only 6 to 10 of them, the sixth largest
+        # of those is a lower bound for it.
+        parent_window = sorted(timestamps[-11:])
+        if len(parent_window) >= 6 and ts_le <= parent_window[-6]:
+            raise LaunchError(
+                f"{src}: header at height {height} has timestamp {ts_le}, which does not exceed "
+                f"the median time past of its parent (at least {parent_window[-6]})"
+            )
+
         prev_dbl_sha_internal = dbl_sha_internal
         timestamps.append(ts_le)
         display_hashes.append(dbl_sha_internal[::-1].hex())
@@ -554,6 +566,7 @@ def verify_bitcoin_node_file(
         btc_hash_be=btc_hash_be,
         h_btc_mtp=h_btc_mtp,
         confirmations=confirmations,
+        block_hashes=tuple(display_hashes),
     )
 
 
@@ -711,6 +724,20 @@ def check_launch(
                     f"height {agreed_h_btc}, whereas {uncrossed.source!r} reached tip_height "
                     f"{uncrossed.tip_height} without crossing btc_threshold"
                 )
+
+        # A node below H_btc must be behind on the same chain, not on another one. Hashes link, so
+        # its tip is enough, and the crossed nodes share one chain up to H_btc: the file that
+        # starts lowest covers the most.
+        longest = min(found_nodes, key=lambda res: res.start_height)
+        for behind in node_results:
+            if behind.h_btc is None and behind.tip_height >= longest.start_height:
+                expected = longest.block_hashes[behind.tip_height - longest.start_height]
+                if behind.block_hashes[-1] != expected:
+                    raise LaunchError(
+                        f"Bitcoin nodes disagree: {longest.source!r} has block {expected} at "
+                        f"height {behind.tip_height}, whereas {behind.source!r} has "
+                        f"{behind.block_hashes[-1]}"
+                    )
 
     drand_verified_info: dict[str, int | str] | None = None
     if drand_path is not None:
