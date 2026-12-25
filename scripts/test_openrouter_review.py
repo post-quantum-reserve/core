@@ -528,6 +528,14 @@ class LookupTests(unittest.TestCase):
         with mock.patch.object(ds, "MAX_MATCHES", 1):
             self.assertEqual(self.call("search", text="needle"), "other.md:1:needle\n[3 matches, first 1 shown]")
 
+    def test_a_file_named_like_a_pattern_matches_only_itself(self):
+        # Such a name passes the path check, so only --literal-pathspecs stops the pattern.
+        Path("*.rs").write_text("needle\n")
+        subprocess.run(["git", "--literal-pathspecs", "add", "*.rs"], check=True)
+        subprocess.run(["git", "commit", "-qm", "pattern"], check=True)
+        head = subprocess.check_output(["git", "rev-parse", "HEAD"]).decode().strip()
+        self.assertEqual(ds.search(head, "needle", "*.rs"), "*.rs:1:needle")
+
     def test_search_says_where_a_line_was_cut(self):
         with mock.patch.object(ds, "head_files", return_value={}), mock.patch.object(ds.subprocess, "run") as run:
             run.return_value = mock.Mock(returncode=0, stdout=(f"{self.head}:a:1:" + "x" * 300 + "needle\n").encode())
