@@ -126,7 +126,7 @@ impl Handler for TestHandler {
         self.tell(Told::Closed(peer, why));
     }
 
-    fn evict(&self, peers: &[InboundPeer]) -> Option<PeerId> {
+    fn evict(&self, _: &InboundPeer, peers: &[InboundPeer]) -> Option<PeerId> {
         (self.evict)(peers)
     }
 }
@@ -795,6 +795,8 @@ fn inbound_places() {
             &[InboundPeer {
                 id: PeerId(0),
                 group: node::p2p::peers::Group::V4([0; 2]),
+                crowding: 1,
+                arrived: Duration::ZERO,
                 connected: Duration::ZERO,
                 lowest_ping: None,
                 last_block: None,
@@ -863,23 +865,29 @@ fn what_is_known_about_inbound_peers() {
     }
 }
 
-/// G3, all from one address: the oldest goes. `network.rs` has the case with several groups.
+/// G3, all from one address, so each one is from a more crowded place than the last. `network.rs`
+/// has a flood from many places.
 #[test]
 fn unfinished_handshakes() {
     let a = Node::plain();
-    let mut waiting: Vec<_> = (0..16)
+    let mut waiting: Vec<_> = (0..32)
         .map(|n| {
             let raw = Raw::open(a.address);
             a.left(n + 1);
             raw
         })
         .collect();
-    assert!(!waiting[0].is_closed());
+    // The 33rd is refused at once.
+    assert!(Raw::open(a.address).is_closed());
+    assert!(!waiting[31].is_closed());
+    a.left(32);
+    // A second later the others have had twice as much, so the last of them goes.
+    a.at(S);
     let mut next = Raw::open(a.address);
-    assert!(waiting[0].is_closed());
-    assert!(!waiting[1].is_closed());
+    assert!(waiting[31].is_closed());
+    assert!(waiting[..31].iter_mut().all(|raw| !raw.is_closed()));
     assert!(!next.is_closed());
-    a.left(16);
+    a.left(32);
 }
 
 /// Dropping the network ends every connection and stops listening.
@@ -962,7 +970,7 @@ fn closing_connections_have_a_limit() {
             }
         }
         fn closed(&self, _: PeerId, _: &Closed) {}
-        fn evict(&self, peers: &[InboundPeer]) -> Option<PeerId> {
+        fn evict(&self, _: &InboundPeer, peers: &[InboundPeer]) -> Option<PeerId> {
             peers.iter().map(|p| p.id).max()
         }
     }
@@ -1013,8 +1021,8 @@ fn closing_connections_have_a_limit() {
     }
     std::thread::sleep(A_WHILE);
     let live = network.connections();
-    // G1 and G3 allow 128, and 16 more may be closing (G31).
-    assert!(live <= 144, "{live} live connections");
+    // G1 and G3 allow 144, and 32 more may be closing (G31).
+    assert!(live <= 176, "{live} live connections");
 
     // Nobody waits for the blocks any more, so the node reads one part of each, not all 32.
     drop(peers);

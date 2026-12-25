@@ -19,6 +19,15 @@ import verify_aegis_apk as v  # noqa: E402
 V2, V3, PAD, GOOGLE = 0x7109871A, 0xF05368C0, 0x42726577, 0x504B4453
 
 
+def signers(*each: bytes) -> bytes:
+    """The value of a v2 or v3 block: a length-prefixed list of length-prefixed signers."""
+    body = b"".join(struct.pack("<L", len(s)) + s for s in each)
+    return struct.pack("<L", len(body)) + body
+
+
+SIG = signers(b"sig")
+
+
 def unsigned(files=(("classes.dex", b"dex"), ("lib/arm64-v8a/libaegis_jni.so", b"\x7fELF"))) -> bytes:
     out = io.BytesIO()
     with zipfile.ZipFile(out, "w") as z:
@@ -33,7 +42,7 @@ def block(pairs) -> bytes:
     return size + body + size + b"APK Sig Block 42"
 
 
-def signed(apk: bytes, pairs=((V2, b"sig"), (V3, b"sig"), (PAD, bytes(9))), padding=bytes(100)) -> bytes:
+def signed(apk: bytes, pairs=((V2, SIG), (V3, SIG), (PAD, bytes(9))), padding=bytes(100)) -> bytes:
     offset = struct.unpack("<L", apk[-6:-2])[0]
     extra = padding + block(pairs)
     end = apk[-22:-6] + struct.pack("<L", offset + len(extra)) + apk[-2:]
@@ -68,11 +77,15 @@ class VerifyApk(unittest.TestCase):
         own = unsigned()
         self.refused(signed(own, padding=b"\0hidden\0"), own, "files inside")
         self.refused(signed(own, padding=bytes(4096)), own, "files inside")
-        self.refused(signed(own, pairs=((V2, b"sig"), (PAD, b"hidden"))), own, "padding is not zero")
-        self.refused(signed(own, pairs=((V2, b"sig"), (GOOGLE, b"x"))), own, "0x504b4453")
-        self.refused(signed(own, pairs=((V2, b"sig"), (V2, b"sig"))), own, "repeated")
+        self.refused(signed(own, pairs=((V2, SIG), (PAD, b"hidden"))), own, "padding is not zero")
+        self.refused(signed(own, pairs=((V2, SIG), (GOOGLE, b"x"))), own, "0x504b4453")
+        self.refused(signed(own, pairs=((V2, SIG), (V2, SIG))), own, "repeated")
         # A v3.1 block names another signer for Android 13 and later.
-        self.refused(signed(own, pairs=((V2, b"sig"), (V3, b"sig"), (0x1B93AD61, b"sig"))), own, "0x1b93ad61")
+        self.refused(signed(own, pairs=((V2, SIG), (V3, SIG), (0x1B93AD61, b"sig"))), own, "0x1b93ad61")
+        # Two signers in one block, extra data after the signer, and no signer list at all.
+        for bad in (signers(b"theirs", b"sig"), SIG + b"x", signers(), b"sig", b""):
+            for block_id in (V2, V3):
+                self.refused(signed(own, pairs=((block_id, bad),)), own, "exactly one signer")
         self.refused(signed(own) + b"x", own, "end record")
         self.refused(signed(own)[:-2] + b"\1\0x", own, "end record")
 
@@ -89,7 +102,7 @@ class VerifyApk(unittest.TestCase):
         at = good.index(b"APK Sig Block 42") - 8
         for size in (0, 23, 1 << 40, struct.unpack("<Q", good[at:at + 8])[0] - 1):
             self.refused(good[:at] + struct.pack("<Q", size) + good[at + 8:], own, "malformed")
-        pair = good.index(struct.pack("<QL", 7, V2))
+        pair = good.index(struct.pack("<QL", len(SIG) + 4, V2))
         for length in (0, 3, 1 << 40):
             self.refused(good[:pair] + struct.pack("<Q", length) + good[pair + 8:], own, "malformed")
 

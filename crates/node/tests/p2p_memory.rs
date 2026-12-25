@@ -192,19 +192,22 @@ fn the_bound_itself() {
     assert_eq!(decoded_bytes_bound(2_097_152), 11_535_360);
 }
 
-/// The budgets of 20,000 addresses that have left (G29), and one more.
+/// The budgets of 20,000 addresses that have left (G29), each in a site and a group of its own,
+/// which takes the most. As many again came before and are forgotten.
 #[test]
 fn remembered_addresses() {
     let (bytes, _ledger) = peak_memory(|| {
         let mut ledger = Ledger::default();
-        for n in 0..20_001u32 {
-            ledger.connect(n.to_be_bytes().into(), Duration::ZERO);
-            ledger.disconnect(n.to_be_bytes().into(), Duration::ZERO);
+        for n in 0..40_001u32 {
+            let [a, b, c, d] = n.to_be_bytes();
+            let ip = [0x20 + a, b, c, d, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1].into();
+            ledger.connect(ip, Duration::ZERO);
+            ledger.disconnect(ip, Duration::ZERO);
         }
         ledger
     });
     println!("{:.1} MiB", bytes as f64 / f64::from(1 << 20));
-    assert!(bytes <= 10 << 20, "{bytes}");
+    assert!(bytes <= 15 << 20, "{bytes}");
 }
 
 #[test]
