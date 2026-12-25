@@ -8,7 +8,8 @@ use core_types::codec::{
 };
 use devnet::genesis::GENESIS_ID;
 use devnet::rules::regtest;
-use node::rules::{sha3, signature_valid};
+use node::rules::sha3;
+use node::spending::Spending;
 use node_rpc::hex::encode;
 use serde_json::json;
 use wallet::file::Wallet;
@@ -84,7 +85,7 @@ fn output(block: &[u8], tx: usize) -> (OutPoint, Spendable) {
 
 #[test]
 fn both_signature_schemes_pay() {
-    let node = TestNode::with("wallet", regtest(signature_valid), || NOW);
+    let node = TestNode::with("wallet", regtest(Spending::REAL), || NOW);
     let owner = wallet(GENESIS_ID).key(&MINED).locking_digest();
     let blocks = node.grow(&owner, 720);
     let send =

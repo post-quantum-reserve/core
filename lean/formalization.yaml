@@ -1987,8 +1987,8 @@ packages:
     editable_proof_files:
       - lean/wire-codec/WireCodec/CodecProofs.lean
     scopes:
-      codec: "Encodings of wave2 v5.5 sections 2.1 and 4.1 to 4.4 over byte lists. Contextual rules (coinbase position and height, value, maturity, signatures) belong to the #114 specifications. The Rust mirror is a prototype sampled by vectors."
-      hashing: "SHA3-256 is an arbitrary function H. Binding statements return a named collision of H and never assume that H has none. The SHA3-256 in ExportVectors.lean only produces vectors."
+      codec: "Encodings of wave2 v5.7 sections 2.1 and 4.1 to 4.4 over byte lists. Contextual rules (coinbase position and height, value, maturity, signatures) belong to the #114 specifications. The Rust mirror is a prototype sampled by vectors."
+      hashing: "SHA3-256 is an arbitrary function H, and BLAKE3 inside pow_hash (section 2.2) an arbitrary function B. Binding statements return a named collision of H and never assume that H has none or anything about B. The SHA3-256 in ExportVectors.lean only produces vectors, and the pow rows fix the output of B because Lean has no BLAKE3."
       nonvacuity: "Each locked predicate fails for a wrong definition, and the binding statements fail without their collision case (L-261216-qzii)."
     theorems:
       - id: codec_lawful
@@ -2055,7 +2055,7 @@ packages:
         symbol: WireCodec.identifiers_stmt
         statement_def: WireCodec.IdentifiersStmt
         scope: hashing
-        vector_samples: [blocks, roots, signed, locks]
+        vector_samples: [blocks, roots, signed, locks, pow]
         status: verified
       - id: codec_domain_root
         symbol: WireCodec.domain_root_stmt
@@ -2068,6 +2068,12 @@ packages:
         statement_def: WireCodec.WtxidBindsStmt
         scope: hashing
         vector_samples: [blocks]
+        status: verified
+      - id: codec_pow_binds
+        symbol: WireCodec.pow_binds_stmt
+        statement_def: WireCodec.PowBindsStmt
+        scope: hashing
+        vector_samples: [pow, hashes]
         status: verified
       - id: codec_message_binds
         symbol: WireCodec.message_binds_stmt
@@ -2097,6 +2103,13 @@ packages:
         status: verified
       - id: codec_wtxid_needs_collision
         symbol: WireCodec.wtxid_needs_collision
+        source: lean/wire-codec/WireCodec/CodecProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: codec_pow_needs_collision
+        symbol: WireCodec.pow_needs_collision
         source: lean/wire-codec/WireCodec/CodecProofs.lean
         spec_locked: false
         scope: nonvacuity
@@ -2216,6 +2229,20 @@ packages:
         status: verified
       - id: codec_witness_only_fails_wtxid
         symbol: WireCodec.witness_only_fails_wtxid
+        source: lean/wire-codec/WireCodec/CodecProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: codec_blake3_only_fails_pow_binds
+        symbol: WireCodec.blake3_only_fails_pow_binds
+        source: lean/wire-codec/WireCodec/CodecProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: codec_prev_only_fails_pow_binds
+        symbol: WireCodec.prev_only_fails_pow_binds
         source: lean/wire-codec/WireCodec/CodecProofs.lean
         spec_locked: false
         scope: nonvacuity

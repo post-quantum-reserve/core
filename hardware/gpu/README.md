@@ -3,8 +3,11 @@
 An OpenCL C 1.2 kernel for the proof of work of [`wave2-tier1-consensus.md`](../../rfcs/specs/wave2-tier1-consensus.md) §2.2:
 
 ```text
-pow_hash(header) = SHA3-256(0x07 ‖ BLAKE3(header))        valid when pow_hash(header) ≤ target
+context          = SHA3-256(0x08 ‖ header[32..])                               once per template, on the host
+pow_hash(header) = SHA3-256(0x07 ‖ BLAKE3(header) ‖ header[0..32] ‖ context)  valid when pow_hash(header) ≤ target
 ```
+
+Each counter costs 3 BLAKE3 compressions and one Keccak-f[1600] permutation. The context leaves out only the nonce, so a new timestamp costs a new context. Rolling timestamps instead of counters therefore saves nothing while a permutation costs more than two compressions, which published GPU and ASIC rates put at 3 to 8.5.
 
 It is the GPU part of [#95](https://github.com/post-quantum-reserve/core/issues/95), licensed `MIT OR Apache-2.0` like the rest of the repository. It is written from the BLAKE3 paper and FIPS 202, and contains no code from another miner or hash library. It is not a miner yet: there is no node to fetch work from and nothing submits a block.
 
@@ -47,7 +50,7 @@ CI has no OpenCL driver, so **CI does not test the kernel**. After a change to i
 
 ## Interface
 
-`search` in [`kernels/pow.cl`](./kernels/pow.cl) takes the header as little-endian 32-bit words, the first counter, and the target as four 64-bit words, most significant first. It tries one counter per work item and returns the offsets of all hits. The counter is the last 8 of the 32 nonce bytes, little-endian. The host chooses the first 24, so miners can be given separate ranges.
+`search` in [`kernels/pow.cl`](./kernels/pow.cl) takes the header and its context as little-endian 32-bit words, the first counter, and the target as four 64-bit words, most significant first. It tries one counter per work item and returns the offsets of all hits. The counter is the last 8 of the 32 nonce bytes, little-endian. The host chooses the first 24, so miners can be given separate ranges.
 
 The header length is the build constant `HEADER_BYTES`. Every length from 132 to 192 bytes that is a multiple of 4 takes three BLAKE3 blocks and needs no other change. That includes the 176 bytes considered in [#72](https://github.com/post-quantum-reserve/core/issues/72).
 

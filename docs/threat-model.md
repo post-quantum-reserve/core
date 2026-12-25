@@ -106,7 +106,7 @@ Consensus code (anything in `crates/node/` or workspace dependencies deciding bl
 
 ### Named threat: one farm gets the first chips (exclusive first-batch chip capture)
 
-**What happens.** The first dedicated chips for `SHA3-256(0x07 ‖ BLAKE3(header_144B))` go to a single operator, because it designed them privately or bought the whole first batch. Everyone else still mines on GPUs and FPGAs. If the operator's hashrate exceeds everyone else's combined, it finds most blocks, collects most of the new coins, and can censor or reorganise the chain until enough competing hashrate arrives.
+**What happens.** The first dedicated chips for `pow_hash` (`BLAKE3` of the header inside `0x07`-tagged `SHA3-256`) go to a single operator, because it designed them privately or bought the whole first batch. Everyone else still mines on GPUs and FPGAs. If the operator's hashrate exceeds everyone else's combined, it finds most blocks, collects most of the new coins, and can censor or reorganise the chain until enough competing hashrate arrives.
 
 **Why A1 does not cover it.** A1 is rented, general-purpose hardware with no sunk cost, used for hours. This operator owns single-purpose hardware and can hold its lead for months. Its sunk cost is a reason not to destroy the coin's value. It is no protection against concentrated issuance or censorship.
 
