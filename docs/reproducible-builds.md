@@ -4,32 +4,43 @@ Two people who build the same commit should get the same binary, so a release ca
 
 ## What exists
 
-- **The Aegis APK** is already reproducible (#217). `aegis/android/build.sh release` builds it with the compilers pinned in `aegis/android/release-toolchain.env`, and [`aegis-android-release.yml`](../.github/workflows/aegis-android-release.yml) builds it on two different runner images and compares every byte.
-- **Node and wallet binaries:** [`scripts/repro_build.sh`](../scripts/repro_build.sh) follows the same method. It clears caller settings that change the output, maps the three machine-dependent source paths (checkout, Cargo home, Rust source) to fixed names, copies HEAD's tracked files to two different paths, builds each, and compares the bytes.
-- **CI for the wallet:** [`wallet-release-repro.yml`](../.github/workflows/wallet-release-repro.yml) runs the script on two runner images, the second with a different checkout path, home directory, Cargo home, time zone, locale and umask, and fails unless the binaries match. It has not run on GitHub yet.
+- **The Aegis APK** is reproducible (#217, #439). `aegis/android/build.sh release` builds it with the compilers pinned in `aegis/android/release-toolchain.env`, and [`aegis-android-release.yml`](../.github/workflows/aegis-android-release.yml) builds it on two different runner images and compares every byte.
+- **The wallet binary `pqr-wallet`:** [`scripts/repro_build.sh`](../scripts/repro_build.sh) copies HEAD's tracked files to two different paths, builds each and compares the bytes. It clears caller settings that change the output and maps the three machine-dependent source paths (checkout, Cargo home, Rust source) to fixed names.
+- **CI for the wallet:** [`wallet-release-repro.yml`](../.github/workflows/wallet-release-repro.yml) runs the script on two runner images and fails unless the binaries match.
+
+To check a commit yourself, on x86_64 Linux with rustup, git and a C compiler:
+
+```bash
+scripts/repro_build.sh
+```
+
+## The release compiler
+
+[`scripts/release-toolchain.env`](../scripts/release-toolchain.env) names one compiler and one target for every released command-line program: Rust 1.100.1, the version the Aegis release uses, for `x86_64-unknown-linux-musl`. It is a file of its own because a repository-wide `rust-toolchain.toml` would also move the Android and test jobs. CI's `G3e` lint job stays on its own version, 1.97.0, which has no effect on released bytes.
+
+The musl target matters. With the usual `x86_64-unknown-linux-gnu` target, the program contains start-up code and version text from the building machine's own C compiler and C library, so two Linux versions give different bytes. The script instead links a static program with only the linker, C library and start-up files that come with the pinned Rust toolchain. The result also runs on any x86_64 Linux.
 
 ## What it has shown
 
-All runs below used Rust 1.97.0 on one Linux x86-64 machine, on 2026-12-25, for `pqr-wallet` at commit `572e1621bc045ced82d7387b15e94ac7a0699c08`.
+All runs below built `pqr-wallet` with Rust 1.100.1 on 2026-12-25, from the source at main's `61db317`, on one physical machine. The Ubuntu rows ran in containers with that release's own C compiler.
 
-| Run | SHA-256 |
-| --- | --- |
-| `repro_build.sh`, two copies at different paths | `da54ff54203143862f50ac9ebc6c8b392b19f155d348774af8a7610c1b37a86c` (both) |
-| `repro_build.sh` with a separate, freshly filled Cargo home | `da54ff54203143862f50ac9ebc6c8b392b19f155d348774af8a7610c1b37a86c` (both) |
-| `repro_build.sh` as the CI second job runs it: other checkout path, home, Cargo home, `TZ=Pacific/Kiritimati`, `LC_ALL=C`, `umask 077` | `da54ff54203143862f50ac9ebc6c8b392b19f155d348774af8a7610c1b37a86c` (both) |
-| Plain `cargo build --release`, default Cargo home | starts `1676a562c02b3188` |
-| Plain `cargo build --release`, the separate Cargo home | starts `09c01a1e2db63770` |
+| Settings | Built on | SHA-256 starts |
+| --- | --- | --- |
+| `x86_64-unknown-linux-gnu` (first draft of the script) | Ubuntu 24.04, GCC 13.3 | `9abcdacb143b6c59` |
+| `x86_64-unknown-linux-gnu` (first draft of the script) | Ubuntu 26.04, GCC 15.2 | `7f471f4b830038f6` |
+| `scripts/repro_build.sh` | Ubuntu 24.04, GCC 13.3 | `7af27192933a7613` |
+| `scripts/repro_build.sh` | Ubuntu 26.04, GCC 15.2 | `7af27192933a7613` |
+| `scripts/repro_build.sh`, other build folder with a space, umask 077, caller's `RUSTFLAGS` set | the host | `7af27192933a7613` |
 
-Without the path remapping, the Cargo home changes the binary; with it, the binary does not depend on the checkout path or the Cargo home. These runs do not show that another machine or Linux distribution gives the same bytes.
+In every row the script's own two builds matched, so two builds on one machine cannot show the problem of the first two rows. The full digest is `7af27192933a761393868c2d4e24c8d8d37811e194bf5db82a0999baf22e7321`. It changes with any change to the wallet's source, dependencies or pins.
 
-The hash holds only for the script's settings and Rust version. `RUST_VERSION` overrides the default of 1.97.0, the version CI's `G3e` job pins.
+These runs shared one copy of the Rust toolchain. They do not show that the toolchain itself is honest, and they are not a check by an independent operator.
 
 ## What is left
 
-1. **One release compiler.** The Aegis release pins Rust 1.100.1 and `G3e` pins 1.97.0. A node release should name one version in a file of its own, as `release-toolchain.env` does for Aegis, rather than in a repository-wide `rust-toolchain.toml`, which would also move the Android jobs.
-2. **A first green run** of the wallet CI job on GitHub, which tests a second OS image.
-3. **The node binary.** `crates/node` has no binary yet; once it has one, it gets the same CI job.
-4. **A second operator** who runs the script on their own machine and publishes the hash for the same commit.
-5. **A published attestation format**: commit, toolchain, target, binary hash and operator, signed with the operator's key.
+1. **The other programs.** `pqr-wallet-online` builds reproducibly on one machine with the same script (`scripts/repro_build.sh wallet-online pqr-wallet-online`) but has no CI job. `crates/node` has no binary yet; once it has one, it gets the same job.
+2. **A second operator** who runs the script on their own machine and publishes the hash for the same commit.
+3. **A published attestation format**: commit, toolchain, target, binary hash and operator, signed with the operator's key.
 
 *Assisted-by: Claude app (Claude Opus 5.5)*
+*Assisted-by: Claude Code (Claude Opus 5.6)*

@@ -4,25 +4,33 @@
 # releases (#99, #71). It follows aegis/android/build.sh release, which already
 # builds the Aegis APK reproducibly (#217).
 #
-# Usage: [RUST_VERSION=x.y.z] scripts/repro_build.sh [package] [binary]
-#   defaults: wallet pqr-wallet, Rust 1.97.0 (the version CI's G3e job pins)
+# Usage: scripts/repro_build.sh [package] [binary]     (default: wallet pqr-wallet)
+#
+# The compiler and target come from scripts/release-toolchain.env. The result is
+# a static program linked only with files from that Rust toolchain: the usual
+# target takes start-up code from the machine's own C compiler, so two Linux
+# versions give different bytes. Needs rustup, git, and a C compiler for the
+# build scripts, which are not part of the result; on x86_64 Linux.
 #
 # Exit 0 when both builds are byte-identical, 1 when they differ, 2 on an error.
 # It changes nothing in the working tree; the copies live under a temporary
-# directory. The hash it prints holds only for these settings and this Rust
-# version; a plain `cargo build --release` gives a different binary.
+# directory. The hash holds only for these settings; a plain
+# `cargo build --release` gives a different binary.
 set -euo pipefail
 
 pkg="${1:-wallet}"
 bin="${2:-pqr-wallet}"
-rust="${RUST_VERSION:-1.97.0}"
 root="$(cd "$(dirname "$0")/.." && pwd -P)"
 
-# The copy comes from HEAD's tracked files, so a dirty tree would not match the commit it is labelled with.
-if [ -n "$(git -C "$root" status --porcelain --untracked-files=no)" ]; then
-  echo "commit or stash local changes first: the build copies tracked files at HEAD" >&2
+die() {
+  echo "$*" >&2
   exit 2
-fi
+}
+
+# The copy comes from HEAD's tracked files, so a dirty tree would not match the commit it is labelled with.
+dirty="$(git -C "$root" status --porcelain --untracked-files=no)" || die "git cannot read $root"
+[ -z "$dirty" ] || die "commit or stash local changes first: the build copies tracked files at HEAD"
+. "$root/scripts/release-toolchain.env"
 
 # Settings of the caller that would change the binary (as in aegis/android/build.sh).
 for name in $(compgen -e); do
@@ -32,51 +40,71 @@ for name in $(compgen -e); do
     ;;
   esac
 done
-for file in "${CARGO_HOME:-$HOME/.cargo}"/config{,.toml}; do
-  [ ! -e "$file" ] || echo "Warning: your settings in $file can change this binary." >&2
-done
 
 # Fixed epoch: the commit's timestamp, so build scripts that read it agree.
-SOURCE_DATE_EPOCH="$(git -C "$root" log -1 --format=%ct)"
+SOURCE_DATE_EPOCH="$(git -C "$root" log -1 --format=%ct)" || die "no commit to build"
 export SOURCE_DATE_EPOCH LC_ALL=C TZ=UTC
 
-if ! rustc "+$rust" --version >/dev/null 2>&1; then
-  rustup toolchain install "$rust" --profile minimal --no-self-update >&2
-fi
+rustup toolchain install "$RUST_VERSION" --profile minimal --no-self-update --target "$RUST_TARGET" >&2 \
+  || die "cannot install Rust $RUST_VERSION for $RUST_TARGET"
 
 # cargo must see the same spelling of its home as the remap flag, so resolve links.
 mkdir -p "${CARGO_HOME:-$HOME/.cargo}"
 CARGO_HOME="$(cd "${CARGO_HOME:-$HOME/.cargo}" && pwd -P)"
 export CARGO_HOME
-sysroot="$(rustc "+$rust" --print sysroot)"
-commit="$(rustc "+$rust" -vV | sed -n 's/^commit-hash: //p')"
+sysroot="$(rustc "+$RUST_VERSION" --print sysroot)"
+commit="$(rustc "+$RUST_VERSION" -vV | sed -n 's/^commit-hash: //p')"
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 work="$(cd "$work" && pwd -P)"
 
+# cargo also reads settings from its home and from every folder above the source.
+dir="$work"
+while :; do
+  for file in "$dir"/.cargo/config{,.toml}; do
+    [ ! -e "$file" ] || echo "Warning: your settings in $file can change this binary." >&2
+  done
+  [ "$dir" != / ] || break
+  dir="$(dirname "$dir")"
+done
+for file in "$CARGO_HOME"/config{,.toml}; do
+  [ ! -e "$file" ] || echo "Warning: your settings in $file can change this binary." >&2
+done
+
+# build <folder>: prints the digest. Every step ends in die, because bash does
+# not apply `set -e` inside $(...).
 build() {
-  local src="$work/$1/src"
-  mkdir -p "$src"
-  # Tracked files at HEAD only, so untracked local files cannot change the result. Symlinks stay symlinks.
-  (cd "$root" && git ls-files -z | tar --null -T - -cf -) | tar -xf - -C "$src"
+  local src="$work/$1/src" out="$work/$1/target" sum
+  mkdir -p "$src" || die "cannot create $src"
+  # Tracked files at HEAD only, so untracked local files cannot change the result.
+  git -C "$root" archive HEAD | tar -xf - -C "$src" || die "cannot copy the source"
   # Panic messages carry source paths; map the three that depend on the machine to fixed names.
   local flags=(
     "--remap-path-prefix=$src=/pqr"
     "--remap-path-prefix=$CARGO_HOME=/cargo"
     "--remap-path-prefix=$sysroot/lib/rustlib/src/rust=/rustc/$commit"
+    # Link with the toolchain's own linker, C library and start-up files, not the machine's.
+    "-Clinker=rust-lld"
+    "-Clinker-flavor=ld.lld"
+    "-Clink-self-contained=yes"
   )
-  # Separated by 0x1f, so a path may contain spaces.
-  CARGO_ENCODED_RUSTFLAGS="$(IFS=$'\x1f'; printf '%s' "${flags[*]}")" \
-    cargo "+$rust" build --manifest-path "$src/Cargo.toml" --locked --release \
-    -p "$pkg" --bin "$bin" --target-dir "$work/$1/target" >&2 || exit 2
-  sha256sum "$work/$1/target/release/$bin" | cut -d' ' -f1
+  # Built from inside the copy, so cargo reads no settings from the caller's folder.
+  # Flags are separated by 0x1f, so a path may contain spaces.
+  (
+    cd "$src" || exit
+    CARGO_ENCODED_RUSTFLAGS="$(IFS=$'\x1f'; printf '%s' "${flags[*]}")" \
+      cargo "+$RUST_VERSION" build --locked --release --target "$RUST_TARGET" \
+      -p "$pkg" --bin "$bin" --target-dir "$out"
+  ) >&2 || die "the build failed"
+  sum="$(sha256sum "$out/$RUST_TARGET/release/$bin")" || die "the build left no $bin"
+  echo "${sum%% *}"
 }
 
-a="$(build a)"
-b="$(build b)"
+a="$(build a)" || exit 2
+b="$(build b/deeper)" || exit 2
 echo "commit:    $(git -C "$root" rev-parse HEAD)"
-echo "toolchain: $(rustc "+$rust" --version)"
+echo "toolchain: $(rustc "+$RUST_VERSION" --version) for $RUST_TARGET"
 echo "build a:   $a"
 echo "build b:   $b"
 if [ "$a" = "$b" ]; then
