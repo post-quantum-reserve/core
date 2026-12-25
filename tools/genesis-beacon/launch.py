@@ -142,10 +142,19 @@ def _load_strict_json_object(
         raise LaunchError(f"{label} {path_str!r} is not valid UTF-8") from exc
 
     # Python's own limit differs between versions, and none of these files nests deeper than 2.
-    # Brackets inside text count too, but no valid field has any.
+    # Brackets inside text are skipped: a "]" there would hide a level.
     depth = 0
-    for char in text:
-        if char in "[{":
+    in_text = False
+    chars = iter(text)
+    for char in chars:
+        if in_text:
+            if char == "\\":
+                next(chars, None)
+            elif char == '"':
+                in_text = False
+        elif char == '"':
+            in_text = True
+        elif char in "[{":
             depth += 1
             if depth > MAX_JSON_DEPTH:
                 raise LaunchError(f"{label} {path_str!r} is nested too deeply")

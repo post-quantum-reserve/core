@@ -1457,6 +1457,10 @@ class TestSingleFaultsAgainstReadyFixture(_CliTestMixin, unittest.TestCase):
                     # Eight levels, the object around them included, and one more.
                     (good.replace(number, "[" * 7 + "]" * 7), "must be an integer, got list"),
                     (good.replace(number, '{"a":' * 8 + "0" + "}" * 8), "is nested too deeply"),
+                    # Brackets inside text neither hide a level nor add one.
+                    (good.replace(number, '["]",' * 100_000), "is nested too deeply"),
+                    (good.replace(number, '["\\"]",' * 8 + "0" + "]" * 8), "is nested too deeply"),
+                    (good.replace(number, '"' + "[" * 9 + '"'), "must be an integer, got str"),
                 ):
                     with self.subTest(key=key, reason=reason):
                         bad.write_text(text, encoding="utf-8")
