@@ -1615,6 +1615,36 @@ fn block_only_peers_come_back_first() {
     node.fill(at(32 * MINUTE));
     assert_eq!(node.count(Outbound::BlockOnly), 2);
 
+    // If nobody answered, they are tried again after a minute, and their places stay free so long.
+    let mut node = restore();
+    let fail = |node: &mut Node, now| {
+        let (id, addr, _) = node.dial(now).unwrap();
+        node.finder.unreachable(id);
+        node.close(id, now);
+        addr
+    };
+    fail(&mut node, at(T0));
+    fail(&mut node, at(T0));
+    node.finder.first_sync_done();
+    assert_eq!(node.fill(at(10 * SECOND)).len(), 8);
+    node.fill(at(MINUTE - SECOND));
+    assert_eq!(node.count(Outbound::BlockOnly), 0);
+    // One comes back. The other fails again, and another address gets its place.
+    let given_up = fail(&mut node, at(MINUTE));
+    let back: Vec<_> = node.fill(at(MINUTE)).iter().map(|c| (c.1, c.2)).collect();
+    assert_eq!((back.len(), back[0].1), (2, Outbound::BlockOnly));
+    assert!(wanted.contains(&back[0].0) && back[0].0 != given_up);
+    assert!(!wanted.contains(&back[1].0) && back[1].1 == Outbound::BlockOnly);
+
+    // If one hangs up, it has to wait for longer, and only the place of the other stays free.
+    let mut node = restore();
+    let (id, ..) = node.dial(at(T0)).unwrap();
+    node.close(id, at(T0));
+    fail(&mut node, at(T0));
+    node.finder.first_sync_done();
+    node.fill(at(10 * SECOND));
+    assert_eq!(node.count(Outbound::BlockOnly), 1);
+
     // If another peer works, a saved one that fails is given up. But if nobody answered an attempt
     // from before that, the line may not have worked yet, and there is a second one.
     for nobody_answered in [false, true] {
