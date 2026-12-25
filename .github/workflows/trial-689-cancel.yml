@@ -11,7 +11,7 @@ jobs:
   first:
     runs-on: ubuntu-latest
     timeout-minutes: 3
-    steps: [{run: sleep 150}]
+    steps: [{run: sleep 3}]
   second:
     needs: first
     runs-on: ubuntu-latest
@@ -20,7 +20,7 @@ jobs:
   slow:
     runs-on: ubuntu-latest
     timeout-minutes: 1
-    steps: [{run: sleep 50}]
+    steps: [{run: sleep 150}]
   gate-always:
     if: ${{ always() }}
     needs: [first, second, slow]
