@@ -22,7 +22,7 @@ The [Testnet v0 target](./rfcs/specs/wave2-tier1-consensus.md) pays zero at gene
 - [Engineering Lessons & Mechanical Enforcement](./LESSONS.md): Conflict-free lessons register (`lessons/entries/`) and CI-enforced `repo_lint.py` rules.
 - [Shared Agent Skills](./.agents/skills/repro-first-bugfix/SKILL.md): Portable `SKILL.md` playbooks (mirrored in `.claude/skills/`) for repro-first bugfixes, lessons-to-lints, pre-PR verification, cross-model reviews, and Lean ↔ Rust parity.
 - [Threat Model](./docs/threat-model.md): Repository security boundaries, untrusted-PR rules, and consensus/tooling threat surfaces.
-- [Wave 2 Tier-1 Consensus Spec](./rfcs/specs/wave2-tier1-consensus.md): Consolidated Testnet v0 wire, PoW, weight, and emission specification (`v5.7`).
+- [Wave 2 Tier-1 Consensus Spec](./rfcs/specs/wave2-tier1-consensus.md): Consolidated Testnet v0 wire, PoW, weight, and emission specification.
 
 ## Open Design RFCs (`rfcs/README.md`)
 - `rfcs/001-consensus-and-propagation.md`: Linear Nakamoto PoW vs. BlockDAG; DAA; censorship-resistant gossip (working baseline in `ARCHITECTURE.md`).
