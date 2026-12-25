@@ -22,7 +22,9 @@
 //! What the caller must do: set a time limit on each wait for
 //! [`Event::Connected`] (from the start, and from [`Event::WaitingForDevice`])
 //! and on the wait after [`Event::Stopping`], and call
-//! [`Session::disconnected`] when one runs out or the cable is unplugged.
+//! [`Session::disconnected`] when one runs out or the cable is unplugged. A
+//! step can hold packets and no event, also during those waits: write them,
+//! and let the time limit run on.
 #![no_std]
 #![forbid(unsafe_code)]
 
@@ -36,7 +38,7 @@ mod session;
 mod wire;
 
 pub use device::{BackupRefusal, Device, DeviceRefusal, Firmware, Model};
-pub use message::{Failure, FailureKind, Pin};
+pub use message::{plain, Failure, FailureKind, Pin};
 pub use packet::{Packet, PacketError, MAX_BODY, PACKET_LEN};
 pub use plan::{Plan, PlanError, RequestError};
 pub use session::{After, BadAccount, ButtonRequest, End, Event, Misuse, Reason, Session, Step};

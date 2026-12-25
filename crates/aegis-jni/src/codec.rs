@@ -23,7 +23,7 @@ use aegis_check::address::Network;
 use aegis_check::rules::{
     Amount, Bytes, CapKind, Chain, ChainState, HoldRecord, OutPoint, PerChain, Rules, TxOut, Txid,
 };
-use aegis_check::signed::Approved;
+use aegis_check::signed::{Approved, SignedNonce};
 use aegis_check::state::{
     ApprovalRecord, Method, PayeeAddress, PayeeEntry, Setting, State, Status,
 };
@@ -45,6 +45,10 @@ pub fn hex(b: &[u8]) -> String {
 pub fn unhex(s: &str) -> R<Vec<u8>> {
     if !s.len().is_multiple_of(2) {
         return Err("odd hex length".into());
+    }
+    // `from_str_radix` alone would also take a plus sign.
+    if !s.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("bad hex".into());
     }
     (0..s.len())
         .step_by(2)
@@ -395,6 +399,9 @@ pub struct Extra {
     pub psbt: Vec<u8>,
     /// Never normalize unreadable intent to an intentional absence on rewrite.
     pub cancel_only: bool,
+    /// This phone built the payment (§3.5), or the move (§4.6): no computer
+    /// took part. Fixed at Confirm.
+    pub built: bool,
     pub relay: Option<Vec<u8>>,
     pub approved: Option<Approved>,
     pub brief: Vec<BriefLine>,
@@ -655,6 +662,7 @@ fn extra_json(e: &Extra) -> Value {
     json!({
         "txid": txid_display(&e.txid),
         "psbt": hex(&e.psbt),
+        "built": e.built,
         "relay": e.relay.as_ref().map(|r| hex(r)),
         "approved": e.approved.as_ref().map(|a| json!({
             "tx": hex(&a.tx().serialize_no_witness()),
@@ -671,6 +679,7 @@ fn extra_parse(v: &Value) -> R<Extra> {
         txid: txid_parse(str_of(o, "txid")?)?,
         psbt: hex_of(o, "psbt")?,
         cancel_only: false,
+        built: o.contains_key("built") && bool_of(o, "built")?,
         relay: match field(o, "relay")? {
             Value::Null => None,
             r => Some(unhex(r.as_str().ok_or("relay: not a string")?)?),
@@ -774,6 +783,44 @@ pub fn ledger_public_keys(b: &[u8]) -> R<Vec<Bytes>> {
     Ok(keys)
 }
 
+/// The ledger's list of signature nonces from earlier checks (§5.4 step 6),
+/// oldest first, each as nonce and signed digest. A ledger written before the
+/// list existed has no such field and reads as empty.
+pub fn ledger_signed_nonces(b: &[u8]) -> R<Vec<SignedNonce>> {
+    let v: Value = serde_json::from_slice(b).map_err(|e| format!("ledger: {e}"))?;
+    let o = obj(&v, "ledger")?;
+    if !o.contains_key("signed_nonces") {
+        return Ok(Vec::new());
+    }
+    let list = arr_of(o, "signed_nonces")?
+        .iter()
+        .map(|x| {
+            let b = unhex(x.as_str().ok_or("signed_nonces: not a string")?)?;
+            match (b.first_chunk::<32>(), b.last_chunk::<32>(), b.len()) {
+                (Some(&nonce), Some(&digest), 64) => Ok(SignedNonce { nonce, digest }),
+                _ => Err("signed_nonces: not 64 bytes".to_string()),
+            }
+        })
+        .collect::<R<Vec<_>>>()?;
+    if list.iter().collect::<std::collections::BTreeSet<_>>().len() != list.len() {
+        return Err("duplicate signed_nonces entry".into());
+    }
+    Ok(list)
+}
+
+/// The latest time a chain snapshot proved to this phone (§3.1). A ledger
+/// written before it was kept has no such field and reads as 0; the next sync
+/// fills it.
+pub fn ledger_latest_seen(b: &[u8]) -> R<u64> {
+    let v: Value = serde_json::from_slice(b).map_err(|e| format!("ledger: {e}"))?;
+    let o = obj(&v, "ledger")?;
+    if !o.contains_key("latest_seen") {
+        return Ok(0);
+    }
+    u64_of(o, "latest_seen")
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn ledger_encode(
     approvals: &[ApprovalRecord],
     spent: &[Txid],
@@ -781,6 +828,8 @@ pub fn ledger_encode(
     extras: &[Extra],
     backup: Option<&BackupRecord>,
     public_keys: &[Bytes],
+    signed_nonces: &[SignedNonce],
+    latest_seen: u64,
 ) -> Vec<u8> {
     json!({
         "v": LEDGER_VERSION,
@@ -793,6 +842,8 @@ pub fn ledger_encode(
         "extras": extras.iter().map(extra_json).collect::<Vec<_>>(),
         "backup": backup.map(backup_json),
         "public_keys": public_keys.iter().map(|s| hex(s)).collect::<Vec<_>>(),
+        "signed_nonces": signed_nonces.iter().map(|n| hex(&[n.nonce, n.digest].concat())).collect::<Vec<_>>(),
+        "latest_seen": latest_seen,
     })
     .to_string()
     .into_bytes()
@@ -821,11 +872,18 @@ pub fn ledger_decode(b: &[u8]) -> R<Ledger> {
     let approvals = records
         .iter()
         .zip(&mut extras)
-        .map(|(v, x)| {
+        .zip(arr_of(o, "extras")?)
+        .map(|((v, x), raw)| {
             if !seen.insert(x.txid) {
                 return Err("duplicate approval".into());
             }
-            approval_parse(v, x, ver)
+            let a = approval_parse(v, x, ver)?;
+            // Before `built` was kept, a move said so, and of the payments only
+            // one built on the phone named its script.
+            if raw.get("built").is_none() {
+                x.built = raw.get("move").is_some_and(|m| *m == true) || a.intended.as_ref().is_some_and(|i| i.script.is_some());
+            }
+            Ok(a)
         })
         .collect::<R<_>>()?;
     // A tombstone is a forgotten approval: never also a live one, never twice.
@@ -865,31 +923,40 @@ pub fn ledger_decode(b: &[u8]) -> R<Ledger> {
 ///  "confirmations": [{"txid": "…", "vout": 0, "n": 3}], "txs": ["0200…"],
 ///  "spends": [{"txid": "…", "vout": 0, "by": "…", "n": 6}],
 ///  "unconfirmed": ["0014…"],
-///  "wallet": {"paths": [[0, 1]], "heights": [198], "pending": ["0200…"]}}
+///  "wallet": {"paths": [[0, 1]], "heights": [198], "pending": ["0200…"]},
+///  "block": {"hash": "…", "time": 1800000300}}
 /// ```
 ///
-/// Txids are in display order. `spends` and `unconfirmed` may be omitted (none
+/// Txids and the block hash are in display order. `spends` and `unconfirmed` may be omitted (none
 /// seen; but see [`chain_parse_origin`]). `txs` are full transactions; each is
 /// used only where it hashes to an input's previous txid (§5.5).
 #[derive(Clone, Debug)]
 pub struct ChainInput {
     pub chain: ChainState,
+    /// The phone clock at the sync, as stored. `chain.synced_at` reads as 0 in
+    /// a snapshot no check may use; this still says when it was made, for the
+    /// time it proves (§3.1).
+    pub clock: u64,
     /// Spends of the owner's coins the chain source saw: (outpoint, spending
     /// txid, confirmations). They void or settle approvals (§5.2, §5.3).
     pub spends: Vec<(OutPoint, Txid, u64)>,
     pub highest_used: PerChain<Option<u32>>,
     pub txs: Vec<Tx>,
     /// Owner scripts paid only by unconfirmed transactions, which are the
-    /// server's word alone. Only the Receive screen reads them, to skip such
-    /// an address (§4.4); no check does.
+    /// server's word alone. The Receive screen (§4.4) and the check of a move
+    /// (§4.6) read them, to avoid such an address; no other check does.
     pub unconfirmed: Vec<Bytes>,
     /// What else the wallet's history takes ([`ChainInput::snapshot`]). `None`
     /// in an import without it and in a snapshot of an older build.
     pub wallet: Option<WalletPart>,
+    /// Hash and time of the block at `chain.tip`, for a report of a refused
+    /// payment (§7.1). No check reads it. `None` like `wallet`.
+    pub block: Option<([u8; 32], u64)>,
 }
 
-/// The rest of the wallet's history as the last sync found it. No check reads
-/// it: it only says which keys are public and which coins stay behind (§4.6).
+/// The rest of the wallet's history as the last sync found it. It says which
+/// keys are public and which coins stay behind (§4.6). Two checks read it: that
+/// of a signed return (§5.4 step 6) and that a move goes to a new address.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WalletPart {
     /// Chain and index of each script in `used`, then of each in `unconfirmed`.
@@ -1024,7 +1091,8 @@ fn hex_text(w: &mut impl Write, b: &[u8]) -> fmt::Result {
 }
 
 /// The chain JSON of [`chain_parse`] for a snapshot of the app's chain source,
-/// with what the checks read from it (`chain`, `spends`). `None` if it would be
+/// with what the checks read from it (`chain`, `spends`) and the time of its
+/// tip's block. `None` if it would be
 /// longer than `max` bytes, found without holding more than that of it. Keys
 /// are in the order `serde_json` writes them.
 pub fn chain_encode(
@@ -1032,10 +1100,11 @@ pub fn chain_encode(
     chain: &ChainState,
     spends: &[(OutPoint, Txid, u64)],
     origin: &ChainOrigin,
+    tip_time: u64,
     max: usize,
 ) -> Option<String> {
     let mut w = Capped { text: String::new(), max };
-    chain_write(&mut w, s, chain, spends, origin).ok()?;
+    chain_write(&mut w, s, chain, spends, origin, tip_time).ok()?;
     Some(w.text)
 }
 
@@ -1045,6 +1114,7 @@ fn chain_write(
     chain: &ChainState,
     spends: &[(OutPoint, Txid, u64)],
     origin: &ChainOrigin,
+    tip_time: u64,
 ) -> fmt::Result {
     // Confirmed ones only, for the checks: an unconfirmed one costs a server
     // nothing to make up, and a coin it funds needs its previous transaction in
@@ -1054,7 +1124,7 @@ fn chain_write(
     let point = |o: &OutPoint| format!(r#""txid":"{}","vout":{}"#, txid_display(&o.txid), o.vout);
     let index = |i: Option<u32>| i.map_or("null".to_string(), |i| i.to_string());
 
-    w.write_str(r#"{"confirmations":"#)?;
+    write!(w, r#"{{"block":{{"hash":"{}","time":{tip_time}}},"confirmations":"#, txid_display(&s.tip_hash))?;
     list(w, &chain.confirmations, |w, (o, n)| write!(w, r#"{{"n":{n},{}}}"#, point(o)))?;
     let h = s.highest_used;
     write!(w, r#","highest_used":{{"external":{},"internal":{}}}"#, index(h.external), index(h.internal))?;
@@ -1120,6 +1190,7 @@ fn chain_value(v: &Value) -> R<ChainInput> {
     let o = obj(v, "chain")?;
     let hu = obj(field(o, "highest_used")?, "highest_used")?;
     let c = ChainInput {
+        clock: u64_of(o, "synced_at")?,
         chain: ChainState {
             tip: u64_of(o, "tip")?,
             synced_at: u64_of(o, "synced_at")?,
@@ -1158,6 +1229,13 @@ fn chain_value(v: &Value) -> R<ChainInput> {
             Vec::new()
         },
         wallet: o.get("wallet").map(WalletPart::parse).transpose()?,
+        block: match o.get("block") {
+            None => None,
+            Some(b) => {
+                let b = obj(b, "block")?;
+                Some((txid_parse(str_of(b, "hash")?)?, u64_of(b, "time")?))
+            }
+        },
     };
     if let Some(w) = &c.wallet {
         if w.paths.len() != c.chain.used.len() + c.unconfirmed.len() || w.heights.len() != c.txs.len() {

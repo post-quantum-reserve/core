@@ -252,9 +252,7 @@ impl Trezor {
 
     fn reason(&self, e: &End) -> String {
         match &e.reason {
-            Reason::Disconnected if self.greeting => {
-                "The Trezor did not answer. If it shows a countdown, let it finish, then try again. If not, unplug it, connect it again and enter its PIN on the Trezor.".into()
-            }
+            Reason::Disconnected if self.greeting => format!("The Trezor did not answer. {NO_FEATURES}"),
             r => reason(r),
         }
     }
@@ -328,6 +326,9 @@ fn reason_name(r: &Reason) -> &'static str {
     }
 }
 
+/// What to do when Features never comes (brief §5): the countdown first.
+const NO_FEATURES: &str = "If it shows a countdown, let it finish, then try again. If not, unplug it, connect it again and enter its PIN on the Trezor.";
+
 /// What the owner reads when a session ends early.
 fn reason(r: &Reason) -> String {
     let s = match r {
@@ -342,9 +343,7 @@ fn reason(r: &Reason) -> String {
         Reason::AskedForWords => {
             "The Trezor asked for recovery words on the phone. Never type them on a phone or a computer."
         }
-        Reason::NoFeatures => {
-            "The Trezor did not say what it is. Unplug it, connect it again and enter its PIN on the Trezor, then try again."
-        },
+        Reason::NoFeatures => return format!("The Trezor did not say what it is. {NO_FEATURES}"),
         Reason::TooManyPrompts => "The Trezor kept asking for the same thing.",
         Reason::PinRequest => "The Trezor asked for its PIN on the phone. Enter it only on the Trezor.",
         Reason::PassphraseOnHost => {
@@ -367,7 +366,7 @@ fn failure(f: &Failure) -> String {
         FailureKind::PinCancelled => "PIN entry was cancelled on the Trezor.",
         FailureKind::WrongPin => "The PIN was wrong.",
         FailureKind::NotSetUp => "This Trezor has no wallet yet. Set it up first.",
-        FailureKind::Busy => "The Trezor is busy. Finish or close what its screen shows, then try again.",
+        FailureKind::Busy => "The Trezor is busy. Finish what its screen shows, then try again.",
         FailureKind::General if f.text.is_empty() => "The Trezor could not do this.",
         // The device's own words, which the library has cleaned and cut short.
         FailureKind::General => return format!("The Trezor could not do this. It says: {}", f.text),

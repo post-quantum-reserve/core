@@ -871,17 +871,12 @@ pub(crate) fn check_payees_against_account(
     st: &State,
     account: &aegis_check::rules::Account,
 ) -> Result<(), CliError> {
-    for p in &st.payees {
-        for a in &p.addresses {
-            if account.keys.iter().any(|k| k.script == a.script) {
-                return Err(CliError::Config(format!(
-                    "state payee '{}' contains a script derived from the owner's own account (§4.2)",
-                    p.name
-                )));
-            }
-        }
+    match st.own_payee(account) {
+        Some(name) => Err(CliError::Config(format!(
+            "state payee '{name}' contains a script derived from the owner's own account (§4.2)"
+        ))),
+        None => Ok(()),
     }
-    Ok(())
 }
 
 #[cfg(test)]

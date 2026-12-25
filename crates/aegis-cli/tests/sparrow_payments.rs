@@ -1,6 +1,8 @@
 //! Payments built in the real Sparrow Wallet, read from its QR window and
 //! recorded in `tests/data/sparrow_payments.json`, through `check`,
-//! `confirm`, `release` and `check-signed`. Sparrow puts the account's own `GLOBAL_XPUB` in every one.
+//! `confirm`, `release` and `check-signed`. Sparrow puts the account's own
+//! `GLOBAL_XPUB` in every one. `tests/data/signer_returns.json` holds what real
+//! signer software returned for the rebuilt PSBTs, through `check-signed`.
 
 use std::fs;
 use std::io::Write;
@@ -34,12 +36,13 @@ impl Drop for TempDir {
     }
 }
 
+fn data(name: &str) -> Value {
+    let path = format!("{}/tests/data/{name}", env!("CARGO_MANIFEST_DIR"));
+    serde_json::from_str(&fs::read_to_string(path).expect("data")).expect("json")
+}
+
 fn recordings() -> Vec<Value> {
-    let path = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/data/sparrow_payments.json"
-    );
-    let doc: Value = serde_json::from_str(&fs::read_to_string(path).expect("data")).expect("json");
+    let doc = data("sparrow_payments.json");
     let all = doc["recordings"].as_array().expect("recordings").clone();
     assert_eq!(all.len(), 4, "P2WPKH and P2TR, each as UR and as BBQr");
     all
@@ -223,5 +226,67 @@ fn the_field_stays_when_it_is_not_the_enrolled_accounts() {
         };
         assert!(without_account_xpub(own, &raw).len() < raw.len());
         assert_eq!(*without_account_xpub(other, &raw), raw[..]);
+    }
+}
+
+/// The signers were shown exactly what `confirm` writes for Sparrow's PSBT,
+/// and what they returned passes `check-signed`.
+#[test]
+fn real_signers_accept_the_rebuilt_psbt_and_their_answers_match() {
+    let doc = data("signer_returns.json");
+    let recs = recordings();
+    let returns = doc["returns"].as_array().expect("returns");
+    assert_eq!(returns.len(), 7);
+    for script in ["p2wpkh", "p2tr"] {
+        let approved = doc["approved"][script].as_str().expect("approved");
+        let rec = recs
+            .iter()
+            .find(|r| r["name"] == format!("{script}-1-ur"))
+            .expect("recording");
+        let tmp = TempDir::new(&format!("returns_{script}"));
+        let (ctx, state, psbt) = (
+            tmp.file("ctx.json"),
+            tmp.file("state.json"),
+            tmp.file("approved.b64"),
+        );
+        fs::write(&ctx, rec["context"].to_string()).expect("ctx");
+        fs::write(&psbt, approved).expect("psbt");
+        let args = [
+            "confirm",
+            "--context",
+            &ctx,
+            "--state",
+            &state,
+            "--psbt",
+            "-",
+        ];
+        let (code, relay, err) = run(&args, &frames(rec));
+        assert_eq!(code, Some(0), "{script}: {err}");
+        assert_eq!(String::from_utf8_lossy(&relay).trim(), approved, "{script}");
+
+        // §3.1: a P2TR input goes out with WITNESS_UTXO alone.
+        let raw = load_input_bytes(approved.as_bytes()).expect("base64");
+        let DecodeResult::Ok(p) = decode(&raw) else {
+            panic!("{script}: unreadable");
+        };
+        for i in &p.inputs {
+            assert_eq!(i.non_witness_utxo.is_some(), script == "p2wpkh");
+            assert!(i.witness_utxo.is_some());
+        }
+
+        for r in returns.iter().filter(|r| r["script"] == script) {
+            let args = [
+                "check-signed",
+                "--context",
+                &ctx,
+                "--approved-psbt",
+                &psbt,
+                "--signed",
+                "-",
+            ];
+            let (code, out, err) = run(&args, &frames(r));
+            assert_eq!(code, Some(0), "{} {script}: {err}", r["program"]);
+            assert!(!out.is_empty());
+        }
     }
 }

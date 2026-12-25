@@ -1,0 +1,25 @@
+[package]
+name = "wallet"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+description = "Testnet v0 wallet prototype: key derivation, addresses and the SingleSig signer (#96, #162)"
+
+[[bin]]
+name = "pqr-wallet"
+path = "src/main.rs"
+
+[dependencies]
+bech32 = "=0.12.0"
+core-types = { path = "../core-types" }
+getrandom = "=0.4.4"
+sha3 = "=0.12.0"
+shake = "=0.1.0"
+# The version that crates/crypto-diff checks against NIST's vectors and a second implementation.
+slh-dsa = { version = "=0.2.0", features = ["zeroize"] }
+zeroize = "=1.9.2"
+
+[dev-dependencies]
+crypto-diff = { path = "../crypto-diff" }

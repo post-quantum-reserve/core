@@ -70,6 +70,43 @@ The same session as entry 2, on 23 December 2026, with the same sources and the 
 
 For this part the session also read the amended brief (#457, commit 6612b93) and the same reviewer's later reviews of #445 ([1](https://github.com/post-quantum-reserve/core/pull/445#pullrequestreview-6473930017), [2](https://github.com/post-quantum-reserve/core/pull/445#pullrequestreview-6474186235), [3](https://github.com/post-quantum-reserve/core/pull/445#pullrequestreview-6474532811), [4](https://github.com/post-quantum-reserve/core/pull/445#pullrequestreview-6474728804)), and the first [review](https://github.com/post-quantum-reserve/core/pull/492#pullrequestreview-6475404747) of this change, #492, with its tests. That reviewer worked without Trezor's source. From the brief's sections 2, 5, 6 and 9 come the wait for a Trezor that is locked or not yet connected, what the app says when a Trezor does not answer, the PIN prompt, and the advice on an address that takes two pages. The facts came from the brief on `main` and were not sent to the session another way. The two project notes named in entry 2 were the only ones with facts about how Trezors behave that reached the session before 05:35 UTC. The second arrived while the signing code was being written; nothing here comes from either. Later copies of the project's notes on Trezor were loaded too, after such facts had been taken out of them; they hold status and decisions. It also saw the brief's next amendment (#487, f71d8d7), which this change does not use.
 
+### 4. A Failure in answer to Initialize (`crates/aegis-trezor`)
+
+A change to the library after its first version, to follow the brief's amended §§5 and 8, with the tests its §9 asks for.
+
+| | |
+| --- | --- |
+| Date | 23 December 2026 |
+| Starting commit | `f71d8d7` on `main`, brought up to `e4c7704` for the amended brief. The work is the commits of the pull request that adds this entry. |
+| Tool and model | Claude Code (Claude Opus 5.6) |
+| Session | `session_012Ev8jsjLfvQXPje1Jdsoeb`, a fresh session that wrote neither the brief nor any earlier Trezor code |
+
+**Read:** the brief and its changes since `c6eb767`; this record; `aegis-trezor`, its tests and README; the first 330 lines of `crates/aegis-jni/src/trezor.rs`, to see how the app uses the library; the lines of the [roadmap](../roadmap.md) that name Trezor; `AGENTS.md`, `CONSTITUTION.md`, `LESSONS.md` and one repository skill; the names of the files that #492 changes; and two private project notes, on working rules and on GitHub reviews. After the code was written, also a [review](https://github.com/post-quantum-reserve/core/pull/506#pullrequestreview-6475928044) of this change, and parts of `trezor.rs` as #492 left it.
+
+**Opened by mistake:** the whole of the regtest harness's own [provenance record](../payments/experiments/regtest/PROVENANCE.md), which entry 1 lists as not opened. A search for files named `PROVENANCE.md` printed both, before any code was written. The session printed the part with the numbers once more after the code was written, to check a review finding about this paragraph. The record holds:
+
+- the history of the harness's Trezor code, and descriptions of what `wire.py`, `adapter.py` and `emulator.py` do, with function names and one error text. The history also names the functions of Trezor's Python client that the harness used to call, without their code;
+- message numbers: Initialize, Success, Failure, Features, ButtonRequest, ButtonAck, GetPublicKey, PublicKey, GetAddress, Address, SignTx, TxRequest, TxAck, LoadDevice and DebugLinkDecision;
+- field numbers for the last ten of these except ButtonAck, for five Features fields (2, 3, 4, 12 and 30) and for the parts of a TxAck;
+- Trezor's own names for some messages, script types and one debug button, with their values, and for the definition files they come from;
+- how the emulator is started and its ports, how many requests each recording has, and the maintainer's determinations for the harness.
+
+Initialize, Failure and Features are the messages that this change is about. Brief §§5 and 6 give the same numbers for them, and the library already had them. The record holds no Trezor source text, and nothing about a Failure in answer to Initialize or about the backup check. The session used nothing from it.
+
+**Not opened or searched for:** Trezor's source code, `.proto` files, `trezorlib` or Trezor's protocol documentation; this repository's `wire.py`, `adapter.py` and `emulator.py` themselves; `crates/aegis-trezor-emulator`, its pull request #449 and its notes; and the pull request pages, reviews and comments of #449, #457, #487 and #501.
+
+**Seen without asking.** Three private project notes were put into this session's context automatically, before it wrote any code: one on the state of this library, one on the plan for Trezor support and one on the state of the emulator tests. The session had been told not to read the last two. All three hold status, decisions and review verdicts, among them that the emulator tests found one gap, which #487 covers. They hold no source text and no facts about how a Trezor behaves. The session said so before it wrote any code.
+
+**Questions.** The session asked about four cases that the brief left open or answered in two ways: code 19 after another Failure, Failure code 4 in a backup check, a malformed Failure, and a further Features while nothing is asked. It took the answers from the amended brief on `main` (`e4c7704`), not from a message. Two answers differed from the code and changed it: Failure code 4, and a further Features while nothing is asked. For the other two the code came first: the session's first commit (`8f59856`, 07:57 UTC) already ended the session on code 19 after another Failure and dropped a malformed Failure, as its own reading of the brief at `f71d8d7`. The brief has said so only since `e4c7704` (08:19 UTC).
+
+What entry 1 says about training data applies here too.
+
+**Determination.** The signed determination for `crates/aegis-trezor`, [below](#cratesaegis-trezor), covers later changes only if they follow the same process and are recorded here. On 23 December 2026 at 10:51 UTC, @richardmentormatch decided that it covers this change. The question was put on a decision card in the project's chat: "Does your signed clean-room statement for the Trezor library also cover the update in PR 506?" The answer chosen was "Yes, it covers this". The card named the two departures recorded above: the harness record, printed twice by mistake, and the two rules that were in the code before the brief had them. The signed text below is unchanged.
+
+### 5. Two messages in the Android app
+
+The same session as entries 2 and 3, on 23 December 2026, with the same limits. It corrects what the app says when a Trezor never says what it is and when it is busy, in `crates/aegis-jni/src/trezor.rs`, with a test. The thread that wrote entry 4 found both. The words follow brief §5 on `main` at `30a5c7a`. The session also read entry 4 of this record. `crates/aegis-trezor` is unchanged.
+
 ## Third-party crates considered
 
 | Crate | Licence | Decision |

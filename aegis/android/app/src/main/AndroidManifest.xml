@@ -1,13 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- INTERNET: only to the Electrum server the owner sets (ElectrumLink.kt).
-         Signed transactions still go back to the wallet, not to the network. -->
+    <!-- INTERNET: only to the Electrum server the owner sets (ElectrumLink.kt),
+         which also gets the signed payments the phone built, if the owner says
+         so. Any other signed transaction goes back to the wallet. -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- Lets this app hide what others draw over it. It gives no access to them. -->
+    <uses-permission android:name="android.permission.HIDE_OVERLAY_WINDOWS" />
 
     <uses-feature android:name="android.hardware.camera.any" android:required="true" />
     <!-- Only for a Trezor on USB; QR signers need no USB. -->
@@ -20,7 +23,7 @@
         android:fullBackupContent="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:icon="@android:drawable/sym_def_app_icon"
-        android:label="Aegis debug"
+        android:label="${appLabel}"
         android:theme="@android:style/Theme.Material.Light.DarkActionBar">
 
         <activity

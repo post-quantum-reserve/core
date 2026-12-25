@@ -80,7 +80,9 @@ for step in init missing cancel release again rollback recover final; do
     # Plain -c leaves the events buffer, so relaunches from earlier steps
     # would show under this one.
     a logcat -b events -c || true
-    a shell am start -n "$package/org.continuon.aegis.RestartProbe" --es step "$step" --es token "$token" >/dev/null
+    # If force-stop left the old activity, --activity-clear-task replaces it.
+    # Plain am start would only bring it forward, and no step would run.
+    a shell am start --activity-clear-task -n "$package/org.continuon.aegis.RestartProbe" --es step "$step" --es token "$token" >/dev/null
     start=$SECONDS
     next_pin=$((SECONDS + 5))
     while :; do

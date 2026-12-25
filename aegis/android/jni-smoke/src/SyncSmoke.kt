@@ -1,3 +1,4 @@
+import org.continuon.aegis.CoverGuard
 import org.continuon.aegis.ElectrumLink
 import org.continuon.aegis.Endpoint
 import org.continuon.aegis.Native
@@ -10,10 +11,13 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.security.KeyStore
 import java.security.MessageDigest
+import java.security.Security
 import java.util.concurrent.atomic.AtomicInteger
 import javax.crypto.spec.SecretKeySpec
 import javax.net.ssl.KeyManagerFactory
 import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLServerSocket
+import javax.net.ssl.SSLSocket
 import javax.net.ssl.TrustManagerFactory
 
 // The app's own ElectrumLink.kt and the Rust sync, over real sockets on this
@@ -39,10 +43,11 @@ private fun trusting(name: String): SSLContext {
 private fun fingerprint(name: String) = hex(MessageDigest.getInstance("SHA-256").digest(keys(name).getCertificate("s").encoded))
 
 /** A server on 127.0.0.1; [talk] handles each connection on its own thread. */
-internal class Listener(tls: SSLContext?, talk: (Socket) -> Unit) {
+internal class Listener(tls: SSLContext?, only: String? = null, talk: (Socket) -> Unit) {
     private val s: ServerSocket =
         if (tls == null) ServerSocket(0, 5, java.net.InetAddress.getByName("127.0.0.1"))
         else tls.serverSocketFactory.createServerSocket(0, 5, java.net.InetAddress.getByName("127.0.0.1"))
+            .also { x -> if (only != null) (x as SSLServerSocket).enabledProtocols = arrayOf(only) }
     val port get() = s.localPort
 
     init {
@@ -75,6 +80,8 @@ internal fun electrum(state: JSONObject, requests: AtomicInteger, drop: String? 
             }
             "blockchain.scripthash.get_history" -> state.getJSONObject("history").optJSONArray(p.getString(0)) ?: JSONArray()
             "blockchain.transaction.get" -> state.getJSONObject("txs").getString(p.getString(0))
+            // The txid of a transaction this server knows.
+            "blockchain.transaction.broadcast" -> state.getJSONObject("txs").let { t -> t.keys().asSequence().first { t.getString(it) == p.getString(0) } }
             "blockchain.transaction.get_merkle" -> state.getJSONObject("merkle").getJSONObject(p.getString(0))
             else -> error("unexpected request")
         }
@@ -83,12 +90,28 @@ internal fun electrum(state: JSONObject, requests: AtomicInteger, drop: String? 
     }
 }
 
-private fun fails(what: String, f: () -> Unit) {
+private fun fails(what: String, why: String? = null, f: () -> Unit) {
     val e = runCatching(f).exceptionOrNull()
-    check(e is IOException, "$what: ${e?.message}")
+    check(e is IOException && (why == null || e.message == why), "$what: ${e?.message}")
+}
+
+/** A gesture that another app's window covers, at its start or later, never reaches the app. */
+private fun coverSmoke() {
+    var told = 0
+    val g = CoverGuard { told++ }
+    // Each touch: does the finger come down, and is the window covered?
+    fun run(vararg t: Pair<Boolean, Boolean>) = t.map { g.judge(it.first, it.second).name }
+    check(run(true to false, false to false) == listOf("PASS", "PASS") && told == 0, "an uncovered gesture passes")
+    check(run(true to true, false to true, false to false) == listOf("DROP", "DROP", "DROP") && told == 1, "a covered one is dropped whole")
+    check(run(true to false, false to true, false to false) == listOf("PASS", "CANCEL", "DROP") && told == 2, "covered halfway: what was pressed is cancelled")
+    check(run(true to false, false to false) == listOf("PASS", "PASS") && told == 2, "the next gesture passes")
 }
 
 fun syncSmoke() {
+    coverSmoke()
+    // Java has switched TLS 1.0 and 1.1 off; Android 11 to 14 have not. Allow
+    // them here, so that only ElectrumLink itself can refuse them.
+    Security.setProperty("jdk.tls.disabledAlgorithms", "")
     val f = JSONObject(File(System.getProperty("aegis.fixture")).readText())
     val want = f.getJSONObject("expected").getJSONObject("A")
     val now = f.getLong("now_a")
@@ -114,7 +137,7 @@ fun syncSmoke() {
     }
 
     // TLS with the owner's accepted certificate, then plain TCP from the kept store.
-    val tls = Listener(serving("localhost"), talk)
+    val tls = Listener(serving("localhost"), talk = talk)
     val pinned = Endpoint("127.0.0.1", tls.port, true, fingerprint("localhost"))
     val r = sync(pinned)
     check(r.getString("result") == "ok" && r.getInt("tip") == want.getInt("tip"), "sync over pinned TLS")
@@ -126,23 +149,46 @@ fun syncSmoke() {
     check(Native.freshChain(chain.toString(), now), "the synced chain parses")
     check(JSONObject(Native.appObserve(h, Mem(false), chain.toString(), now)).getString("result") == "ok", "the app takes the synced chain")
     val first = asked.get()
-    val tcp = Endpoint("127.0.0.1", Listener(null, talk).port, false)
+    val tcp = Endpoint("127.0.0.1", Listener(null, talk = talk).port, false)
     check(sync(tcp).getString("result") == "ok" && asked.get() - first < first, "second sync over TCP reuses the store")
     check(sync(tcp, save = { false }).getString("code") == "store", "a store that cannot be saved is an error")
     check(sync(tcp, save = { throw IOException("disk") }).getString("code") == "store", "a throwing save is an error, no crash")
     check(sync(tcp, """{"network":"signet"}""").getString("code") == "settings", "a server saved for another network is refused")
 
+    // Sending a payment (§3.5) over the same kind of link.
+    val known = f.getJSONObject("servers").getJSONObject("A").getJSONObject("txs").let { unhex(it.getString(it.keys().next())) }
+    fun send(tx: ByteArray, set: String = settings): JSONObject {
+        val l = ElectrumLink.open(pinned) { false }
+        try { return JSONObject(Native.chainBroadcast(plan, set, tx, l)) } finally { l.close() }
+    }
+    check(send(known).getString("result") == "ok", "a payment sent over pinned TLS")
+    check(send(byteArrayOf(2)).getString("code") == "unsent", "bytes that are no transaction are not sent")
+    check(send(known, "{").getString("result") == "error", "bad settings are an error")
+
     // Certificates.
     val before = asked.get()
     val open = pinned.copy(pin = null)
-    fails("an unknown certificate is refused") { ElectrumLink.open(open) { true } }
-    fails("another certificate than the accepted one is refused") { ElectrumLink.open(pinned.copy(pin = fingerprint("other"))) { true } }
+    val unvouched = "No authority this phone knows vouches for the server's certificate and name."
+    fails("an unknown certificate is refused", unvouched) { ElectrumLink.open(open) { true } }
+    fails("another certificate than the accepted one is refused", "The server's certificate is not the one you accepted.") { ElectrumLink.open(pinned.copy(pin = fingerprint("other"))) { true } }
     check(ElectrumLink.unknownCertificate(open) == fingerprint("localhost"), "the unknown certificate's fingerprint is reported")
     val byName = open.copy(host = "localhost")
     check(ElectrumLink.unknownCertificate(byName, trusting("localhost")) == null, "a certificate from a trusted authority needs no pin")
-    val wrong = byName.copy(port = Listener(serving("other"), talk).port)
-    fails("a trusted certificate for another host is refused") { ElectrumLink.open(wrong, trusting("other")) { true } }
+    val wrong = byName.copy(port = Listener(serving("other"), talk = talk).port)
+    fails("a trusted certificate for another host is refused", unvouched) { ElectrumLink.open(wrong, trusting("other")) { true } }
     check(ElectrumLink.unknownCertificate(wrong, trusting("other")) == fingerprint("other"), "and its fingerprint is reported")
+    for (old in listOf("TLSv1", "TLSv1.1", "TLSv1.2", "TLSv1.3")) {
+        val server = Listener(serving("localhost"), old, talk)
+        // The server itself works: a client that offers only this version connects.
+        (trusting("localhost").socketFactory.createSocket("127.0.0.1", server.port) as SSLSocket).use {
+            it.enabledProtocols = arrayOf(old)
+            it.startHandshake()
+            check(it.session.protocol == old, "the test server speaks $old")
+        }
+        val link = { ElectrumLink.open(pinned.copy(port = server.port)) { true }.close() }
+        if (old < "TLSv1.2") fails("$old is refused", "No encrypted connection to the server. It must offer TLS 1.2 or 1.3 on this port.", link)
+        else link()
+    }
     fails("TLS to a plain server") { ElectrumLink.open(tcp.copy(tls = true)) { true } }
     check(asked.get() == before, "no request was sent to a refused server")
 

@@ -20,7 +20,7 @@ Read [CONSTITUTION.md](./CONSTITUTION.md), [INCENTIVES.md](./INCENTIVES.md), [AG
 - **Pre-Accepted Scope Only:** Every PR must link to an open Issue, or an open RFC under `rfcs/`. Before launch, new implementation PRs are limited to existing PRs, active claims and agreed work, and the `lean/open-challenges/` starter proofs are closed. Design-only RFC proposals and reviews remain welcome. Drive-by PRs without linked scope are closed without review.
 - **CI-First Review:** Maintainers only review PRs that pass all automated CI gates (`G0` license audit, `G1` Spec-Lock, `G2` Lean 4 + vector diff, `G3` Rust tests).
 - **Shared Agent Playbooks & Lints:** Cross-harness `SKILL.md` playbooks (`.agents/skills/`, mirrored in `.claude/skills/`) enforce repro-first bug fixes and [`LESSONS.md`](./LESSONS.md) invariants; run `python3 scripts/repo_lint.py --verbose` before opening a PR.
-- **Multi-Pass Review for Design & Governance PRs:** Architecture, governance, CI/verification-gate, RFC, `*Spec.lean`, and consensus-rule PRs need at least two independent review passes (human passes never from the author; AI passes from fresh sessions, at most one per model family, never from a family that helped write the change; each declaring a `Reviewer:` identity line) before merge. See [`AGENTS.md`](./AGENTS.md) §1.7.
+- **Multi-Pass Review for Design & Governance PRs:** Architecture, governance, CI/verification-gate, RFC, `*Spec.lean`, and consensus-rule PRs need at least two independent review passes (human passes never from the author; AI passes from fresh sessions, at most one per model family, never from a family that helped write the change; each declaring a `Reviewer:` identity line; one from Codex or Gemini) before merge. See [`AGENTS.md`](./AGENTS.md) §1.7.
 - **Docs Wording:** Prose in README, RFCs and `docs/` follows [`docs/style.md`](./docs/style.md).
 - **Mandatory AI Disclosure:** Disclose any AI tool/model assistance with an `Assisted-by:` line in your PR description or commit trailer.
 - **Permissive Licensing:** All contributions are dual-licensed under `MIT OR Apache-2.0` and must comply with [`deny.toml`](./deny.toml).
@@ -33,7 +33,7 @@ Open-ended Base USDC bounties remain paused. No deposit or KYC is required. [INC
 
 ## Independent review
 
-For the changes covered by [AGENTS.md §1.7](./AGENTS.md), maintainers need at least two independent passes on the current commit. Each AI model family can supply at most one qualifying pass.
+For the changes covered by [AGENTS.md §1.7](./AGENTS.md), maintainers need at least two independent passes on the current commit. Each AI model family can supply at most one qualifying pass, and one pass must come from Codex or Gemini.
 
 1. Choose an [open PR](https://github.com/post-quantum-reserve/core/pulls) and confirm CI is green (`gh pr checks <NUM>`).
 2. From a clean `origin/main` checkout (with no write-capable GitHub credentials exposed to the agent—see [`REVIEW.md`](./REVIEW.md) §2), open Codex CLI, Claude Code, Gemini, or OpenCode and paste:

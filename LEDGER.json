@@ -8,8 +8,8 @@
   "notes": "Public, auditable ledger of every merged contribution, Base USDC payout tx hash, and weighted contributor credit points. Entries are append-only upon PR merge. verified_entry_count counts all ledger entries; verified_payout_count counts USDC payout entries; verified_tx_count counts distinct on-chain BaseScan transactions (batched entries share a batch_id and base_tx_hash).",
   "totals": {
     "total_usdc_paid": "190.00",
-    "total_credit_points": 925,
-    "verified_entry_count": 9,
+    "total_credit_points": 1825,
+    "verified_entry_count": 13,
     "verified_payout_count": 6,
     "verified_tx_count": 3
   },
@@ -158,6 +158,62 @@
       "usdc_paid": "0.00",
       "base_tx_hash": null,
       "credit_points": 200
+    },
+    {
+      "id": "PAY-0010",
+      "date_utc": "2026-12-24T15:02:12Z",
+      "pr_number": 541,
+      "commit_sha": "d58a73ba1d793c39df49527662f51d95efe2caa8",
+      "issue_or_rfc": "#80 (work in #113, carried on in #541)",
+      "tier": "T2",
+      "contributor_github": "georgeonweb3",
+      "assisted_by": "Muse (Muse Spark)",
+      "payout_address_base": "0xfFDd2f83555c64d1CaA17f5646C08b80013ED38b",
+      "usdc_paid": "0.00",
+      "base_tx_hash": null,
+      "credit_points": 250
+    },
+    {
+      "id": "PAY-0011",
+      "date_utc": "2026-12-24T15:02:12Z",
+      "pr_number": 541,
+      "commit_sha": "d58a73ba1d793c39df49527662f51d95efe2caa8",
+      "issue_or_rfc": "#61 (work in #73 and #113, carried on in #541)",
+      "tier": "T2",
+      "contributor_github": "georgeonweb3",
+      "assisted_by": "Muse (Muse Spark)",
+      "payout_address_base": "0xfFDd2f83555c64d1CaA17f5646C08b80013ED38b",
+      "usdc_paid": "0.00",
+      "base_tx_hash": null,
+      "credit_points": 200
+    },
+    {
+      "id": "PAY-0012",
+      "date_utc": "2026-12-17T01:10:41Z",
+      "pr_number": 185,
+      "commit_sha": "62f8d719f2d892bb68930b4b889772682a2dfa8a",
+      "issue_or_rfc": "#56 (work in #91, integrated in #185)",
+      "tier": "T2",
+      "contributor_github": "georgeonweb3",
+      "assisted_by": "Muse (Muse Spark)",
+      "payout_address_base": "0xfFDd2f83555c64d1CaA17f5646C08b80013ED38b",
+      "usdc_paid": "0.00",
+      "base_tx_hash": null,
+      "credit_points": 200
+    },
+    {
+      "id": "PAY-0013",
+      "date_utc": "2026-12-23T14:36:34Z",
+      "pr_number": 427,
+      "commit_sha": "9d5771cc67780884c842860fc17b75b4e95ad1ed",
+      "issue_or_rfc": "#87 (work in #116, built on in #427)",
+      "tier": "T2",
+      "contributor_github": "georgeonweb3",
+      "assisted_by": "Muse (AI pair-programming assistant)",
+      "payout_address_base": "0xfFDd2f83555c64d1CaA17f5646C08b80013ED38b",
+      "usdc_paid": "0.00",
+      "base_tx_hash": null,
+      "credit_points": 250
     }
   ]
 }

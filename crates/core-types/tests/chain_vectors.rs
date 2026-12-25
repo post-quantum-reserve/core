@@ -1,14 +1,14 @@
 //! Rust↔Lean differential vector replay for proof of work, chain work and fork choice
 //! (`#114`, `vectors/chain_vectors.json` emitted from `ChainSpec.lean`).
 //!
-//! `block_work` and `chains` replay `core_types::chainwork`. This crate has no proof-of-work or
-//! fork-choice function, and `crates/node` leaves both to its `ChainRules` interface, which only
-//! tests implement. The other tables therefore cover only the parts such rules would use. `pow`
-//! checks big-endian `U256` reading, its order and `expand`, with the comparison written in this
-//! test. `pow_chains` does the same for whole chains, where only genesis is exempt. `forks`
-//! checks that the order of `ChainWork` picks the chains Lean allows.
+//! `block_work` and `chains` replay `core_types::chainwork`, and `pow` replays
+//! `core_types::block::pow_valid`. `pow_chains` applies it to whole chains, where only genesis is
+//! exempt. This crate has no fork-choice function: `crates/node` leaves the choice to its
+//! `ChainRules` interface, which only tests implement. So `forks` checks only that the order of
+//! `ChainWork` picks the chains Lean allows.
 
 use core_types::asert::expand;
+use core_types::block::pow_valid;
 use core_types::chainwork::{block_work, ChainWork};
 use core_types::u256::U256;
 
@@ -278,10 +278,9 @@ fn lean_pow_vectors_match_rust() {
     let rows = doc.get("pow").as_arr();
     assert_eq!(rows.len(), 99, "expected exactly 99 pow rows");
     for (idx, row) in rows.iter().enumerate() {
-        let digest = U256::from_be_bytes(&parse_digest(row.get("digest").as_str()));
-        let target = expand(row.get("n_bits").as_u32()).expect("canonical n_bits");
+        let digest = parse_digest(row.get("digest").as_str());
         assert_eq!(
-            digest <= target,
+            pow_valid(&digest, row.get("n_bits").as_u32()),
             row.get("valid").as_bool(),
             "pow row {idx}"
         );
@@ -300,10 +299,7 @@ fn lean_pow_chain_vectors_match_rust() {
         let mut headers = n_bits.iter().zip(digests);
         // Genesis must exist and is exempt; every later header must meet its own target.
         let valid = headers.next().is_some()
-            && headers.all(|(&n, d)| {
-                let digest = U256::from_be_bytes(&parse_digest(d.as_str()));
-                digest <= expand(n).expect("canonical n_bits")
-            });
+            && headers.all(|(&n, d)| pow_valid(&parse_digest(d.as_str()), n));
         assert_eq!(valid, row.get("valid").as_bool(), "pow_chains row {idx}");
     }
 }

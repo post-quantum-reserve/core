@@ -123,8 +123,8 @@ internal fun MainActivity.trezorEnroll(): Unit = page {
     }
     text("For a Trezor Safe 3. It has not been tried with a real Trezor yet.", color = Ui.AMBER)
     text(ONLY_PHONE, color = Ui.AMBER)
-    // Debug build: no real funds.
-    val net = edit("Network: testnet, signet or regtest (no mainnet in this debug build)", network()?.takeIf { it != "mainnet" } ?: "regtest")
+    // No real funds yet, in either build type.
+    val net = edit("Network: testnet, signet or regtest (no mainnet in this build)", network()?.takeIf { it != "mainnet" } ?: "regtest")
     text("Account number, 1 for the first", size = 13f)
     val number = edit("1", "1", number = true)
     fun read(kind: String) {
@@ -141,9 +141,10 @@ internal fun MainActivity.trezorEnroll(): Unit = page {
 /**
  * Sign a payment the owner confirmed and the phone released. Rust checks it
  * again first, and sends the Trezor nothing about it before the Trezor has
- * proved to hold the enrolled account.
+ * proved to hold the enrolled account. The chain data is at most a minute old
+ * at the start, so that it is still current for the check after signing.
  */
-internal fun MainActivity.trezorSign(txid: String) = synced(MainActivity.FRESH, false) {
+internal fun MainActivity.trezorSign(txid: String) = synced(60, false) {
     if (Aegis.chainJson() == null) return@synced toast("Sync the chain first.")
     var first = JSONObject()
     TrezorDesk.connect(this, txid, { t ->

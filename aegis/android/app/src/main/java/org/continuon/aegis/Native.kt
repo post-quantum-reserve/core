@@ -50,9 +50,11 @@ object Native {
     @JvmStatic external fun appEnroll(h: Long, sink: Sink, descriptor: String, network: String, now: Long): String
     @JvmStatic external fun appCheck(h: Long, psbt: ByteArray, chain: String, now: Long, intended: String): String
     @JvmStatic external fun appConfirm(h: Long, sink: Sink, psbt: ByteArray, chain: String, now: Long, intended: String, shown: String): String
+    /** The summary of a payment on hold, for the owner to read before the release (§5.6). Changes nothing. */
+    @JvmStatic external fun appReview(h: Long, txid: String, chain: String, now: Long): String
     @JvmStatic external fun appRelease(h: Long, sink: Sink, txid: String, chain: String, now: Long): String
     @JvmStatic external fun appCancel(h: Long, sink: Sink, txid: String, now: Long): String
-    @JvmStatic external fun appCheckSigned(h: Long, sink: Sink, txid: String, returned: ByteArray): String
+    @JvmStatic external fun appCheckSigned(h: Long, sink: Sink, txid: String, returned: ByteArray, chain: String, now: Long): String
     @JvmStatic external fun appRedisplay(h: Long, sink: Sink, txid: String, chain: String, now: Long): String
     @JvmStatic external fun appObserve(h: Long, sink: Sink, chain: String, now: Long): String
     @JvmStatic external fun appAddPayee(h: Long, sink: Sink, name: String, address: String, method: String, coolingOff: Long, now: Long, chain: String): String
@@ -61,6 +63,7 @@ object Native {
     @JvmStatic external fun appLoosens(h: Long, setting: String, now: Long, chain: String): Boolean
     /** Each call may use up an address (§4.4): call it only when the owner asks for one. */
     @JvmStatic external fun appReceive(h: Long, sink: Sink, chain: String, now: Long): String
+    @JvmStatic external fun appEnrollFrame(h: Long, frame: String): String
     @JvmStatic external fun appExposure(h: Long, chain: String, now: Long): String
     @JvmStatic external fun appPayRequest(h: Long, text: String): String
     @JvmStatic external fun appBuild(h: Long, request: String, chain: String, now: Long): String
@@ -70,6 +73,8 @@ object Native {
     @JvmStatic external fun appSyncPlan(h: Long): String
     /** Blocks on the network: call it on a background thread only. */
     @JvmStatic external fun chainSync(plan: String, settings: String, store: ByteArray?, now: Long, link: Link): String
+    /** The same, to send a signed transaction the phone built (§3.5). */
+    @JvmStatic external fun chainBroadcast(plan: String, settings: String, tx: ByteArray, link: Link): String
 
     // One session with a Trezor on USB (aegis-trezor). Each call answers with
     // a step (src/trezor.rs), which [TrezorRun] carries out.

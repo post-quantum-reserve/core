@@ -577,15 +577,17 @@ inductive OutputClass where
 def payeeOf (ctx : Context) (s : Bytes) : Option Payee :=
   ctx.payees.find? (fun e => e.scripts.contains s)
 
-/-- Unused: absent from chain history, the phone's earlier approvals and the
-scripts this transaction spends. -/
+/-- Reserved by the phone's approval of another unsigned txid. -/
 def reservedElsewhere (ctx : Context) (p : Psbt) (s : Bytes) : Bool :=
   ctx.chain.reserved.any (fun r => r.1 == s && r.2 != p.txid)
 
-/-- A reservation made for this same unsigned txid still counts as unused, so a
-rescan or a later Gate check of the same transaction passes (§5.3). -/
-def fresh (ctx : Context) (p : Psbt) (s : Bytes) : Bool :=
-  !ctx.chain.used.contains s && !reservedElsewhere ctx p s && !(spentScripts ctx p).contains s
+/-- Unused: absent from chain history and from the scripts this transaction
+spends and, for a self output (external chain), not reserved by another approval.
+Change may return to an address another approval reserved: a wallet keeps
+offering the same change address until a payment to it is broadcast (§5.3). -/
+def fresh (ctx : Context) (p : Psbt) (c : Chain) (s : Bytes) : Bool :=
+  !ctx.chain.used.contains s && (c == .internal || !reservedElsewhere ctx p s) &&
+    !(spentScripts ctx p).contains s
 
 def classify (ctx : Context) (p : Psbt) (o : Output) : OutputClass :=
   match payeeOf ctx o.txout.script with
@@ -593,7 +595,7 @@ def classify (ctx : Context) (p : Psbt) (o : Output) : OutputClass :=
   | none =>
     match locate ctx.account o.txout.script with
     | some k =>
-      if fresh ctx p o.txout.script then
+      if fresh ctx p k.chain o.txout.script then
         match k.chain with
         | .internal => .change k
         | .external => .self k
@@ -903,13 +905,14 @@ def WaiverStmt : Prop := WaiverFor waived
 /-- On MATCH every output is an enrolled payee past its cooling-off (on both
 clocks when releasing a hold), the one fresh change output on
 the internal chain inside the window, or a fresh self output in a transaction
-with no payee. Fresh: not in chain history, not reserved by another approval,
-and not spent by this transaction. -/
+with no payee. Fresh: not in chain history, not spent by this transaction and,
+for a self output, not reserved by another approval. -/
 def MatchOutputsFor (chk : Context → Psbt → Decision) : Prop :=
   ∀ ctx p, chk ctx p = .matched → ∀ o ∈ p.outputs,
     (∃ e ∈ ctx.payees, o.txout.script ∈ e.scripts ∧ coolingEnd e ≤ clock ctx p) ∨
     (∃ k ∈ ctx.account.keys, k.script = o.txout.script ∧ k.index < bound ctx.account k.chain ∧
-      o.txout.script ∉ ctx.chain.used ∧ reservedElsewhere ctx p o.txout.script = false ∧
+      o.txout.script ∉ ctx.chain.used ∧
+      (k.chain = .internal ∨ reservedElsewhere ctx p o.txout.script = false) ∧
       o.txout.script ∉ spentScripts ctx p ∧
       (k.chain = .internal ∨ ∀ o' ∈ p.outputs, payeeOf ctx o'.txout.script = none))
 

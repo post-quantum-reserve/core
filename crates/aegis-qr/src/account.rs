@@ -382,15 +382,7 @@ pub fn decode_account_ur(ur: &Ur) -> Result<EnrolledAccount, AccountError> {
         decode_crypto_account_cbor(&ur.cbor, true)
     } else if ur.ur_type.eq_ignore_ascii_case("crypto-output") {
         let mut r = Reader::new(&ur.cbor);
-        if r.peek_major().map_err(AccountError::Cbor)? == MAJOR_TAG {
-            // Optional outer 308 tag if wrapped.
-            let mut peek_r = Reader::new(&ur.cbor);
-            let t = peek_r.tag().map_err(AccountError::Cbor)?;
-            if t == TAG_OUTPUT_V1 {
-                let _ = r.tag();
-            }
-        }
-        let parsed = read_v1_output_expr(&mut r)?;
+        let parsed = read_v1_output(&mut r)?;
         r.finish().map_err(AccountError::Cbor)?;
         let (script, hdkey) = parsed.ok_or(AccountError::UnsupportedDescriptor)?;
         let desc = build_enrolled_descriptor(script, &hdkey, None)?;
@@ -789,8 +781,9 @@ fn read_hdkey_map(r: &mut Reader<'_>) -> Result<HdKey, AccountError> {
     if key_data[0] == 0x00 {
         return Err(AccountError::PrivateKey);
     }
-    // 33 bytes that parse are a 0x02/0x03 prefix and an x on the curve.
-    if k256::PublicKey::from_sec1_bytes(&key_data).is_err() {
+    // A 0x02/0x03 prefix and an x on the curve. `from_sec1_bytes` alone also
+    // takes 0x05, which is no BIP 32 key.
+    if !matches!(key_data[0], 0x02 | 0x03) || k256::PublicKey::from_sec1_bytes(&key_data).is_err() {
         return Err(AccountError::InvalidPublicKey);
     }
 
@@ -955,6 +948,17 @@ fn consume_v1_multikey(r: &mut Reader<'_>) -> Result<(), AccountError> {
         }
     }
     Ok(())
+}
+
+/// Read one `crypto-output`, with or without its outer tag `308`. A UR of that
+/// type leaves the tag out. BCR-2020-015 puts it around every output of a
+/// `crypto-account`, but SeedSigner leaves it out there too. No script
+/// expression starts with 308, so the two forms cannot be confused.
+fn read_v1_output(r: &mut Reader<'_>) -> Result<Option<(AccountScript, HdKey)>, AccountError> {
+    if r.peek_tag().map_err(AccountError::Cbor)? == TAG_OUTPUT_V1 {
+        r.tag().map_err(AccountError::Cbor)?;
+    }
+    read_v1_output_expr(r)
 }
 
 /// Read one BCR-2020-010 `script_exp`, returning `Some((script, hdkey))` for
@@ -1294,11 +1298,7 @@ fn decode_crypto_account_cbor(data: &[u8], v2: bool) -> Result<EnrolledAccount, 
                     let parsed = if v2 {
                         read_v2_output_descriptor(&mut r, false)?
                     } else {
-                        let t = r.tag().map_err(AccountError::Cbor)?;
-                        if t != TAG_OUTPUT_V1 {
-                            return Err(AccountError::UnexpectedTag);
-                        }
-                        read_v1_output_expr(&mut r)?
+                        read_v1_output(&mut r)?
                     };
                     if let Some((script, hdkey)) = parsed {
                         let desc = build_enrolled_descriptor(script, &hdkey, Some(master_fp))?;
@@ -1327,6 +1327,33 @@ fn decode_crypto_account_cbor(data: &[u8], v2: bool) -> Result<EnrolledAccount, 
         master_fingerprint,
         descriptors,
     })
+}
+
+/// The script type of a bare BIP 380 key expression, `[fingerprint/84'/…]xpub…`,
+/// from the BIP 44, 49, 84 or 86 purpose in its key origin, as for a
+/// `crypto-hdkey`. SeedSigner and Krux show an account this way, with no
+/// `wpkh(…)` or `tr(…)` around it. A SLIP 132 prefix (`zpub`, `ypub`, …) names
+/// a script type too, and must agree. `None` for any other text or purpose.
+pub fn bare_key_script(expr: &str) -> Option<AccountScript> {
+    let (origin, key) = expr.strip_prefix('[')?.split_once(']')?;
+    let purpose = origin.split('/').nth(1)?;
+    let script = match purpose
+        .strip_suffix('\'')
+        .or_else(|| purpose.strip_suffix('h'))?
+    {
+        "84" => AccountScript::P2wpkh,
+        "86" => AccountScript::P2tr,
+        "49" => AccountScript::P2shP2wpkh,
+        "44" => AccountScript::P2pkh,
+        _ => return None,
+    };
+    let agrees = match key.get(..4)? {
+        "xpub" | "tpub" => true,
+        "zpub" | "vpub" => script == AccountScript::P2wpkh,
+        "ypub" | "upub" => script == AccountScript::P2shP2wpkh,
+        _ => false,
+    };
+    agrees.then_some(script)
 }
 
 fn infer_script_from_origin(hdkey: &HdKey) -> Result<AccountScript, AccountError> {

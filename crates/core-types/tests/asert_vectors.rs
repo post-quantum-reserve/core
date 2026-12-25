@@ -2,10 +2,12 @@
 //! (`#86` section 3, `vectors/asert_vectors.json` emitted from `AsertSpec.lean`).
 //!
 //! Replays the `asert`, `nbits`, `compress` and `header_nbits` tables and asserts exact row counts
-//! (`562`, `24`, `22`, `13`). The `timestamps`, `histories` and `templates` tables are
-//! replayed by `timestamp_vectors.rs`.
+//! (`562`, `24`, `22`, `13`). The `asert` rows whose anchor has an exact `n_bits` also go through
+//! `core_types::block::expected_n_bits`, as do the `header_nbits` rows. The `timestamps`,
+//! `histories` and `templates` tables are replayed by `timestamp_vectors.rs`.
 
 use core_types::asert::{asert_next_target, compress, expand};
+use core_types::block::expected_n_bits;
 use core_types::u256::U256;
 
 const VECTORS_JSON: &str = include_str!("../../../vectors/asert_vectors.json");
@@ -225,6 +227,7 @@ fn lean_asert_and_nbits_vectors_match_rust() {
 
     let asert_rows = doc.get("asert").as_arr();
     assert_eq!(asert_rows.len(), 562, "expected exactly 562 asert rows");
+    let mut genesis_rows = 0;
     for (idx, row) in asert_rows.iter().enumerate() {
         let anchor = parse_u256_hex(row.get("anchor").as_str());
         let height_delta = row.get("height_delta").as_u64();
@@ -235,7 +238,18 @@ fn lean_asert_and_nbits_vectors_match_rust() {
             Some(expected),
             "asert row {idx} mismatch (anchor={anchor:?}, height_delta={height_delta}, time_delta={time_delta})"
         );
+        if expand(compress(&anchor)) == Some(anchor) {
+            let after = |t: i64| u64::try_from(t).unwrap_or(0);
+            let (genesis, parent) = (after(-time_delta), after(time_delta));
+            assert_eq!(
+                expected_n_bits(compress(&anchor), genesis, parent, height_delta + 1),
+                Some(compress(&expected)),
+                "asert row {idx} through n_bits"
+            );
+            genesis_rows += 1;
+        }
     }
+    assert_eq!(genesis_rows, 470, "rows whose anchor a genesis can have");
 
     let nbits_rows = doc.get("nbits").as_arr();
     assert_eq!(nbits_rows.len(), 24, "expected exactly 24 nbits rows");
@@ -279,22 +293,16 @@ fn lean_asert_and_nbits_vectors_match_rust() {
     let header_rows = doc.get("header_nbits").as_arr();
     assert_eq!(header_rows.len(), 13, "expected exactly 13 header rows");
     for (idx, row) in header_rows.iter().enumerate() {
+        let required = expected_n_bits(
+            row.get("genesis_n_bits").as_u32(),
+            row.get("genesis_timestamp").as_u64(),
+            row.get("parent_timestamp").as_u64(),
+            row.get("height").as_u64(),
+        );
         assert_eq!(
-            header_nbits_valid(row),
+            required == Some(row.get("n_bits").as_u32()),
             row.get("valid").as_bool(),
             "header_nbits row {idx} mismatch: {row:?}"
         );
     }
-}
-
-/// The spec section 3.3 header rule, built from the crate's ASERT functions. The crate has no
-/// such function yet; the node that adds one replays these rows too.
-fn header_nbits_valid(row: &Json) -> bool {
-    let Some(height_delta) = row.get("height").as_u64().checked_sub(1) else {
-        return false;
-    };
-    let anchor = expand(row.get("genesis_n_bits").as_u32()).expect("canonical genesis n_bits");
-    let time_delta = row.get("parent_timestamp").as_i64() - row.get("genesis_timestamp").as_i64();
-    let target = asert_next_target(&anchor, height_delta, time_delta).expect("anchor in range");
-    compress(&target) == row.get("n_bits").as_u32()
 }

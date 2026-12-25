@@ -544,7 +544,23 @@ impl State {
 
     // ------------------------------------------------------------ Payee book (§4.2)
 
+    /// The first payee with an address that is one of `account`'s keys. The
+    /// rules read such an address as the payee's, so a caller must not check a
+    /// payment while there is one (§4.2).
+    pub fn own_payee(&self, account: &Account) -> Option<&str> {
+        self.payees
+            .iter()
+            .find(|e| {
+                e.addresses
+                    .iter()
+                    .any(|a| account.keys.iter().any(|k| k.script == a.script))
+            })
+            .map(|e| e.name.as_str())
+    }
+
     /// Checked against `self`'s windows in force, as [`State::context`] uses.
+    /// The caller also asks [`crate::bip32::Enrollment::owns`], which reaches
+    /// past them.
     fn check_new_script<E>(&self, account: &Account, script: &[u8]) -> Result<(), Error<E>> {
         if !script_kind(script).standard() {
             return Err(Error::NonStandardScript);
@@ -886,6 +902,32 @@ impl State {
             return Err(Error::NotHeld);
         }
         self.commit(store, next)
+    }
+
+    /// What to tell the owner when the approved payment `txid` is itself in a
+    /// block, by `spends` as in [`State::observe_spends`]. Its own change then
+    /// counts as used and the rules would read it as an unknown output,
+    /// although nothing is wrong; it is settled only at
+    /// [`RELEASE_CONFIRMATIONS`]. `None` when another instruction than the
+    /// recorded one is `typed` now: the rules must refuse that. Not in Lean: it
+    /// only replaces a decision by a HOLD.
+    pub fn already_on_chain(
+        &self,
+        spends: &[(OutPoint, Txid, u64)],
+        txid: &Txid,
+        typed: Option<&Intended>,
+    ) -> Option<&'static str> {
+        let a = self.approval(txid)?;
+        if typed.is_some_and(|t| a.intended.as_ref() != Some(t))
+            || !spends.iter().any(|(_, by, _)| by == txid)
+        {
+            return None;
+        }
+        Some(if a.status == Status::Held {
+            "This payment is already on chain, although it is still on hold here. Aegis never showed it to your signer, so it was signed another way."
+        } else {
+            "This payment is already on chain. There is nothing left to sign or confirm."
+        })
     }
 
     /// Record spends of approved inputs from the chain source: `(outpoint,

@@ -1,0 +1,42 @@
+name: Aegis inputs
+
+# Called first by the Aegis workflows. A change to Cargo.toml or Cargo.lock starts them, but most
+# such changes only add a node or wallet crate. `run` is 'false' only for a pull request that
+# scripts/aegis_inputs.py finds cannot change an Aegis crate. If this job fails, the jobs that
+# need it are skipped and the workflow run is red. None of them is a required check.
+
+on:
+  workflow_call:
+    outputs:
+      run:
+        description: "'true' if the Aegis jobs must run, 'false' if nothing they use changed"
+        value: ${{ jobs.decide.outputs.run }}
+
+permissions:
+  contents: read
+
+jobs:
+  decide:
+    name: Can this change reach the app?
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.decide.outputs.run }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          # HEAD is the pull request merged into main; its first parent is main.
+          fetch-depth: 2
+
+      - name: Compare with main, using main's copy of the script
+        id: decide
+        run: |
+          set -euo pipefail
+          run=run=true
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] && [ "$GITHUB_BASE_REF" = main ] && git cat-file -e HEAD^1:scripts/aegis_inputs.py 2>/dev/null; then
+            git show HEAD^1:scripts/aegis_inputs.py > "$RUNNER_TEMP/aegis_inputs.py"
+            run=$(python3 -I "$RUNNER_TEMP/aegis_inputs.py" HEAD^1 HEAD)
+          fi
+          [ "$run" = run=true ] || [ "$run" = run=false ] || { echo "::error::Unexpected answer: $run"; exit 1; }
+          echo "$run" | tee -a "$GITHUB_OUTPUT"

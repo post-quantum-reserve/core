@@ -178,7 +178,7 @@ private fun signing() {
     var (r, d) = start(SoftTrezor.signer(fx))
     val tx = r.until(Phase.SIGNED).signed!!
     check(d.got == listOf(0, 11, 15, 27, 22), "the messages of a payment: ${d.got}")
-    check(JSONObject(Native.appCheckSigned(h, Mem(false), txid, unhex(tx))).getString("decision") == "MATCH", "the signed payment checks out")
+    check(JSONObject(Native.appCheckSigned(h, Mem(false), txid, unhex(tx), "", 1_800_000_000)).getString("decision") == "MATCH", "the signed payment checks out")
     r.close()
 
     // The owner takes their time, then the cable is pulled, or they decline or cancel.
@@ -203,6 +203,7 @@ private fun signing() {
 private fun closedHandles() {
     val t = Native.trezorNew()
     check(JSONObject(Native.trezorEnroll(t, "nowhere", "p2wpkh", 0)).getString("result") == "error", "unknown network")
+    check(JSONObject(Native.trezorEnroll(t, "mainnet", "p2wpkh", 0)).getString("error").contains("test networks"), "mainnet refused")
     check(JSONObject(Native.trezorSave(t, 0L, Mem(true), 0)).getString("result") == "error", "save with a closed app")
     Native.trezorFree(t)
     for (r in listOf(
