@@ -65,6 +65,8 @@ The node gives up the worst chunks until the rest fits. If the new transaction w
 
 An eviction raises the lowest accepted rate to that of the best chunk given up, plus 1,000. Without this, an attacker could keep sending transactions that push each other out, and the network would carry them all for one fee. The raised rate halves every 4 hours, the time in which a full node's transactions are mined, until it is back at 1,000. A transaction must reach it together with the parents it pays for, and must pay 1,000 for itself.
 
+A refusal for a low fee names the least fee that is high enough for these rates and for section 4 rule 1. It is exact for the moment. The payment can still lose under rule 2, or find the node full of better ones.
+
 **Giving up a payment does not cancel it.** It stays valid, and somebody else may still have it. The [rule for wallets](./node-rpc.md#sendtransaction-transaction) does not change: only a payment that spends all coins of the old one makes it safe to pay anew.
 
 ## 6. Checks
@@ -81,9 +83,11 @@ Steps 3 and 5 run the code that checks blocks (item T1), once with a signature c
 
 **After a new block,** its transactions leave, and so does what spends the same coins. Nothing else can become invalid when a chain only grows, so nothing else is checked again.
 
-**When blocks leave the active chain,** the node starts a new list. First come the transactions of these blocks, oldest first, and then the ones that were waiting. The lowest rate and the smallest output do not apply to the former, since a miner has accepted them. Each passes steps 3 and 4 again. A signature that this node has checked stays valid, because it covers the coins with their amounts and owners, and not the block. This goes back at most 30 blocks. Wallets have to send older payments again.
+**When blocks leave the active chain,** the node starts a new list. First come the transactions of these blocks, oldest first, and then the ones that were waiting. Each passes steps 3 and 4 again, but the rates and the smallest output do not apply, since a miner or this node has accepted it before. The raised rate and the time at which each payment came carry over. A signature that this node has checked stays valid, because it covers the coins with their amounts and owners, and not the block. This goes back at most 30 blocks. Wallets have to send older payments again.
 
-**A block for a miner** still passes the full check, signatures included, before the miner sees it. If that check refuses, one of the two checks has a fault. The miner gets a block without transactions, and the node takes out those that it had chosen. Today it drops all waiting transactions. With a shared mempool, one transaction that finds such a fault would then empty every node.
+A payment can come back too heavy for a child, or as the ninth of its cluster, because a parent that was in a block waits again. Such a payment is still good, and is welcome as soon as the parent is mined again. Nobody would announce it a second time, and nodes that did not see the lost blocks refuse it too while the parent waits. So the node keeps it aside, with all that depends on it, and tries it again after each block. This list holds at most 16 MiB besides the 256, drops the oldest first, and ends after 14 days like any waiting payment.
+
+**A block for a miner** still passes the full check, signatures included, before the miner sees it. If that check refuses, one of the two checks has a fault. The miner gets a block without transactions at once. Meanwhile the node looks for the shortest beginning of the chosen list that is refused, by halving: 8 checks for 233 payments, and at most 12 for any block. Each beginning is a valid choice, because parents come first. The last transaction in it is the one to blame, and it leaves with all that depends on it. Today the node drops all waiting transactions. With a shared mempool, one transaction that finds such a fault would then empty every node, and since each is announced only once, the good ones would not come back.
 
 **After a restart** the node reads the waiting transactions from a file, which it writes when it stops and every 10 minutes. It treats them like new ones. Checking 28,000 signatures takes 30 seconds on one core at the slowest measured speed `[estimate]`, so blocks come first.
 
@@ -92,7 +96,9 @@ Steps 3 and 5 run the code that checks blocks (item T1), once with a signature c
 The messages are in the [peer protocol](./p2p-wire.md) and do not change. This section says how a node uses them.
 
 - **Announcing.** Each accepted transaction is announced once to each peer that wants transactions, unless the peer has announced it itself (C17), after the random delay of OPEN-9. **A parent goes before its child,** in an earlier message or earlier in the same one. If a parent was not announced to a peer, its children are not either, because the peer could not use them.
-- **`feefilter`.** A node tells its peers its lowest accepted rate, rounded up to the next of 1,000, 1,250, 1,563 and so on (steps of a quarter), so that the exact value does not identify it. It does so after the handshake, when the rate has risen by a third, and otherwise at most every 10 minutes. A peer compares it with the rate of the transaction's chunk.
+- **`feefilter`.** A node tells its peers its lowest accepted rate, rounded up to the next of 1,000, 1,250, 1,563 and so on (steps of a quarter), so that the exact value does not identify it. It does so after the handshake, when the rate has risen by a third, and otherwise at most every 10 minutes. A full node names a rate above that of its worst chunk if that is higher, because it refuses everything below.
+
+  The sender compares it with the rate that the transaction reaches **without what depends on it**: that of its chunk in a cluster without its descendants. The peer judges it in the same way when it arrives, before any child. The rate of the whole chunk would be wrong: a parent that pays 1,000 with a child that pays 9,000 is in a chunk of 5,000, and a peer that asks for 3,000 would download the parent, refuse it and charge the sender. A transaction that the filter holds back is announced later if the filter falls far enough, before its children.
 - **Asking.** At most 16 at a time from one peer (C14) and each transaction from one peer at a time. If only inbound peers have announced a transaction, the node waits 2 s for an outbound one. After 60 s without an answer it asks somebody else, chosen at random with outbound peers first. The first request stays charged to C21 until it is answered, also if the connection ends.
 - **Parent unknown.** The transaction waits in the orphan pool (G17). The node cannot ask for the parent, because `gettx` needs a `wtxid` that this peer has announced, and does not need to: an honest peer announces the parent first.
 - **Not valid yet.** Wallets write the height of the next block into a payment. A node that has not seen the newest block would drop it, and nobody would announce it again. So a transaction that is valid only one or two blocks after the next one waits in the orphan pool too, and is checked again after each block.
@@ -116,11 +122,11 @@ These are working defaults that Claude chose. Each can change in a release, befo
 
 ## 9. What is left
 
-1. Join `pool.rs` to the chain and the node interface, with section 6. This needs the [spending rules](https://github.com/post-quantum-reserve/core/issues/114) in the node.
+1. Join `pool.rs` to the chain and the node interface, with section 6. The list of payments kept aside and the search for a refused transaction belong there. This needs the [spending rules](https://github.com/post-quantum-reserve/core/issues/114) in the node.
 2. Fees in the wallet: a default instead of 0, change below 7,930 atoms goes to the fee, and `--instead-of` pays at least what section 4 asks. The node tells the wallet which rate would be mined within 1, 3 and 10 blocks if nothing new came. `getpending` must change, because 28,000 transactions do not fit into one answer.
 3. Section 7, after block sync.
 4. The file for a restart.
 
 ## 10. Tests
 
-[`crates/node/tests/pool.rs`](../crates/node/tests/pool.rs) covers the two conditions of item T3: a full pool of cheap spam admits a better payment, and the heaviest and cheapest children cannot block a replacement. It also runs random additions, replacements and blocks against a slow model that tries every order of every cluster, and compares the memory that is counted with the memory that is used.
+[`crates/node/tests/pool.rs`](../crates/node/tests/pool.rs) covers the two conditions of item T3: a full pool of cheap spam admits a better payment, and the heaviest and cheapest children cannot block a replacement. It also runs random additions, replacements and blocks against a slow model that tries every order of every cluster, and random additions to full pools against another that says what is given up, what the lowest rate becomes and which fee is the least. And it compares the memory that is counted with the memory that is used.
