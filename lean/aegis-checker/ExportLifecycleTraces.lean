@@ -1,4 +1,4 @@
-import AegisChecker
+import AegisChecker.TraceVectors
 import AegisChecker.ExportJson
 
 /-!

@@ -11,7 +11,7 @@ timestamp-validity cases computed by the definitions in `AsertSpec.lean`.
   the non-consensus `asert_next_target_u256` prototype.
 -/
 
-import ConsensusRules
+import ConsensusRules.AsertSpec
 
 open ConsensusRules
 

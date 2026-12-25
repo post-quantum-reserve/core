@@ -105,7 +105,7 @@ class G2StepTests(unittest.TestCase):
 
     def test_a_failing_checker_fails_its_step(self) -> None:
         for job, name, command in [
-                ("g2-lake-check", "Check default-target coverage, run lake check --paranoid",
+                ("g2-lake-check", "Check default-target coverage, run lake check --paranoid, compare vectors",
                  ["python3", "-I", "scripts/lean_check.py", "lean/a", "--paranoid"]),
                 ("spec-manifest", "Generate or verify the manifest of this commit",
                  ["python3", "-I", "scripts/spec_manifest.py", "check", "--commit", "HEAD"])]:
@@ -127,6 +127,14 @@ class G2StepTests(unittest.TestCase):
         self.assertEqual(list(self.dir.glob("lean/*/*.olean")), [])
         self.assertEqual(list(self.dir.glob("lean/*/.lake/*")), [])
         self.assertNotEqual(self.calls(script, 1)[0], 0)
+
+    def test_no_step_builds_outside_the_sandbox(self) -> None:
+        """Until #641 a second job built every package without one and compared the vectors there."""
+        g2 = "".join(text for text in self.jobs.values() if '    name: "G2' in text)
+        commands = [line.strip() for line in g2.splitlines()
+                    if re.search(r"\b(lake (build|exe|env|query|check)|lean (--|-o))", line)
+                    and not re.search(r"^ *#|name: |echo ", line)]
+        self.assertEqual(commands, ['--chdir "$PWD/$PKG" lake build'])
 
     def test_no_unlocked_file_in_scripts_runs(self) -> None:
         """`python3 -I` leaves scripts/ off the path. A script that put it back ran a pull request's

@@ -558,11 +558,16 @@ class CheckReviewPassesCategoryTests(unittest.TestCase):
     def test_g2_runs_only_locked_scripts(self) -> None:
         # G2 runs the PR's own copy, so each script that judges the PR must be G1-locked (L009).
         workflow = (REPO_ROOT / ".github/workflows/ci-gates.yml").read_text(encoding="utf-8")
-        g2 = workflow.split("  g2-lean4-axioms:", 1)[1].split("  g1-spec-lock:", 1)[0]
+        g2 = workflow.split("  g2-audit-tests:", 1)[1].split("  g1-spec-lock:", 1)[0]
         ran = set(re.findall(r"(?m)^[^#\n]*?\b(scripts/\w+\.\w+)", g2))
         self.assertEqual(ran, {"scripts/install_lean.sh", "scripts/lean_check.py", "scripts/spec_manifest.py",
+                               "scripts/test_axiom_audits.py", "scripts/test_g2_stmt_binding.py",
                                "scripts/test_lean_check.py", "scripts/test_proof_inventory.py",
                                "scripts/test_spec_manifest.py"})
+        # The other jobs have no Lean, so they skip the tests that need it (#665).
+        need_lean = {f"scripts/{path.name}" for path in (REPO_ROOT / "scripts").glob("test_*.py")
+                     if "LEAN_CHECK_REQUIRE_LAKE" in path.read_text(encoding="utf-8")}
+        self.assertLessEqual(need_lean - {"scripts/test_check_review_passes.py"}, ran)
         # `unittest discover` and a plain `python3` would also run unlocked files of scripts/. What each
         # of these imports is tested in test_g2_required.py.
         for command in re.findall(r"(?m)^[^#\n]*?\b(python.*)", g2):
@@ -637,7 +642,7 @@ class CheckReviewPassesCategoryTests(unittest.TestCase):
                 m = re.search(pattern, text)
                 self.assertIsNotNone(m, f"Could not locate the G1 path list in {name}")
                 listed = re.findall(r"`([^`]+)`", m.group(1))
-                self.assertIn("the Lean files and G2 scripts in `G1_GLOBS`", m.group(1))
+                self.assertIn("the Lean files and G2 scripts listed as `G1_GLOBS` in `scripts/check_review_passes.py`", m.group(1))
                 self.assertEqual(sorted(listed), sorted(expected), f"{name} G1 list differs from G1_GLOBS")
 
     def test_newly_covered_skill_lesson_and_lint_paths_require_two_passes_without_label(self) -> None:

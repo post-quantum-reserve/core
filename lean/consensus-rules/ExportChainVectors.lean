@@ -9,7 +9,7 @@ Digests are plain byte strings chosen around the target boundary, not outputs
 of the real `pow_hash`, which `ChainSpec.lean` keeps opaque.
 -/
 
-import ConsensusRules
+import ConsensusRules.ChainSpec
 
 open ConsensusRules
 
@@ -47,6 +47,11 @@ def workInputs : List Nat :=
 
 def workJson (t : Nat) : String :=
   lbrace ++ "\"target\":" ++ hexNat t ++ ",\"work\":" ++ hexNat (blockWork t) ++ rbrace
+
+/-- 32-byte big-endian digest of a value. -/
+def digestOf (v : Nat) : List UInt8 :=
+  (List.range POW_DIGEST_BYTES).map fun i =>
+    UInt8.ofNat (v / 256 ^ (POW_DIGEST_BYTES - 1 - i) % 256)
 
 /-- Canonical `n_bits` from the hardest target to the easiest. -/
 def nbitsSamples : List Nat :=

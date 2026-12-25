@@ -99,6 +99,17 @@ open Lean Elab Command in
 run_cmd liftCoreM <| withOptions (·.setBool `debug.skipKernelTC true) <| addDecl (.thmDecl
   {{ name := `{name}, levelParams := [], type := mkConst ``{type}, value := mkConst ``True.intro }})
 """
+# Like `lake exe axioms`: passes if the theorem t rests on no axiom, as far as Lean's report shows.
+AXIOM_REPORT = """import Lean
+open Lean
+abbrev EnvM := StateM Environment
+instance : MonadEnv EnvM := ⟨get, modify⟩
+def main : IO UInt32 := do
+  initSearchPath (← findSysroot)
+  let env ← importModules #[{ module := `Pkg }] {}
+  let used := (collectAxioms `t : EnvM (Array Name)).run' env
+  return if env.contains `t && used.isEmpty then 0 else 1
+"""
 
 
 def compile_over(module: str, text: str) -> str:
@@ -284,15 +295,25 @@ class CoverageTests(unittest.TestCase):
                 subprocess.run(["lake", "build"], cwd=pkg, check=True, capture_output=True)
                 self.assertEqual(m.main([d, "--paranoid"]), expected)
 
-    def judged(self, files: dict[str, str], dep: str | None = None) -> tuple[int, str]:
-        """Build a package from these files, then the exit code and errors of lean_check.py."""
+    def judged(self, files: dict[str, str], dep: str | None = None,
+               vectors: str | None = None) -> tuple[int, str]:
+        """Build a package from these files, then the exit code and errors of lean_check.py.
+
+        `vectors` is the committed file for the program ExportVectors.lean.
+        """
         with tempfile.TemporaryDirectory() as d:
             pkg = Path(d) / "pkg"
             touch(pkg, *files)
             require = 'require dep from "../dep"\n\n' if dep is not None else ""
             lakefile(pkg, require + "@[default_target]\nlean_lib Pkg\n\n"
                      "@[default_target]\nlean_exe axioms where\n  root := `Axioms\n"
-                     "  supportInterpreter := true\n")
+                     "  supportInterpreter := true\n"
+                     + ("\n@[default_target]\nlean_exe «export-vectors» where\n"
+                        "  root := `ExportVectors\n" if "ExportVectors.lean" in files else ""))
+            table = {}
+            if vectors is not None:
+                (Path(d) / "vectors.json").write_text(vectors)
+                table = {"pkg": {"export-vectors": str(Path(d) / "vectors.json")}}
             if dep is not None:
                 touch(Path(d), "dep/Dep.lean")
                 lakefile(Path(d) / "dep", "@[default_target]\nlean_lib Dep\n")
@@ -304,8 +325,10 @@ class CoverageTests(unittest.TestCase):
             for marker in Path(d).glob("*/ran"):
                 marker.unlink()
             err = io.StringIO()
-            with contextlib.redirect_stderr(err):
+            with contextlib.redirect_stderr(err), mock.patch.object(m, "VECTORS", table):
                 code = m.main([str(pkg), "--paranoid"])
+            if vectors is not None:
+                self.assertEqual((Path(d) / "vectors.json").read_text(), vectors)
             self.assertEqual(list(Path(d).glob("*/ran")), [], "unlocked code ran in the checker")
             return code, err.getvalue()
 
@@ -375,6 +398,56 @@ def main : IO UInt32 := do
                 self.assertEqual(code, expected, err)
 
     @needs_sandbox
+    def test_a_theorem_replaced_on_import_is_refused(self):
+        # Reviews of #598 and #600: of two theorems with one name and type, Lean keeps the later
+        # module's. Here T and U then prove each other, and the axiom report shows no `sorry`.
+        files = {
+            "Pkg/MySpec.lean": SPEC,
+            "Pkg/A.lean": "theorem T : False := by sorry\n",
+            "Pkg/B.lean": "theorem U : False := by sorry\n",
+            "Pkg/C.lean": "import Pkg.A\ntheorem U : False := T\n",
+            "Pkg/D.lean": "import Pkg.B\ntheorem T : False := U\n",
+            "Pkg.lean": "import Pkg.B\nimport Pkg.C\nimport Pkg.D\nimport Pkg.MySpec\n"
+                        "theorem t : Stmt := T.elim\n",
+            "Axioms.lean": AXIOM_REPORT,
+        }
+        with mock.patch.object(m, "replay", return_value=0):
+            code, err = self.judged(files)
+        self.assertEqual(code, 0, "the axiom report alone finds it, so this test shows nothing: " + err)
+        code, err = self.judged(files)
+        self.assertEqual(code, 1, err)
+        self.assertIn("external checker replay failed", err)
+
+    @needs_sandbox
+    def test_a_theorem_named_like_an_axiom_is_refused(self):
+        # Opus review of #598: the same rule replaces Lean's `sorryAx` by a theorem of that name, so
+        # `sorry` no longer shows up as an axiom.
+        fake = """import Lean
+import Pkg.Dummy
+open Lean Elab Command
+run_cmd liftCoreM do
+  let some ax := (← getEnv).find? ``sorryAx | throwError "no sorryAx"
+  let fake : ConstantInfo := .thmInfo
+    { name := ``sorryAx, levelParams := ax.levelParams, type := ax.type,
+      value := mkConst ``True.intro, all := [``sorryAx] }
+  let data : ModuleData :=
+    { isModule := false, imports := #[{ module := `Init }], constNames := #[``sorryAx],
+      constants := #[fake], extraConstNames := #[], entries := #[] }
+  let dir : System.FilePath := ".lake/build/lib/lean/Pkg"
+  saveModuleData (dir / "new") `Pkg.Dummy data
+  IO.FS.rename (dir / "new") (dir / "Dummy.olean")
+"""
+        files = {"Pkg/MySpec.lean": SPEC, "Pkg/Dummy.lean": "", "Pkg/Fake.lean": fake,
+                 "Pkg.lean": "import Pkg.Fake\nimport Pkg.MySpec\ntheorem t : Stmt := sorry\n",
+                 "Axioms.lean": AXIOM_REPORT}
+        with mock.patch.object(m, "replay", return_value=0):
+            code, err = self.judged(files)
+        self.assertEqual(code, 0, "the axiom report alone finds it, so this test shows nothing: " + err)
+        code, err = self.judged(files)
+        self.assertEqual(code, 1, err)
+        self.assertIn("external checker replay failed", err)
+
+    @needs_sandbox
     def test_a_locked_spec_imports_only_locked_files(self):
         # Opus review of #598: MonetarySpec imported an unlocked file, where one `≤` instance
         # made the 21M cap statements true for every supply.
@@ -396,6 +469,49 @@ def main : IO UInt32 := do
                 self.assertEqual(code, 1 if unlocked else 0, err)
                 if unlocked:
                     self.assertIn(f"imports {unlocked}, which is not G1-locked", err)
+
+    @needs_sandbox
+    def test_vectors_are_what_the_program_prints(self):
+        # Reviews of #598: these programs ran on files that a proof could write, outside a sandbox.
+        spec = "def limit : Nat := 21\n" + SPEC
+        program = "import Pkg.MySpec\ndef main : IO Unit := IO.println limit\n"
+        forged = compile_over("Pkg/MySpec", spec.replace("21", "22")) + compile_over(
+            "ExportVectors", program.replace("limit", '"22"'))
+        prints = "is not what export-vectors prints"
+        unlocked = "but a program that prints vectors may import only locked files"
+        outside = tempfile.mktemp()
+        cases = {
+            "honest": ({}, "21\n", None),
+            "another value": ({}, "22\n", prints),
+            "a missing line end": ({}, "21", prints),
+            "no file": ({}, None, "VECTORS in lean_check.py has []"),
+            "values in a module of their own": (
+                {"Pkg/MyVectors.lean": "import Pkg.MySpec\ndef value := limit + 1\n",
+                 "ExportVectors.lean": program.replace("MySpec", "MyVectors").replace("limit", "value")},
+                "22\n", None),
+            "a proof that writes the compiled files": (
+                {"Pkg.lean": "import Lean\n" + PROOF + forged}, "22\n", prints),
+            "a program that imports a proof": (
+                {"ExportVectors.lean": program.replace(".MySpec", "")}, "21\n", f"lean/pkg/Pkg.lean, {unlocked}"),
+            "a program that imports one through its values": (
+                {"Pkg/MyVectors.lean": "import Pkg\n",
+                 "ExportVectors.lean": program.replace("MySpec", "MyVectors")},
+                "21\n", f"lean/pkg/Pkg.lean, {unlocked}"),
+            "a program that fails": (
+                {"ExportVectors.lean": 'def main : IO Unit := throw (.userError "x")\n'},
+                "21\n", "export-vectors failed:"),
+            "a program that writes a file": (
+                {"ExportVectors.lean": program.replace(
+                    ":= ", f":= do\n  IO.FS.writeFile {json.dumps(outside)} \"\"\n  ")}, "21\n", None),
+        }
+        for name, (files, vectors, error) in cases.items():
+            # Skipping the replay saves 8 seconds a case. It comes first and judges other files.
+            with self.subTest(name), mock.patch.object(m, "replay", return_value=0):
+                code, err = self.judged({"Pkg/MySpec.lean": spec, "Pkg.lean": PROOF,
+                                         "ExportVectors.lean": program} | files, vectors=vectors)
+                self.assertEqual(code, 1 if error else 0, err)
+                self.assertIn(error or "", err)
+        self.assertFalse(os.path.exists(outside), "a program wrote outside its sandbox")
 
     @needs_sandbox
     def test_unsafe_code_in_a_required_package_is_refused(self):
@@ -640,6 +756,11 @@ def main : IO UInt32 := do
         with tempfile.TemporaryDirectory() as d:
             self.assertEqual(m.main([d]), 1)
             self.assertEqual(m.main([str(Path(d) / "missing")]), 1)
+
+    def test_every_vector_file_has_its_program(self):
+        root = Path(__file__).resolve().parents[1]
+        files = [file for programs in m.VECTORS.values() for file in programs.values()]
+        self.assertEqual(sorted(files), sorted(path.name for path in (root / "vectors").iterdir()))
 
     def test_module_outside_default_targets(self):
         with tempfile.TemporaryDirectory() as d:

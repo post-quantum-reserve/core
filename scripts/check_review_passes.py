@@ -54,8 +54,8 @@ G1_GLOBS = [
     "verification/rules-aeneas/install.sh",
     # What G2 runs to judge a PR. It runs the PR's own copy, which a PR without the label cannot change.
     "scripts/install_lean.sh", "scripts/lean_check.py", "scripts/lean_export.lean",
-    "scripts/spec_manifest.py", "scripts/test_lean_check.py", "scripts/test_proof_inventory.py",
-    "scripts/test_spec_manifest.py",
+    "scripts/spec_manifest.py", "scripts/test_axiom_audits.py", "scripts/test_g2_stmt_binding.py",
+    "scripts/test_lean_check.py", "scripts/test_proof_inventory.py", "scripts/test_spec_manifest.py",
 ]
 
 # What the Aegis release gate trusts: its checks, and the lists that say what a

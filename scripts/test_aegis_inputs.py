@@ -240,8 +240,8 @@ class LeanReplay(Repo):
         self.assertEqual(self.packages({"crates/node/src/lib.rs": "// x", "docs/x.md": "x"}), self.ONE)
 
     def test_a_lean_input_replays_every_package(self) -> None:
-        for path in ("lean/A/P.lean", "scripts/lean_check.py", ".github/workflows/ci-gates.yml", ".gitattributes",
-                     "x/.gitattributes"):
+        for path in ("lean/A/P.lean", "vectors/x.json", "scripts/lean_check.py", ".github/workflows/ci-gates.yml",
+                     ".gitattributes", "x/.gitattributes"):
             with self.subTest(path):
                 self.assertEqual(self.packages({path: "x"}), self.ALL)
 
