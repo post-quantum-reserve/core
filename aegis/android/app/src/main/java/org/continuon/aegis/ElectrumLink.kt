@@ -9,6 +9,7 @@ import java.security.cert.CertificateException
 import java.security.cert.X509Certificate
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLException
+import javax.net.ssl.SSLPeerUnverifiedException
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.X509TrustManager
 
@@ -109,6 +110,8 @@ class ElectrumLink private constructor(
 
     private fun secure(e: Endpoint, context: SSLContext, checkHost: Boolean) {
         val s = context.socketFactory.createSocket(raw, e.host, e.port, true) as SSLSocket
+        // Android 11 to 14 also offer TLS 1.0 and 1.1 unless told not to.
+        s.enabledProtocols = arrayOf("TLSv1.3", "TLSv1.2")
         if (checkHost) {
             // Android and the JVM check the host name only when asked to.
             s.sslParameters = s.sslParameters.apply { endpointIdentificationAlgorithm = "HTTPS" }
@@ -121,7 +124,7 @@ class ElectrumLink private constructor(
     private fun <T> guarded(f: () -> T): T? = try {
         if (closed) null else f()
     } catch (x: IOException) {
-        if (error == null) error = x.message ?: x.javaClass.simpleName
+        if (error == null) error = reason(x)
         null
     } finally {
         busy = false
@@ -195,7 +198,11 @@ class ElectrumLink private constructor(
             } catch (x: Exception) {
                 l.close()
                 l.error?.let { throw IOException(it, x) }
-                throw if (x is IOException) x else IOException(x.message ?: x.javaClass.simpleName, x)
+                throw when (x) {
+                    is SSLException -> SSLException(reason(x), x) // unknownCertificate asks for the type
+                    is IOException -> x
+                    else -> IOException(x.message ?: x.javaClass.simpleName, x)
+                }
             }
         }
 
@@ -225,6 +232,20 @@ class ElectrumLink private constructor(
             }
         }
 
+        /** Why [x] happened, for the owner. A TLS error's own message can quote
+         * the names in the server's certificate, which are whatever the server
+         * wrote there, so it is never shown. */
+        private fun reason(x: Exception): String {
+            if (x !is SSLException) return x.message ?: x.javaClass.simpleName
+            val causes = generateSequence<Throwable>(x) { it.cause }.take(10).toList()
+            return when {
+                causes.any { it is NotAccepted } -> "The server's certificate is not the one you accepted."
+                causes.any { it is CertificateException || it is SSLPeerUnverifiedException } ->
+                    "No authority this phone knows vouches for the server's certificate and name."
+                else -> "No encrypted connection to the server. It must offer TLS 1.2 or 1.3 on this port."
+            }
+        }
+
         private fun tls(only: X509TrustManager?): SSLContext =
             SSLContext.getInstance("TLS").apply { init(null, only?.let { arrayOf(it) }, null) }
 
@@ -232,11 +253,13 @@ class ElectrumLink private constructor(
             MessageDigest.getInstance("SHA-256").digest(c.encoded).joinToString("") { "%02x".format(it.toInt() and 0xff) }
     }
 
+    private class NotAccepted : CertificateException("not the accepted certificate")
+
     /** Accepts a server only if [ok] accepts its own (first) certificate. */
     private class OneCertificate(private val ok: (X509Certificate) -> Boolean) : X509TrustManager {
         override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {
             val c = chain?.firstOrNull() ?: throw CertificateException("no certificate")
-            if (!ok(c)) throw CertificateException("The server's certificate is not the one you accepted.")
+            if (!ok(c)) throw NotAccepted()
         }
 
         override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) =

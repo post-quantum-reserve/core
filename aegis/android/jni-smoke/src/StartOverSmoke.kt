@@ -24,7 +24,7 @@ import java.util.concurrent.atomic.AtomicInteger
 private val here = Executor { it.run() }
 
 private fun use(checkpoint: String, talk: (Socket) -> Unit) {
-    val e = Endpoint("127.0.0.1", Listener(null, talk).port, false)
+    val e = Endpoint("127.0.0.1", Listener(null, talk = talk).port, false)
     Aegis.setServer(Aegis.signer(), Server(e, "regtest", checkpoint, 0))
 }
 
