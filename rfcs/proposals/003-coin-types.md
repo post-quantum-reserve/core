@@ -387,7 +387,7 @@ This RFC makes none of these changes. They come in one re-lock. The whole-block 
 | `CodecSpec.lean` | New witness and lock constructors, layouts and limits. The statement that every lock is `SingleSig` changes |
 | `SpendSpec.lean` | `authorized`, `InputRules` and the key-binding statement cover several signers, waits, heights and the secret. `Env` gains SHA-256 |
 | `WeightSpec.lean` | One entry in `schemes` per signature, not per input, and the new limit |
-| `ValidBlockSpec.lean` | `txMeasure` and `encodedWeight` read one scheme from each witness. They need one per signature. The stated limit of 264 signatures in a block becomes 265 |
+| `ValidBlockSpec.lean` | `txMeasure` and `encodedWeight` read one scheme from each witness. They need one per signature. `BlockLimitsStmt` counts witnesses, one per input, so its 264 stays. Its comment calls them signatures, whose limit becomes 265 and needs a statement of its own |
 | `crates/core-types`, `crates/node`, wallet | Decoder, rules and signing. The stored coin entry already holds what is needed |
 | **Only if `0x04` is kept or tried** | An input without a signature breaks three stated facts: the limit of 264 inputs, "every `Spend` has at least one signed input" (wave 2 §4.2), and the limit on burn data per signature (`BurnBytesStmt`) |
 
