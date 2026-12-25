@@ -1,7 +1,7 @@
 //! The pool between its miners and its node. It has no key and no address of its own.
 
 use crate::book::{split, Rules};
-use crate::job::{coinbase_weight, read_coinbase, with_payments, Work};
+use crate::job::{coinbase_weight, with_payments, Work};
 use crate::journal::Journal;
 use crate::ledger::{Entry, Fault, Ledger, LIVE_JOBS};
 use crate::share::{miner_id, Tail};
@@ -230,21 +230,6 @@ impl State {
         number.ok_or(PoolError::Other("the new miner is missing"))
     }
 
-    fn add_block(
-        &mut self,
-        job: u32,
-        nonce: &Hash32,
-        payments: &[(Hash32, u64)],
-    ) -> Result<(), PoolError> {
-        let mut paid = Vec::new();
-        for (payee, atoms) in payments {
-            paid.push((self.payee_known(payee)?, *atoms));
-        }
-        let nonce = Hex(*nonce);
-        self.record(&Entry::Block { job, nonce, paid })?;
-        self.sync()
-    }
-
     /// Records good work. Returns the encoded block if it is one.
     fn add_share(
         &mut self,
@@ -264,10 +249,8 @@ impl State {
             return Ok(None);
         };
         let mut block = live.block.clone();
-        let first = block.txs.as_slice().first();
-        let coinbase = first.and_then(|tx| read_coinbase(tx.base()));
-        let (payments, _) = coinbase.ok_or(PoolError::Other("the job has no payments"))?;
-        self.add_block(job, &header.nonce, &payments)?;
+        // The log is on the disk before the block goes out.
+        self.sync()?;
         block.header = header;
         Ok(Some(block.encode()))
     }
@@ -361,24 +344,30 @@ impl Pool {
         self.state()?.compared.extend(compared);
 
         let (height, reward) = (template.height, template.reward_atoms);
-        let (payments, head) = {
-            let state = self.state()?;
+        let (paid, payments, head) = {
+            let mut state = self.state()?;
+            // Before the first share there is nobody to pay but the first miner.
+            let first = match first {
+                Some(first) if shares == 0 && reward > 0 => Some(state.payee_known(&first)?),
+                _ => None,
+            };
             let (book, rules) = (state.ledger.book(), &state.ledger.rules);
             let claims = book.claims(rules, shares, reward, |at| {
                 active.get(at).is_some_and(|active| *active)
             });
+            let paid = match first {
+                Some(first) => vec![(first, reward)],
+                None => split(rules, &claims, reward),
+            };
             let mut payments = Vec::new();
-            for (miner, atoms) in split(rules, &claims, reward) {
+            for &(miner, atoms) in &paid {
                 let payee = state.ledger.payee(miner);
                 let payee = payee.ok_or(PoolError::Other("a miner is missing"))?;
                 payments.push((*payee, atoms));
             }
-            if let (0, Some(first), true) = (shares, first, reward > 0) {
-                payments = vec![(first, reward)];
-            }
             let head = state.ledger.head(shares);
             let head = *head.ok_or(PoolError::Other("the log's head is missing"))?;
-            (payments, head)
+            (paid, payments, head)
         };
         if payments.len() > payees {
             return Ok(Tried::MorePayees(payments.len()));
@@ -410,6 +399,9 @@ impl Pool {
                 shares,
                 height,
                 header: work.header.clone(),
+                paid,
+                transactions: work.transactions,
+                path: work.path.clone(),
             })?;
         }
         // The block commits to the shares so far, so they must not get lost any more.
@@ -460,14 +452,11 @@ impl Pool {
             let id = block_id(&sha3, &block.header);
 
             let mut state = self.state()?;
-            let mut jobs = state.ledger.job_of(&context);
-            if state.ledger.book().found().iter().any(|f| f.id == id) {
-                jobs = None;
-            }
-            let first = block.txs.as_slice().first();
-            let coinbase = first.and_then(|tx| read_coinbase(tx.base()));
-            if let (Some(job), Some((payments, _))) = (jobs, coinbase) {
-                state.add_block(job, &block.header.nonce, &payments)?;
+            let known = state.ledger.book().found().iter().any(|f| f.id == id);
+            if let Some(job) = state.ledger.job_of(&context).filter(|_| !known) {
+                let nonce = Hex(block.header.nonce);
+                state.record(&Entry::Block { job, nonce })?;
+                state.sync()?;
             }
         }
         Ok(compared)

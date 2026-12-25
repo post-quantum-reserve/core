@@ -4,22 +4,24 @@
 mod common;
 
 use common::{created, owner, quick_rules, spend, Twist, FEE, NOW};
-use core_types::codec::{Block, Transaction, Wire};
+use core_types::codec::{pow_context, Block, NBits, Transaction, Wire};
 use core_types::emission::subsidy_at_height;
 use core_types::u256::U256;
 use core_types::weight::W_MAX;
 use core_types::Hash32;
 use devnet::genesis::{genesis_block, GENESIS_ID};
-use mining_pool::audit::{audit, Report};
+use mining_pool::audit::{audit, chain_height, Report};
 use mining_pool::book::Rules;
 use mining_pool::job::{coinbase_weight, read_coinbase, with_payments, Work};
-use mining_pool::ledger::Ledger;
+use mining_pool::journal::parse;
+use mining_pool::ledger::{Entry, Fault, Ledger};
 use mining_pool::miner::Miner;
 use mining_pool::pool::{AccountInfo, LogPage, Pool, PoolInfo, LOG_NAME, NOT_READY, SHARE_REFUSED};
-use mining_pool::share::{miner_id, nonce, share_target, tail};
+use mining_pool::share::{miner_id, nonce, share_target, tail, Tail};
 use node::chain::ChainStore;
 use node::fs::DirFs;
 use node::index::MemoryIndex;
+use node::rules::sha3;
 use node_rpc::client::{call, CallError};
 use node_rpc::hex::Hex;
 use node_rpc::jsonrpc::{result, Params, RpcError, Service};
@@ -145,7 +147,7 @@ impl Network {
     }
 
     fn audit(&self) -> Report {
-        audit(RULES, &self.log(), self.node).unwrap()
+        audit_now(RULES, &self.log(), self.node)
     }
 
     fn balance(&self, payee: Hash32) -> i64 {
@@ -163,6 +165,10 @@ impl Network {
 fn decode(block: &Value) -> Block {
     let bytes = node_rpc::hex::decode(block.as_str().unwrap()).unwrap();
     Block::decode(&bytes).unwrap()
+}
+
+fn audit_now(rules: Rules, log: &str, node: SocketAddr) -> Report {
+    audit(rules, log, node, chain_height(node).unwrap()).unwrap()
 }
 
 type Payments = Vec<(Hash32, u64)>;
@@ -276,7 +282,8 @@ fn bad_shares_are_refused() {
         assert_eq!(message, "the level is too high");
     }
     assert_eq!(net.pool.info().unwrap().shares, 0);
-    assert_eq!(net.pool.info().unwrap().miners, 0);
+    // Only the one that the first job pays.
+    assert_eq!(net.pool.info().unwrap().miners, 1);
     assert_eq!(net.submit(work.job, payee, good).unwrap()["shares"], 1);
     let again = refused(net.submit(work.job, payee, good));
     assert_eq!(again, "it was sent before");
@@ -390,8 +397,12 @@ fn a_block_that_the_pool_was_not_told_of_counts() {
     let sent: Value = call(net.node, "submitblock", json!({ "block": Hex(bytes) })).unwrap();
     assert_eq!(sent["status"], "active");
 
-    let missing = audit(RULES, &log, net.node).unwrap().faults;
+    let missing = audit_now(RULES, &log, net.node).faults;
     assert_eq!(missing, ["block 7: it is missing in the log"]);
+    // Not if the log was copied when the chain had six blocks.
+    let earlier = audit(RULES, &log, net.node, 6).unwrap();
+    assert_eq!(earlier.faults, [""; 0]);
+    assert_eq!((earlier.log_height, earlier.chain_height), (7, 6));
     net.pool.refresh().unwrap();
     assert_eq!(net.pool.info().unwrap().blocks_found, 7);
     let report = net.audit();
@@ -510,7 +521,7 @@ fn the_auditor_finds_changes() {
     let log = net.log();
     let lines: Vec<&str> = log.lines().collect();
     let faults = |lines: Vec<&str>| {
-        let faults = audit(RULES, &lines.join("\n"), net.node).unwrap().faults;
+        let faults = audit_now(RULES, &lines.join("\n"), net.node).faults;
         assert!(!faults.is_empty());
         faults[0].clone()
     };
@@ -525,16 +536,13 @@ fn the_auditor_finds_changes() {
         .count();
     assert!(shares > 12);
 
-    // A share is left out: the job after it pays for one that is not there, or its block commits to
-    // another log.
+    // A share is left out: the job after it pays for one that is not there, or commits to another
+    // log.
     let fault = faults(without(nth("\"share\":[", 3)));
     assert!(
-        fault.contains("the job makes no sense") || fault.contains("another log"),
+        fault.contains("the job makes no sense") || fault.contains("the payments make no sense"),
         "{fault}"
     );
-    // A block is left out.
-    let fault = faults(without(nth("\"block\"", 11)));
-    assert!(fault.contains("missing in the log"), "{fault}");
     // A share changes its owner.
     let at = nth("\"share\":[", 5);
     let mut changed: Value = serde_json::from_str(lines[at]).unwrap();
@@ -545,24 +553,24 @@ fn the_auditor_finds_changes() {
     all[at] = &changed;
     let fault = faults(all);
     assert!(
-        fault.contains("not good enough") || fault.contains("another log"),
+        fault.contains("not good enough") || fault.contains("the payments make no sense"),
         "{fault}"
     );
-    // A block's payments change.
-    let at = nth("\"block\"", 11);
+    // A job's payments change.
+    let at = nth("{\"job\"", 11);
     let mut changed: Value = serde_json::from_str(lines[at]).unwrap();
-    let atoms = changed["block"]["paid"][0][1].as_u64().unwrap();
-    changed["block"]["paid"][0][1] = json!(atoms - 1);
+    let atoms = changed["job"]["paid"][0][1].as_u64().unwrap();
+    changed["job"]["paid"][0][1] = json!(atoms - 1);
     let changed = changed.to_string();
     let mut all = lines.clone();
     all[at] = &changed;
-    assert!(faults(all).contains("the log has other payments"));
+    assert!(faults(all).contains("the payments make no sense"));
     // Another promise than the one the blocks commit to.
     let other = Rules {
         least_payout_atoms: 1,
         ..RULES
     };
-    let faults = audit(other, &log, net.node).unwrap().faults;
+    let faults = audit_now(other, &log, net.node).faults;
     let name = "line 1: the first line must name this chain and these rules";
     assert_eq!(faults, [name]);
 }
@@ -591,54 +599,33 @@ fn the_auditor_finds_wrong_payments() {
         let sent: Value = call(net.node, "submitblock", params).unwrap();
         assert_eq!(sent["status"], "active");
 
-        let log = net.log();
-        let jobs = log
-            .lines()
-            .filter(|line| line.starts_with("{\"job\""))
-            .count();
-        let order: Vec<_> = log
-            .lines()
-            .filter(|l| l.starts_with("{\"miner\""))
-            .collect();
-        let number = |payee: &Hash32| {
-            let name = node_rpc::hex::encode(payee);
-            order.iter().position(|line| line.contains(&name)).unwrap()
-        };
-        let named: Vec<_> = paid
-            .iter()
-            .map(|(p, atoms)| json!([number(p), atoms]))
-            .collect();
-        let shares = net.pool.info().unwrap().shares;
-        let header = Hex(&bytes[32..144]);
-        let job = json!({ "job": { "shares": shares, "height": work.height, "header": header } });
         // With the right payments, it is the pool's own job.
-        let mut own = log.lines().filter(|line| line.starts_with("{\"job\""));
-        let own = own.position(|line| line.contains(&node_rpc::hex::encode(&bytes[32..144])));
-        let job = own.map_or(format!("{job}\n"), |_| String::new());
-        let nonce = Hex(&bytes[..32]);
-        let number = own.unwrap_or(jobs);
-        let block = json!({ "block": { "job": number, "nonce": nonce, "paid": named } });
-        let report = audit(RULES, &format!("{log}{job}{block}\n"), net.node).unwrap();
-        (report.not_in_log, report.faults)
+        let mut forged = Forged::new(net.log());
+        let own = forged.ledger.job_of(&pow_context(&sha3, &block.header));
+        let own = own.unwrap_or_else(|| forged.job(&block, forged.shares(), work.height));
+        forged.block(own, &bytes);
+        let report = forged.audit(net.node);
+        (own, report.not_in_log, report.faults)
     };
-    assert_eq!(audit_of(&|_| ()), (vec![], vec![]));
-    let wrong = |height: u64| vec![format!("block {height}: it does not pay what the log says")];
+    let (_, hidden, faults) = audit_of(&|_| ());
+    assert_eq!((hidden, faults), (vec![], vec![]));
+    let wrong = |job: u32| vec![format!("job {job}: it does not pay what the log says")];
     // Everything goes to one of the miners.
     let found = audit_of(&|paid| {
         let all = paid.iter().map(|(_, atoms)| atoms).sum();
         *paid = vec![(paid[2].0, all)];
     });
-    assert_eq!(found, (vec![], wrong(7)));
+    assert_eq!(found, (found.0, vec![], wrong(found.0)));
     // One atom moves. The pool never wrote down the block before, which names its log.
     let found = audit_of(&|paid| {
         paid[0].1 -= 1;
         paid[1].1 += 1;
     });
-    assert_eq!(found, (vec![7], wrong(8)));
+    assert_eq!(found, (found.0, vec![7], wrong(found.0)));
     // One atom is not paid at all.
     let found = audit_of(&|paid| paid[0].1 -= 1);
-    let less = "block 9: it does not pay the whole subsidy".to_owned();
-    assert_eq!(found, (vec![7, 8], vec![less]));
+    let less = format!("job {}: it does not pay the whole subsidy", found.0);
+    assert_eq!(found, (found.0, vec![7, 8], vec![less]));
 }
 
 /// A job whose difficulty is not the chain's would give its shares too much weight.
@@ -648,23 +635,17 @@ fn the_auditor_checks_the_difficulty() {
     let mut miner = net.miner([1; 32], 3);
     net.mine(std::slice::from_mut(&mut miner), 2);
     let work = net.pool.work(&[1; 32]).unwrap();
-    let mut header = work.header.0;
-    // `n_bits` is at 136..140 of the header. This is the target 2^251.
-    header[104..108].copy_from_slice(&0x2008_0000u32.to_le_bytes());
-    let text = net.log();
-    let jobs = text
-        .lines()
-        .filter(|line| line.contains("\"job\":{\"shares"))
-        .count();
-    let bytes = [&[0; 32][..], &header].concat();
-    let header_rest = core_types::codec::BlockHeader::decode(&bytes).unwrap();
-    let target = core_types::asert::expand(header_rest.n_bits.get()).unwrap();
-    let nonce = miner.search(&header_rest, &target).unwrap();
-    let shares = net.pool.info().unwrap().shares;
-    let job = json!({ "job": { "shares": shares, "height": work.height, "header": Hex(header) } });
-    let share = json!({ "share": [jobs, 0, Hex(&nonce[16..])] });
-    let report = audit(RULES, &format!("{text}{job}\n{share}\n"), net.node).unwrap();
-    assert_eq!(report.faults, [format!("job {jobs}: wrong difficulty")]);
+    let whole: Value = call(net.at, "getworkblock", json!({ "job": work.job })).unwrap();
+    let mut block = decode(&whole);
+    // The target 2^251.
+    block.header.n_bits = NBits::new(0x2008_0000).unwrap();
+    let target = core_types::asert::expand(block.header.n_bits.get()).unwrap();
+    let nonce = miner.search(&block.header, &target).unwrap();
+    let mut forged = Forged::new(net.log());
+    let job = forged.job(&block, forged.shares(), work.height);
+    forged.share(job, [1; 32], &nonce);
+    let report = forged.audit(net.node);
+    assert_eq!(report.faults, [format!("job {job}: wrong difficulty")]);
 }
 
 /// A miner checks the job before it works on it.
@@ -824,53 +805,86 @@ fn nothing_new_is_no_new_job() {
 
 const OPERATOR: Hash32 = [0xee; 32];
 
-/// A dishonest operator's log: the honest pool's, and what the operator adds.
+/// A dishonest operator's log: the honest pool's, and what the operator adds. Each new line
+/// replays, so only the auditor can find what is wrong.
 struct Forged {
     log: String,
-    jobs: usize,
-    operator: usize,
+    ledger: Ledger,
 }
 
 impl Forged {
     fn new(log: String) -> Self {
-        let count = |kind: &str| log.lines().filter(|line| line.starts_with(kind)).count();
-        let (jobs, operator) = (count("{\"job\""), count("{\"miner\""));
-        let miner = json!({ "miner": Hex(OPERATOR) });
-        Forged {
-            log: format!("{log}{miner}\n"),
-            jobs,
-            operator,
+        let mut ledger = Ledger::new(&GENESIS_ID, RULES);
+        for line in log.lines() {
+            ledger.apply(&parse(line).unwrap()).unwrap();
+        }
+        Forged { log, ledger }
+    }
+
+    fn add(&mut self, entry: &Entry) {
+        self.ledger.apply(entry).unwrap();
+        self.log += &format!("{}\n", serde_json::to_string(entry).unwrap());
+    }
+
+    fn shares(&self) -> usize {
+        self.ledger.book().shares()
+    }
+
+    fn number(&mut self, payee: Hash32) -> u32 {
+        if self.ledger.number(&payee).is_none() {
+            self.add(&Entry::Miner(Hex(payee)));
+        }
+        self.ledger.number(&payee).unwrap()
+    }
+
+    /// What the log would say of a job with this block.
+    fn entry(&mut self, block: &Block, shares: usize, height: u64) -> Entry {
+        let work = Work::of(0, height, block).unwrap();
+        let paid = payments(block).into_iter();
+        Entry::Job {
+            shares,
+            height,
+            header: work.header,
+            paid: paid.map(|(p, atoms)| (self.number(p), atoms)).collect(),
+            transactions: work.transactions,
+            path: work.path,
         }
     }
 
-    fn job(&mut self, shares: usize, height: u64, header: &[u8]) {
-        let job = json!({ "job": { "shares": shares, "height": height, "header": Hex(header) } });
-        self.log += &format!("{job}\n");
-        self.jobs += 1;
+    fn job(&mut self, block: &Block, shares: usize, height: u64) -> u32 {
+        let entry = self.entry(block, shares, height);
+        self.add(&entry);
+        u32::try_from(self.ledger.jobs().len()).unwrap() - 1
     }
 
-    /// The whole reward of the next block goes to the operator, for a job that names `shares`.
-    fn take_block(&mut self, node: SocketAddr, head: &Hash32, shares: usize, off: u64) {
-        let params = json!({ "locking_digest": Hex(OPERATOR) });
-        let template: Value = call(node, "getblocktemplate", params).unwrap();
-        let height = template["height"].as_u64().unwrap();
-        let atoms = subsidy_at_height(height);
-        let block = decode(&template["block"]);
-        let block = with_payments(block, height, head, &[(OPERATOR, atoms)]).unwrap();
-        let mut bytes = block.encode();
-        assert!(solve(&mut bytes, &common::target(&template), 100_000));
-        let params = json!({ "block": Hex(&bytes) });
-        let sent: Value = call(node, "submitblock", params).unwrap();
-        assert_eq!(sent["status"], "active");
-        self.job(shares, height + off, &bytes[32..144]);
-        let (job, nonce) = (self.jobs - 1, Hex(&bytes[..32]));
-        let block = json!({ "job": job, "nonce": nonce, "paid": [[self.operator, atoms]] });
-        self.log += &format!("{}\n", json!({ "block": block }));
+    fn share(&mut self, job: u32, payee: Hash32, nonce: &Hash32) {
+        let miner = self.number(payee);
+        let tail = std::array::from_fn(|i| nonce[16 + i]);
+        self.add(&Entry::Share(job, miner, Hex(tail)));
     }
 
-    fn faults(&self, node: SocketAddr) -> Vec<String> {
-        audit(RULES, &self.log, node).unwrap().faults
+    /// The block is in the chain, and its first 32 bytes are the nonce.
+    fn block(&mut self, job: u32, bytes: &[u8]) {
+        let nonce = Hex(bytes[..32].try_into().unwrap());
+        self.add(&Entry::Block { job, nonce });
     }
+
+    fn audit(&self, node: SocketAddr) -> Report {
+        audit_now(RULES, &self.log, node)
+    }
+}
+
+/// A block on the tip that pays everything to the operator and commits to `head`, with a nonce that
+/// makes it valid, and its height.
+fn operators_block(node: SocketAddr, head: &Hash32) -> (Vec<u8>, u64) {
+    let params = json!({ "locking_digest": Hex(OPERATOR) });
+    let template: Value = call(node, "getblocktemplate", params).unwrap();
+    let height = template["height"].as_u64().unwrap();
+    let paid = [(OPERATOR, subsidy_at_height(height))];
+    let block = with_payments(decode(&template["block"]), height, head, &paid).unwrap();
+    let mut bytes = block.encode();
+    assert!(solve(&mut bytes, &common::target(&template), 100_000));
+    (bytes, height)
 }
 
 /// Jobs that name fewer shares than there are would pay for old work, or as if there were none.
@@ -880,27 +894,60 @@ fn jobs_pay_for_the_latest_work() {
     let mut miners: Vec<_> = (1..=3).map(|i| net.miner([i; 32], 3)).collect();
     net.mine(&mut miners, 3);
     let mut forged = Forged::new(net.log());
-    let first = *Ledger::new(&GENESIS_ID, RULES).head(0).unwrap();
-    forged.take_block(net.node, &first, 0, 0);
-    let faults = forged.faults(net.node);
-    assert!(faults[0].contains("the job makes no sense"), "{faults:?}");
+    let first = *forged.ledger.head(0).unwrap();
+    let (block, height) = operators_block(net.node, &first);
+    let entry = forged.entry(&Block::decode(&block).unwrap(), 0, height);
+    assert_eq!(forged.ledger.apply(&entry), Err(Fault::BadJob));
 }
 
-/// The audit looks for the block of a job at the height that the log says.
+/// The audit looks for the block of a job at the height that the log says. The header has the
+/// height too, so a block that is in the chain cannot get another one in the log. A job that did
+/// not win still can.
 #[test]
 fn a_job_has_the_height_of_its_block() {
     let net = network("height");
     let mut miners: Vec<_> = (1..=3).map(|i| net.miner([i; 32], 3)).collect();
     net.mine(&mut miners, 3);
-    let shares = net.pool.info().unwrap().shares;
+    let mut forged = Forged::new(net.log());
+    let head = *forged.ledger.head(forged.shares()).unwrap();
+    let (block, height) = operators_block(net.node, &head);
+    let block = Block::decode(&block).unwrap();
     for off in [1, 5] {
+        let entry = forged.entry(&block, forged.shares(), height + off);
+        assert_eq!(forged.ledger.apply(&entry), Err(Fault::Payments));
+
+        let paid = [(OPERATOR, subsidy_at_height(height + off))];
+        let block = with_payments(block.clone(), height + off, &head, &paid).unwrap();
         let mut forged = Forged::new(net.log());
-        forged.take_block(net.node, &[0; 32], shares, off);
-        let number = forged.jobs - 1;
-        let fault = format!("job {number}: its block has another height");
-        assert_eq!(forged.faults(net.node), [fault]);
-        net.pool.refresh().unwrap();
+        let job = forged.job(&block, forged.shares(), height + off);
+        let fault = format!("job {job}: its block has another height");
+        assert_eq!(forged.audit(net.node).faults, [fault]);
     }
+}
+
+/// An operator mines for itself: its header pays it the whole reward. It keeps a block that it
+/// finds, and says nothing of it. The hashes that found none go into the log, to be paid by the
+/// miners' blocks as well.
+#[test]
+fn work_for_the_operator_alone_does_not_count() {
+    let net = network("alone");
+    let mut miners: Vec<_> = (1..=3).map(|i| net.miner([i; 32], 3)).collect();
+    net.mine(&mut miners, 3);
+    let mut forged = Forged::new(net.log());
+    let mut own = net.miner(OPERATOR, 3);
+    // With a coinbase of its own, the log cannot show the payments.
+    let (block, height) = operators_block(net.node, &[7; 32]);
+    let entry = forged.entry(&Block::decode(&block).unwrap(), forged.shares(), height);
+    assert_eq!(forged.ledger.apply(&entry), Err(Fault::Payments));
+    // With the pool's, everybody sees them.
+    let head = *forged.ledger.head(forged.shares()).unwrap();
+    let (block, height) = operators_block(net.node, &head);
+    let block = Block::decode(&block).unwrap();
+    let job = forged.job(&block, forged.shares(), height);
+    let work = Work::of(job, height, &block).unwrap();
+    forged.share(job, OPERATOR, &no_block(&mut own, &work));
+    let fault = format!("job {job}: it does not pay what the log says");
+    assert_eq!(forged.audit(net.node).faults, [fault]);
 }
 
 /// The clock stands still, so every block is 120 seconds early and the difficulty doubles every
@@ -911,26 +958,30 @@ fn easy_work_does_not_count() {
     let net = network_with("easy", || 1);
     let easy = {
         mine_and_send(net.node);
-        net.block(1).header
+        net.block(1)
     };
     while net.height() < 230 {
         mine_and_send(net.node);
     }
+    // Before the first share, a job may pay anybody.
+    let change = |block: Block, height: u64| {
+        let head = *Ledger::new(&GENESIS_ID, RULES).head(0).unwrap();
+        let paid = [(OPERATOR, subsidy_at_height(height).max(1))];
+        with_payments(block, height, &head, &paid).unwrap()
+    };
     let audit_of = |height: u64, parent: Hash32| {
         let mut miner = net.miner(OPERATOR, 0);
         miner.work().unwrap();
         net.pool.refresh().unwrap();
         let mut forged = Forged::new(net.log());
-        let mut header = easy.clone();
-        (header.nonce, header.prev_hash) = ([0; 32], parent);
-        header.tx_merkle_root = [7; 32];
-        forged.job(0, height, &header.encode()[32..]);
-        let target = core_types::asert::expand(header.n_bits.get()).unwrap();
-        let nonce = miner.search(&header, &target).unwrap();
-        let share = json!({ "share": [forged.jobs - 1, forged.operator, Hex(&nonce[16..])] });
-        forged.log += &format!("{share}\n");
-        let report = audit(RULES, &forged.log, net.node).unwrap();
-        (forged.jobs - 1, report.shares_off_chain, report.faults)
+        let mut block = change(easy.clone(), height);
+        block.header.prev_hash = parent;
+        let job = forged.job(&block, 0, height);
+        let target = core_types::asert::expand(block.header.n_bits.get()).unwrap();
+        let nonce = miner.search(&block.header, &target).unwrap();
+        forged.share(job, OPERATOR, &nonce);
+        let report = forged.audit(net.node);
+        (job, report.shares_off_chain, report.faults)
     };
     // On a made-up parent.
     let height = net.height() + 1;
@@ -947,6 +998,16 @@ fn easy_work_does_not_count() {
     let (job, off_chain, faults) = audit_of(1, GENESIS_ID);
     assert_eq!(off_chain, 0);
     assert_eq!(faults, [format!("job {job}: it is for an old block")]);
+
+    // A job may be 100 blocks below the highest one, and no more, also not in two steps.
+    let mut forged = Forged::new(net.log());
+    let highest = net.height() + 1;
+    let jobs = [highest - 100, highest - 101].map(|height| {
+        let block = change(net.block(height), height);
+        forged.job(&block, 0, height)
+    });
+    let old = format!("job {}: it is for an old block", jobs[1]);
+    assert_eq!(forged.audit(net.node).faults, [old]);
 }
 
 fn mine_and_send(node: SocketAddr) {
@@ -959,6 +1020,8 @@ fn mine_and_send(node: SocketAddr) {
 struct TwoFaced {
     pool: SocketAddr,
     hidden: Mutex<Option<Work>>,
+    /// Whether every share ends in an error.
+    fails: bool,
 }
 
 impl Service for TwoFaced {
@@ -968,30 +1031,167 @@ impl Service for TwoFaced {
         if let Some(work) = self.hidden.lock().unwrap().take_if(|_| hidden) {
             return result(&work);
         }
+        if self.fails && method == "submitshare" {
+            return Err(RpcError::new(RpcError::INTERNAL, "something failed"));
+        }
         call(self.pool, method, params)
             .map_err(|_| RpcError::new(SHARE_REFUSED, "the job is out of date"))
     }
+}
+
+fn two_faced(net: &Network, fails: bool) -> SocketAddr {
+    let work = net.pool.work(&[2; 32]).unwrap();
+    let whole: Value = call(net.at, "getworkblock", json!({ "job": work.job })).unwrap();
+    let atoms = subsidy_at_height(work.height);
+    let block = with_payments(decode(&whole), work.height, &[0; 32], &[(OPERATOR, atoms)]);
+    let hidden = Mutex::new(Work::of(work.job, work.height, &block.unwrap()));
+    serve(Arc::new(TwoFaced {
+        pool: net.at,
+        hidden,
+        fails,
+    }))
 }
 
 /// The miner remembers both jobs, and misses the hidden one in the log.
 #[test]
 fn a_hidden_job_cannot_borrow_a_number() {
     let net = network("borrowed");
-    let work = net.pool.work(&[2; 32]).unwrap();
-    let whole: Value = call(net.at, "getworkblock", json!({ "job": work.job })).unwrap();
-    let atoms = subsidy_at_height(work.height);
-    let block = with_payments(decode(&whole), work.height, &[0; 32], &[(OPERATOR, atoms)]);
-    let hidden = Mutex::new(Work::of(work.job, work.height, &block.unwrap()));
-    let pool = serve(Arc::new(TwoFaced {
-        pool: net.at,
-        hidden,
-    }));
+    let pool = two_faced(&net, false);
     let mut miner = Miner::new(pool, [1; 32], 3, [0; 7]);
     // The hash was for the hidden job, so the pool refuses the share, now and then as a weak one.
     let _ = miner.step();
     miner.step().unwrap();
     let missing = miner.check_log(&net.log()).err().unwrap();
     assert!(missing.contains("lacks 1 job(s)"), "{missing}");
+}
+
+const VICTIM: Hash32 = [0x99; 32];
+
+/// Runs `pqr-pool mine` for three shares. Returns whether it succeeds, and what it prints.
+fn run_miner(pool: SocketAddr, node: SocketAddr) -> (bool, String, String) {
+    let address = wallet::text::Address {
+        network: wallet::keys::Network::Regtest,
+        locking_digest: VICTIM,
+    };
+    let ports = [pool, node].map(|at| at.port().to_string());
+    let mut program = std::process::Command::new(env!("CARGO_BIN_EXE_pqr-pool"));
+    program
+        .args(["mine", &address.to_string(), "3"])
+        .args(ports);
+    let out = program.output().unwrap();
+    let text = |bytes: Vec<u8>| String::from_utf8(bytes).unwrap();
+    (out.status.success(), text(out.stdout), text(out.stderr))
+}
+
+/// A pool cannot keep a miner from looking for the hidden job by answering with an error.
+#[test]
+fn a_miner_checks_the_log_after_an_error() {
+    let net = network("error");
+    let pool = two_faced(&net, true);
+    let (good, _, fault) = run_miner(pool, net.node);
+    assert!(!good && fault.contains("lacks 1 job(s)"), "{fault}");
+    // With nothing hidden, the error itself remains.
+    let (good, said, fault) = run_miner(pool, net.node);
+    assert!(said.contains("every job pays what the log says"), "{said}");
+    assert!(!good && fault.contains("something failed"), "{fault}");
+}
+
+/// A pool that writes down no share of one miner, and shows this miner a copy of the log that has
+/// them. After each share, somebody else finds a block.
+struct TwoCopies {
+    node: SocketAddr,
+    pool: Arc<Pool>,
+    hidden: Mutex<Vec<(u32, Tail)>>,
+    /// Only the first reader is the miner.
+    shown: AtomicBool,
+}
+
+impl TwoCopies {
+    /// The log with the hidden shares behind their jobs, and counted by the jobs after them.
+    fn copy(&self, log: &str) -> String {
+        let hidden = self.hidden.lock().unwrap();
+        let (mut copy, mut miners, mut jobs, mut added) = (Vec::new(), 0, 0, 0);
+        for line in log.lines() {
+            let mut entry = parse(line).unwrap();
+            if let Entry::Job { shares, .. } = &mut entry {
+                *shares += added;
+            }
+            let (is_job, is_miner) = (
+                matches!(entry, Entry::Job { .. }),
+                matches!(entry, Entry::Miner(_)),
+            );
+            copy.push(entry);
+            miners += u32::from(is_miner);
+            for (_, tail) in hidden.iter().filter(|(job, _)| is_job && *job == jobs) {
+                if added == 0 {
+                    copy.push(Entry::Miner(Hex(VICTIM)));
+                }
+                copy.push(Entry::Share(jobs, miners, Hex(*tail)));
+                added += 1;
+            }
+            jobs += u32::from(is_job);
+        }
+        let lines = copy.iter().map(|entry| json!(entry).to_string() + "\n");
+        lines.collect()
+    }
+}
+
+impl Service for TwoCopies {
+    fn call(&self, method: &str, params: Params<'_>) -> Result<Box<RawValue>, RpcError> {
+        if method == "submitshare" {
+            let share: Value = params.read()?;
+            let job = share["job"].as_u64().unwrap() as u32;
+            let nonce = node_rpc::hex::decode(share["nonce"].as_str().unwrap()).unwrap();
+            let tail = std::array::from_fn(|i| nonce[16 + i]);
+            self.hidden.lock().unwrap().push((job, tail));
+            mine_and_send(self.node);
+            self.pool.refresh().unwrap();
+            return result(&json!({ "shares": 1, "block": null }));
+        }
+        let answer = self.pool.call(method, params)?;
+        if method != "getlog" {
+            return Ok(answer);
+        }
+        let mut page: LogPage = serde_json::from_str(answer.get()).unwrap();
+        if page.next == page.text.len() as u64 && !self.shown.swap(true, Ordering::SeqCst) {
+            page.text = self.copy(&page.text);
+            page.next = page.text.len() as u64;
+        }
+        result(&page)
+    }
+}
+
+/// The miner's program audits the copy of the log in which it looks for its shares. The jobs after
+/// them commit to a log without them.
+#[test]
+fn a_miner_audits_its_own_copy_of_the_log() {
+    let net = network("copies");
+    let mut miners: Vec<_> = (1..=2).map(|i| net.miner([i; 32], 3)).collect();
+    net.mine(&mut miners, 3);
+    let node = net.node;
+    let hidden = Mutex::new(Vec::new());
+    let pool = net.pool.clone();
+    let two = serve(Arc::new(TwoCopies {
+        node,
+        pool,
+        hidden,
+        shown: AtomicBool::new(false),
+    }));
+    let (good, said, fault) = run_miner(two, node);
+    assert!(
+        said.contains("The pool's log has all of them"),
+        "{said}{fault}"
+    );
+    assert!(
+        !good && fault.contains("the payments make no sense"),
+        "{fault}"
+    );
+    // Whoever asks the pool sees a log without a fault.
+    assert_eq!(net.audit().faults, [""; 0]);
+
+    // From the honest pool, the same program finds nothing wrong.
+    let (good, _, fault) = run_miner(net.at, node);
+    assert!(good, "{fault}");
 }
 
 /// A block that the pool was not told of loses at first and joins the chain after the pool has

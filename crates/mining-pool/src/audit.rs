@@ -1,6 +1,6 @@
 //! Checks a pool from the outside: its log, against the chain of a node that the auditor trusts.
 
-use crate::book::{split, Miner, Rules};
+use crate::book::{split, Rules};
 use crate::job::read_coinbase;
 use crate::journal::parse;
 use crate::ledger::{Entry as LogEntry, Job, Ledger};
@@ -25,7 +25,8 @@ use std::net::SocketAddr;
 pub struct Report {
     pub shares: usize,
     /// Shares on parents that are not in the auditor's chain. Their difficulty can only be
-    /// compared with the chain's at about the same height.
+    /// compared with the chain's at about the same height, and which blocks were to be settled
+    /// there is not known.
     pub shares_off_chain: usize,
     pub blocks_found: usize,
     /// Those in the auditor's chain.
@@ -36,6 +37,10 @@ pub struct Report {
     /// Payee, and credit or negative advance, without the zeros.
     pub balances: Vec<(Hash32, i64)>,
     pub faults: Vec<String>,
+    /// The height of the last job, and that of the auditor's chain. A pool can show a log that ends
+    /// before something that it wants to hide.
+    pub log_height: u64,
+    pub chain_height: u64,
 }
 
 /// A reorganization can bring a pool to a lower height, but never by this much.
@@ -132,14 +137,25 @@ impl Chain {
     }
 }
 
-/// Audits the log in `lines`. An error means that the node could not be used.
-pub fn audit(rules: Rules, lines: &str, node: SocketAddr) -> Result<Report, CallError> {
+/// The height of the node's chain.
+pub fn chain_height(node: SocketAddr) -> Result<u64, CallError> {
+    let info: ChainInfo = call(node, "getchaininfo", json!({}))?;
+    Ok(info.height)
+}
+
+/// Audits the log in `lines`. `height` is the [`chain_height`] from before the log was copied: a
+/// copy lacks the blocks that came after it. An error means that the node could not be used.
+pub fn audit(
+    rules: Rules,
+    lines: &str,
+    node: SocketAddr,
+    height: u64,
+) -> Result<Report, CallError> {
     let mut report = Report::default();
     let known = BTreeMap::new();
-    let info: ChainInfo = call(node, "getchaininfo", json!({}))?;
     let mut chain = Chain {
         node,
-        height: info.height,
+        height,
         known,
     };
     let genesis = chain.block(0)?.cloned();
@@ -168,6 +184,8 @@ pub fn audit(rules: Rules, lines: &str, node: SocketAddr) -> Result<Report, Call
     }
     let book = ledger.book();
     report.shares = book.shares();
+    report.log_height = ledger.jobs().last().map_or(0, |job| job.height);
+    report.chain_height = chain.height;
     report.blocks_found = book.found().len();
 
     let mut parents = BTreeSet::new();
@@ -199,15 +217,14 @@ pub fn audit(rules: Rules, lines: &str, node: SocketAddr) -> Result<Report, Call
     }
 
     // Every block in the chain that solves one of the jobs must be in the log.
-    let jobs: BTreeMap<Hash32, &Job> = ledger.jobs().iter().map(|j| (j.context, j)).collect();
     let heights: BTreeSet<u64> = ledger.jobs().iter().map(|job| job.height).collect();
     let heads: BTreeSet<&Hash32> = ledger.heads().iter().collect();
-    for height in heights {
+    for height in heights.into_iter().filter(|at| *at <= height) {
         if let Some(block) = chain.block(height)? {
             if book.found().iter().any(|found| found.id == block.id) {
                 continue;
             }
-            if jobs.contains_key(&pow_context(&sha3, &block.header)) {
+            if ledger.job_of(&pow_context(&sha3, &block.header)).is_some() {
                 let fault = format!("block {height}: it is missing in the log");
                 report.faults.push(fault);
             } else if read_coinbase(&block.coinbase).is_some_and(|(_, head)| heads.contains(&head))
@@ -223,23 +240,13 @@ pub fn audit(rules: Rules, lines: &str, node: SocketAddr) -> Result<Report, Call
         active.push(at.is_some_and(|block| block.id == found.id));
     }
     report.blocks_active = active.iter().filter(|active| **active).count();
-    for (at, found) in book
-        .found()
-        .iter()
-        .enumerate()
-        .filter(|(at, _)| active[*at])
-    {
-        if let Some(block) = chain.block(found.height)? {
-            let job = jobs.get(&pow_context(&sha3, &block.header));
-            let right = match job {
-                Some(job) => payments_right(&ledger, &active, at, job, &block.coinbase),
-                None => Err("no job in the log"),
-            };
-            if let Err(fault) = right {
-                report
-                    .faults
-                    .push(format!("block {}: {fault}", found.height));
-            }
+    // Every job, not only those that became blocks. A job that pays something else and wins would
+    // not be in the log.
+    for (number, job) in ledger.jobs().iter().enumerate() {
+        let parent = chain.block(job.height - 1)?;
+        let known = parent.is_some_and(|parent| parent.id == job.header.prev_hash);
+        if let Err(fault) = payments_right(&ledger, &active, known, job) {
+            report.faults.push(format!("job {number}: {fault}"));
         }
     }
     let accounts = book.accounts(|at| active[at]);
@@ -250,43 +257,28 @@ pub fn audit(rules: Rules, lines: &str, node: SocketAddr) -> Result<Report, Call
     Ok(report)
 }
 
-/// Whether the found block at place `at`, which solves `job`, pays what the log before it says.
+/// Whether `job` pays what the log before it says. If its parent is not `known`, only the sum can
+/// be checked.
 fn payments_right(
     ledger: &Ledger,
     active: &[bool],
-    at: usize,
+    known: bool,
     job: &Job,
-    coinbase: &BaseTx,
 ) -> Result<(), &'static str> {
-    let book = ledger.book();
-    let found = &book.found()[at];
-    let (paid, head) = read_coinbase(coinbase).ok_or("the coinbase is not a pool's")?;
-    if ledger.head(job.shares) != Some(&head) {
-        return Err("it commits to another log");
-    }
-    let named = |payments: &[(Miner, u64)]| -> Option<Vec<(Hash32, u64)>> {
-        let named = payments.iter();
-        named
-            .map(|&(m, atoms)| Some((*ledger.payee(m)?, atoms)))
-            .collect()
-    };
-    if named(&found.paid).as_ref() != Some(&paid) {
-        return Err("the log has other payments");
-    }
-    let reward: u64 = paid.iter().map(|(_, atoms)| atoms).sum();
-    if reward < subsidy_at_height(found.height) {
+    let reward: u64 = job.paid.iter().map(|(_, atoms)| atoms).sum();
+    if reward < subsidy_at_height(job.height) {
         return Err("it does not pay the whole subsidy");
     }
     // Before the first share there is nobody to pay but the first miner.
-    if job.shares == 0 && paid.len() <= 1 {
+    if !known || job.shares == 0 && job.paid.len() <= 1 {
         return Ok(());
     }
+    let book = ledger.book();
     let claims = book.claims(&ledger.rules, job.shares, reward, |earlier| {
         // Only the blocks below this one count.
-        active[earlier] && book.found()[earlier].height < found.height
+        active[earlier] && book.found()[earlier].height < job.height
     });
-    let expected = split(&ledger.rules, &claims, reward);
-    if named(&expected).as_ref() != Some(&paid) {
+    if split(&ledger.rules, &claims, reward) != job.paid {
         return Err("it does not pay what the log says");
     }
     Ok(())

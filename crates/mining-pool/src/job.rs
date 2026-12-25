@@ -30,13 +30,8 @@ pub fn coinbase_weight(payees: usize) -> u64 {
     57 + 512 * payees as u64
 }
 
-/// The template's block with another coinbase.
-pub fn with_payments(
-    mut block: Block,
-    height: u64,
-    head: &Hash32,
-    payments: &[(Hash32, u64)],
-) -> Result<Block, CodecError> {
+/// The only coinbase that a pool's block can have with these payments.
+fn coinbase(height: u64, head: &Hash32, payments: &[(Hash32, u64)]) -> Result<BaseTx, CodecError> {
     let outputs = payments.iter().map(|(payee, atoms)| {
         Ok(TxOut::Spendable(Spendable {
             amount: Amount::new(*atoms)?,
@@ -48,9 +43,43 @@ pub fn with_payments(
         BoundedVec::new(miner_tag(head))?,
         BoundedVec::new(outputs.collect::<Result<_, _>>()?)?,
     )?;
+    Ok(BaseTx::Coinbase(coinbase))
+}
+
+/// Whether the header contains the coinbase, by the Merkle proof `path`, from the leaf up.
+fn contains(header: &BlockHeader, coinbase: &BaseTx, transactions: u64, path: &[Hash32]) -> bool {
+    let leaf = sha3(LEAF_DOMAIN_TAG, &txid(&sha3, coinbase));
+    // The coinbase is the first transaction, so it is always on the left.
+    let root = path.iter().fold(leaf, |node, sibling| {
+        hash_internal_node(&sha3, &node, sibling)
+    });
+    let counted = [&transactions.to_le_bytes()[..], &root].concat();
+    expected_merkle_depth(transactions) == Some(path.len())
+        && sha3(tag::TX_ROOT, &counted) == header.tx_merkle_root
+}
+
+/// Whether a block with this header can pay nothing but `payments`, and commits to `head`.
+pub fn pays(
+    header: &BlockHeader,
+    height: u64,
+    head: &Hash32,
+    payments: &[(Hash32, u64)],
+    (transactions, path): (u64, &[Hash32]),
+) -> bool {
+    coinbase(height, head, payments).is_ok_and(|base| contains(header, &base, transactions, path))
+}
+
+/// The template's block with another coinbase.
+pub fn with_payments(
+    mut block: Block,
+    height: u64,
+    head: &Hash32,
+    payments: &[(Hash32, u64)],
+) -> Result<Block, CodecError> {
+    let coinbase = coinbase(height, head, payments)?;
     let mut txs = block.txs.as_slice().to_vec();
     let first = txs.first_mut().ok_or(CodecError::CountOutOfRange)?;
-    *first = Transaction::new(BaseTx::Coinbase(coinbase), BoundedVec::new(Vec::new())?)?;
+    *first = Transaction::new(coinbase, BoundedVec::new(Vec::new())?)?;
     let txids: Vec<_> = txs.iter().map(|tx| txid(&sha3, tx.base())).collect();
     let wtxids: Vec<_> = txs.iter().map(|tx| wtxid(&sha3, tx)).collect();
     block.header.tx_merkle_root = tx_merkle_root(&sha3, &txids)?;
@@ -123,13 +152,8 @@ impl Work {
         if expected_merkle_depth(self.transactions) != Some(self.path.len()) {
             return Err("the Merkle proof has the wrong length");
         }
-        let leaf = sha3(LEAF_DOMAIN_TAG, &txid(&sha3, &base));
-        // The coinbase is the first transaction, so it is always on the left.
-        let root = self.path.iter().fold(leaf, |node, sibling| {
-            hash_internal_node(&sha3, &node, &sibling.0)
-        });
-        let counted = [&self.transactions.to_le_bytes()[..], &root].concat();
-        if sha3(tag::TX_ROOT, &counted) != header.tx_merkle_root {
+        let path: Vec<Hash32> = self.path.iter().map(|sibling| sibling.0).collect();
+        if !contains(&header, &base, self.transactions, &path) {
             return Err("the header does not contain this coinbase");
         }
 

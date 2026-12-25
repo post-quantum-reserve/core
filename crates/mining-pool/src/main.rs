@@ -1,7 +1,7 @@
 //! `pqr-pool`: a mining pool for the local test network, a miner for it, and its auditor.
 #![forbid(unsafe_code)]
 
-use mining_pool::audit::audit;
+use mining_pool::audit::{audit, chain_height};
 use mining_pool::book::Rules;
 use mining_pool::miner::Miner;
 use mining_pool::pool::{AccountInfo, LogPage, Pool, PoolInfo};
@@ -24,8 +24,9 @@ test network, whose coins have no value. Pre-launch: no coin exists yet.
 
   run <directory> [port] [node port]
       Runs a pool that keeps its log in the directory. It needs a running node (pqr-devnet run).
-  mine <address> <count> [port]
-      Finds up to 10,000 shares for the address (rpqr1...).
+  mine <address> <count> [port] [node port]
+      Finds up to 10,000 shares for the address (rpqr1...). Then it looks for them in the pool's
+      log, and audits the same copy of it.
   account <address> [port]
       Shows an address's work in the window, and its credit or advance.
   audit [port] [node port]
@@ -48,8 +49,13 @@ fn main() -> ExitCode {
         ["run", dir] => run(dir, POOL_PORT, NODE_PORT),
         ["run", dir, port] => number(port).and_then(|p| run(dir, p, NODE_PORT)),
         ["run", dir, port, node] => number(port).and_then(|p| run(dir, p, number(node)?)),
-        ["mine", to, count] => number(count).and_then(|n| mine(to, n, POOL_PORT)),
-        ["mine", to, count, port] => number(count).and_then(|n| mine(to, n, number(port)?)),
+        ["mine", to, count] => number(count).and_then(|n| mine(to, n, POOL_PORT, NODE_PORT)),
+        ["mine", to, count, port] => {
+            number(count).and_then(|n| mine(to, n, number(port)?, NODE_PORT))
+        }
+        ["mine", to, count, port, node] => {
+            number(count).and_then(|n| mine(to, n, number(port)?, number(node)?))
+        }
         ["account", of] => account(of, POOL_PORT),
         ["account", of, port] => number(port).and_then(|p| account(of, p)),
         ["audit"] => check(POOL_PORT, NODE_PORT),
@@ -124,7 +130,7 @@ fn digest_of(address: &str, port: u16) -> Result<[u8; 32]> {
     Ok(address.locking_digest)
 }
 
-fn mine(to: &str, count: u16, port: u16) -> Result<()> {
+fn mine(to: &str, count: u16, port: u16, node: u16) -> Result<()> {
     if count > 10_000 {
         return Err("at most 10,000 shares".into());
     }
@@ -132,7 +138,7 @@ fn mine(to: &str, count: u16, port: u16) -> Result<()> {
     let process = std::process::id().to_le_bytes();
     let machine = std::array::from_fn(|i| process.get(i).copied().unwrap_or(0));
     let mut miner = Miner::new(local(port), payee, Rules::DEFAULT.max_level, machine);
-    let (mut shares, mut blocks) = (0, 0);
+    let (mut shares, mut blocks, mut problem) = (0, 0, None);
     for _ in 0..count {
         match miner.step() {
             Ok(accepted) => {
@@ -141,13 +147,21 @@ fn mine(to: &str, count: u16, port: u16) -> Result<()> {
             }
             // Another miner's block came first.
             Err(e) if e.contains("out of date") => {}
-            Err(e) => return Err(e.into()),
+            // The log is still checked: a pool that hides a job could answer with an error.
+            Err(e) => {
+                problem = Some(e);
+                break;
+            }
         }
     }
     println!("Found {shares} share(s), {blocks} of them blocks.");
-    miner.check_log(&whole_log(port)?)?;
+    let height = chain_height(local(node))?;
+    let log = whole_log(port)?;
+    miner.check_log(&log)?;
     println!("The pool's log has all of them, and every job.");
-    Ok(())
+    // The same copy. A pool could show this miner another log than the auditors.
+    judge(&log, height, port, node)?;
+    problem.map_or(Ok(()), |problem| Err(problem.into()))
 }
 
 fn account(of: &str, port: u16) -> Result<()> {
@@ -180,15 +194,24 @@ fn whole_log(port: u16) -> Result<String> {
 }
 
 fn check(port: u16, node: u16) -> Result<()> {
+    let height = chain_height(local(node))?;
+    judge(&whole_log(port)?, height, port, node)
+}
+
+/// `height` is that of the chain before the log was read.
+fn judge(log: &str, height: u64, port: u16, node: u16) -> Result<()> {
     let info: PoolInfo = call(local(port), "getpoolinfo", json!({}))?;
-    let report = audit(info.rules, &whole_log(port)?, local(node))?;
+    let report = audit(info.rules, log, local(node), height)?;
     println!(
-        "Rules: {:?}\n{} shares, {} of them on blocks outside the chain.\n{} blocks found, {} in the chain.",
+        "Rules: {:?}\n{} shares, {} of them on blocks outside the chain.\n{} blocks found, {} in the chain.\n\
+         The last job is for block {}, and the chain has {}.",
         info.rules,
         report.shares,
         report.shares_off_chain,
         report.blocks_found,
-        report.blocks_active
+        report.blocks_active,
+        report.log_height,
+        report.chain_height
     );
     for (payee, atoms) in &report.balances {
         let network = if info.network == "regtest" {
@@ -210,7 +233,7 @@ fn check(port: u16, node: u16) -> Result<()> {
         );
     }
     if report.faults.is_empty() {
-        println!("Every share is real work, and every block pays what the log says.");
+        println!("Every share is real work, and every job pays what the log says.");
         return Ok(());
     }
     Err(report.faults.join("\n").into())

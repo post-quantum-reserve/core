@@ -1,9 +1,9 @@
 {
   "id": "L-261225-a0bi",
   "date": "2026-12-25",
-  "origin": "Review of the mining pool at 7a66e78 (#95): the audit was clean although the operator took whole blocks, in four different ways",
-  "mistake": "The audit used numbers that the audited operator had written (how many shares a job pays for, its height, its number, its difficulty) without checking them, and the tests only damaged single lines of an honest log.",
-  "rule": "A checker takes nothing as given that the checked party wrote: each field is compared with the chain or with earlier entries, and has a test in which a dishonest party writes a complete and consistent record with that field wrong.",
+  "origin": "Reviews of the mining pool at 7a66e78 and 9432f4e (#95): the audit was clean although the operator took whole blocks, in six different ways",
+  "mistake": "The audit used what the audited operator had written (how many shares a job pays for, its height, its number, its difficulty, that its header pays the miners) without checking it, and the tests only damaged single lines of an honest log. The miner's check and the audit each covered what the other could not, but nothing made them read the same copy of the log.",
+  "rule": "A checker takes nothing as given that the checked party wrote: each field is compared with the chain or with earlier entries, also in records that had no effect, and has a test in which a dishonest party writes a complete and consistent record with that field wrong. Two checks that complete each other read the same copy.",
   "checks": [
     "crates/mining-pool/tests/ledger.rs",
     "crates/mining-pool/tests/network.rs"

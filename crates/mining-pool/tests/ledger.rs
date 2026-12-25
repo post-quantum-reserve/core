@@ -2,11 +2,12 @@
 //! dishonest pool would not make them.
 
 use core_types::block::pow_hash;
-use core_types::codec::{Block, BlockHeader, Timestamp, Wire, MAX_SUPPLY_ATOMS};
+use core_types::codec::{Block, Timestamp, Wire, MAX_SUPPLY_ATOMS};
 use core_types::u256::U256;
 use core_types::Hash32;
 use devnet::genesis::genesis_block;
 use mining_pool::book::Rules;
+use mining_pool::job::{with_payments, Work};
 use mining_pool::ledger::{Entry, Fault, Ledger};
 use mining_pool::share::{nonce, share_target, tail, Tail};
 use node::rules::{blake3, sha3};
@@ -18,29 +19,42 @@ const RULES: Rules = Rules {
     ..Rules::DEFAULT
 };
 
-/// The header of job number `number`.
-fn header(number: u8) -> BlockHeader {
-    let genesis = Block::decode(&genesis_block().unwrap()).unwrap();
-    let mut header = genesis.header;
-    header.nonce = [0; 32];
-    header.timestamp = Timestamp::new(u64::from(number)).unwrap();
-    header
+/// The block of job number `number` on `parent`, and the head of a log that it commits to.
+fn block(number: u8, parent: Hash32, height: u64, head: &Hash32, paid: &[(Hash32, u64)]) -> Work {
+    let mut block = Block::decode(&genesis_block().unwrap()).unwrap();
+    block.header.nonce = [0; 32];
+    block.header.prev_hash = parent;
+    block.header.timestamp = Timestamp::new(u64::from(number)).unwrap();
+    let block = with_payments(block, height, head, paid).unwrap();
+    Work::of(u32::from(number), height, &block).unwrap()
 }
 
-fn job(number: u8, shares: usize, height: u64) -> Entry {
-    let header = header(number).encode()[32..].try_into().unwrap();
-    let header = Hex(header);
+fn entry(work: Work, shares: usize, paid: &[(u32, u64)]) -> Entry {
     Entry::Job {
         shares,
-        height,
-        header,
+        height: work.height,
+        header: work.header,
+        paid: paid.to_vec(),
+        transactions: work.transactions,
+        path: work.path,
     }
 }
 
-/// The first tail at `level` whose hash is between the target of `above`, if any, and that of
-/// `level`.
-fn work(number: u8, level: u8, above: Option<u8>) -> Tail {
-    let mut header = header(number);
+/// A right job on the block `parent`. It pays 5 atoms to the first miner and 4 to the second.
+fn job_on(parent: Hash32, ledger: &Ledger, number: u8, shares: usize, height: u64) -> Entry {
+    let head = ledger.head(shares).unwrap_or(&[0; 32]);
+    let work = block(number, parent, height, head, &[(PAYEE, 5), ([2; 32], 4)]);
+    entry(work, shares, &[(0, 5), (1, 4)])
+}
+
+fn job(ledger: &Ledger, number: u8, shares: usize, height: u64) -> Entry {
+    job_on([6; 32], ledger, number, shares, height)
+}
+
+/// The first tail at `level` for the log's first job whose hash is between the target of `above`,
+/// if any, and that of `level`.
+fn work(ledger: &Ledger, level: u8, above: Option<u8>) -> Tail {
+    let mut header = ledger.jobs()[0].header.clone();
     let target = core_types::asert::expand(header.n_bits.get()).unwrap();
     let most = share_target(&target, level).unwrap();
     let mut tails = (0..10_000).map(|counter| tail(level, [0; 7], counter));
@@ -79,7 +93,7 @@ fn ledger() -> Ledger {
     ledger.apply(&name([9; 32], RULES)).unwrap();
     ledger.apply(&Entry::Miner(Hex(PAYEE))).unwrap();
     ledger.apply(&Entry::Miner(Hex([2; 32]))).unwrap();
-    ledger.apply(&job(0, 0, 1)).unwrap();
+    ledger.apply(&job(&ledger, 0, 0, 1)).unwrap();
     ledger
 }
 
@@ -88,38 +102,89 @@ fn jobs_and_miners() {
     let mut ledger = ledger();
     let again = ledger.apply(&Entry::Miner(Hex(PAYEE)));
     assert_eq!(again, Err(Fault::RepeatedMiner));
+    let add = |ledger: &mut Ledger, number, shares, height| {
+        let job = job(ledger, number, shares, height);
+        ledger.apply(&job)
+    };
     // No work is there yet, so no job can pay for any.
-    assert_eq!(ledger.apply(&job(1, 1, 1)), Err(Fault::BadJob));
-    assert_eq!(ledger.apply(&job(1, 0, 0)), Err(Fault::BadJob));
-    ledger.apply(&share(0, work(0, 0, None))).unwrap();
-    assert_eq!(ledger.apply(&job(1, 2, 1)), Err(Fault::BadJob));
-    // It can come while the job is made, so the job need not have it.
-    ledger.apply(&job(1, 0, 1)).unwrap();
-    // The next job must.
-    assert_eq!(ledger.apply(&job(2, 0, 1)), Err(Fault::BadJob));
-    ledger.apply(&job(2, 1, 1)).unwrap();
-    // The same header again, under another number.
-    for number in 0..3 {
-        assert_eq!(ledger.apply(&job(number, 1, 1)), Err(Fault::Repeated));
+    assert_eq!(add(&mut ledger, 1, 1, 1), Err(Fault::BadJob));
+    let mut genesis = job(&ledger, 1, 0, 1);
+    if let Entry::Job { height, .. } = &mut genesis {
+        *height = 0;
     }
+    assert_eq!(ledger.apply(&genesis), Err(Fault::BadJob));
+    let tail = work(&ledger, 0, None);
+    ledger.apply(&share(0, tail)).unwrap();
+    assert_eq!(add(&mut ledger, 1, 2, 1), Err(Fault::BadJob));
+    // It can come while the job is made, so the job need not have it.
+    add(&mut ledger, 1, 0, 1).unwrap();
+    // The next job must.
+    assert_eq!(add(&mut ledger, 2, 0, 1), Err(Fault::BadJob));
+    add(&mut ledger, 2, 1, 1).unwrap();
+    // The same header again, under another number.
+    assert_eq!(add(&mut ledger, 2, 1, 1), Err(Fault::Repeated));
     assert_eq!(ledger.jobs().len(), 3);
+}
+
+/// The log says what each job pays, and the header must have exactly that. An operator could
+/// otherwise mine for itself, keep the blocks, and have the rest of the work paid here.
+#[test]
+fn a_job_shows_its_payments() {
+    let mut ledger = ledger();
+    let head = *ledger.head(0).unwrap();
+    let right = [(PAYEE, 5), ([2; 32], 4)];
+    let log = [(0, 5), (1, 4)];
+    let parent = [6; 32];
+    let good = block(1, parent, 1, &head, &right);
+
+    // A header that pays the operator, commits to another log, or has another height.
+    let mut wrong = vec![
+        entry(block(1, parent, 1, &head, &[([3; 32], 9)]), 0, &log),
+        entry(block(1, parent, 1, &[7; 32], &right), 0, &log),
+    ];
+    let mut other = entry(good.clone(), 0, &log);
+    if let Entry::Job { height, .. } = &mut other {
+        *height = 2;
+    }
+    wrong.push(other);
+    // The log says something else than the header.
+    for paid in [&[(1, 4), (0, 5)][..], &[(0, 5)], &[(0, 4), (1, 5)], &[]] {
+        wrong.push(entry(good.clone(), 0, paid));
+    }
+    // A proof that is not one.
+    let mut more = good.clone();
+    more.transactions = 2;
+    wrong.push(entry(more.clone(), 0, &log));
+    more.path.push(Hex([0; 32]));
+    wrong.push(entry(more, 0, &log));
+    // Impossible payments, although the header has them.
+    let twice = [(PAYEE, 5), (PAYEE, 5)];
+    wrong.push(entry(
+        block(1, parent, 1, &head, &twice),
+        0,
+        &[(0, 5), (0, 5)],
+    ));
+    let much = [(PAYEE, MAX_SUPPLY_ATOMS), ([2; 32], 1)];
+    let much = block(1, parent, 1, &head, &much);
+    wrong.push(entry(much, 0, &[(0, MAX_SUPPLY_ATOMS), (1, 1)]));
+    wrong.push(entry(good.clone(), 0, &[(0, 5), (1, 0)]));
+    wrong.push(entry(good.clone(), 0, &[(0, u64::MAX), (1, 1)]));
+    for (at, entry) in wrong.iter().enumerate() {
+        assert_eq!(ledger.apply(entry), Err(Fault::Payments), "{at}");
+    }
+    let stranger = ledger.apply(&entry(good.clone(), 0, &[(0, 5), (2, 4)]));
+    assert_eq!(stranger, Err(Fault::UnknownMiner));
+    ledger.apply(&entry(good, 0, &log)).unwrap();
+    assert_eq!(ledger.jobs()[1].paid, log);
 }
 
 /// Work for an old tip does not count.
 #[test]
 fn a_new_parent_ends_the_older_jobs() {
     let mut ledger = ledger();
-    let mut next = header(1);
-    next.prev_hash = [7; 32];
-    let tail = work(0, 0, None);
-    ledger.apply(&job(1, 0, 1)).unwrap();
-    let rest = Hex(next.encode()[32..].try_into().unwrap());
-    let next = Entry::Job {
-        shares: 0,
-        height: 2,
-        header: rest,
-    };
-    ledger.apply(&next).unwrap();
+    let tail = work(&ledger, 0, None);
+    ledger.apply(&job(&ledger, 1, 0, 1)).unwrap();
+    ledger.apply(&job_on([7; 32], &ledger, 2, 0, 2)).unwrap();
     assert_eq!(ledger.apply(&share(0, tail)), Err(Fault::Stale));
 }
 
@@ -127,21 +192,21 @@ fn a_new_parent_ends_the_older_jobs() {
 #[test]
 fn shares() {
     let mut ledger = ledger();
-    let (first, second) = (work(0, 1, Some(0)), work(0, 0, None));
+    let (first, second) = (work(&ledger, 1, Some(0)), work(&ledger, 0, None));
     ledger.apply(&share(0, first)).unwrap();
     for level in [2, 3] {
-        let high = share(0, work(0, level, None));
+        let high = share(0, work(&ledger, level, None));
         assert_eq!(ledger.apply(&high), Err(Fault::Level), "{level}");
     }
     let stranger = Entry::Share(0, 2, Hex(second));
     assert_eq!(ledger.apply(&stranger), Err(Fault::UnknownMiner));
     assert_eq!(ledger.apply(&share(1, second)), Err(Fault::UnknownJob));
     for number in 1..16 {
-        ledger.apply(&job(number, 1, 1)).unwrap();
+        ledger.apply(&job(&ledger, number, 1, 1)).unwrap();
         assert_eq!(ledger.apply(&share(0, first)), Err(Fault::Repeated));
     }
     ledger.apply(&share(0, second)).unwrap();
-    ledger.apply(&job(16, 1, 1)).unwrap();
+    ledger.apply(&job(&ledger, 16, 1, 1)).unwrap();
     assert_eq!(ledger.apply(&share(0, second)), Err(Fault::Stale));
     assert_eq!(ledger.book().shares(), 2);
 }
@@ -149,26 +214,38 @@ fn shares() {
 #[test]
 fn blocks() {
     let mut ledger = ledger();
-    let block = |tail: Tail, paid: &[(u32, u64)]| Entry::Block {
+    let block = |tail: Tail| Entry::Block {
         job: 0,
         nonce: Hex(nonce(&PAYEE, &tail)),
-        paid: paid.to_vec(),
     };
-    let good = work(0, 0, None);
-    let share = work(0, 1, Some(0));
-    assert_eq!(ledger.apply(&block(share, &[(0, 5)])), Err(Fault::TooWeak));
-    for paid in [
-        &[(0, 5), (0, 5)][..],
-        &[(0, 5), (1, 0)],
-        &[(0, MAX_SUPPLY_ATOMS), (1, 1)],
-        &[(0, u64::MAX), (1, 1)],
-    ] {
-        assert_eq!(ledger.apply(&block(good, paid)), Err(Fault::Payments));
-    }
-    let stranger = ledger.apply(&block(good, &[(0, 5), (2, 5)]));
-    assert_eq!(stranger, Err(Fault::UnknownMiner));
+    let good = block(work(&ledger, 0, None));
+    let weak = block(work(&ledger, 1, Some(0)));
+    assert_eq!(ledger.apply(&weak), Err(Fault::TooWeak));
     assert!(ledger.book().found().is_empty());
-    ledger.apply(&block(good, &[(0, 5), (1, 5)])).unwrap();
-    let again = ledger.apply(&block(good, &[(0, 5), (1, 5)]));
+    ledger.apply(&good).unwrap();
+    assert_eq!(ledger.book().found()[0].paid, [(0, 5), (1, 4)]);
+    assert_eq!(ledger.apply(&good), Err(Fault::Repeated));
+    // Its share still counts, and is no second block.
+    let tail = work(&ledger, 0, None);
+    ledger.apply(&share(0, tail)).unwrap();
+    assert_eq!(
+        (ledger.book().shares(), ledger.book().found().len()),
+        (1, 1)
+    );
+}
+
+/// A share that is a block needs no other line, so nobody can leave out that it was found.
+#[test]
+fn a_share_can_be_a_block() {
+    let mut ledger = ledger();
+    let (weak, good) = (work(&ledger, 1, Some(0)), work(&ledger, 0, None));
+    ledger.apply(&share(0, weak)).unwrap();
+    assert!(ledger.book().found().is_empty());
+    ledger.apply(&share(0, good)).unwrap();
+    assert_eq!(ledger.book().found()[0].height, 1);
+    // The job is older than the first share, so nobody has earned more than it pays.
+    assert!(ledger.book().accounts(|_| true).is_empty());
+    let nonce = Hex(nonce(&PAYEE, &good));
+    let again = ledger.apply(&Entry::Block { job: 0, nonce });
     assert_eq!(again, Err(Fault::Repeated));
 }
