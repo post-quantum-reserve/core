@@ -116,7 +116,8 @@ pub fn expected_n_bits(
 
 /// `pow_hash(header) = SHA3-256(0x07 ‖ BLAKE3(header) ‖ nonce ‖ SHA3-256(0x08 ‖ header[32..144]))`
 /// (§2.2). The outer input is 97 bytes, so a new nonce costs 3 `BLAKE3` compressions and one
-/// Keccak-f[1600] permutation, and a new timestamp one more permutation for the context.
+/// Keccak-f[1600] permutation. A new timestamp costs 1 compression, because it sits in `BLAKE3`'s
+/// last block, and two permutations (context and outer).
 pub fn pow_hash<H, B>(hash: &H, blake3: &B, header: &BlockHeader) -> Hash32
 where
     H: Fn(u8, &[u8]) -> Hash32,
