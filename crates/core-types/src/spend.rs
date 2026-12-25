@@ -111,7 +111,7 @@ fn insert_created(
 /// Validates one spend at `height`, removes what it spends from `utxo`, inserts what it creates
 /// and returns its fee. `utxo` is left in an unspecified state on an error.
 fn apply_spend<H, V>(
-    env: &Env<H, V>,
+    net: &Env<H, V>,
     height: BlockHeight,
     utxo: &mut Utxo,
     spend: &Spend,
@@ -167,13 +167,13 @@ where
 
     // `spent` has one output per input, so this cannot fail.
     let digests =
-        SpendDigests::compute(&env.hash, spend, &spent).map_err(|_| SpendError::MissingInput)?;
+        SpendDigests::compute(&net.hash, spend, &spent).map_err(|_| SpendError::MissingInput)?;
     for (input_index, (output, w)) in (0u32..).zip(spent.iter().zip(witness)) {
-        if single_sig_locking_digest(&env.hash, w.scheme, &w.pubkey) != output.locking_digest {
+        if single_sig_locking_digest(&net.hash, w.scheme, &w.pubkey) != output.locking_digest {
             return Err(SpendError::KeyMismatch);
         }
         let message = SighashPreimage {
-            genesis_id: env.genesis_id,
+            genesis_id: net.genesis_id,
             min_spend_height: spend.min_spend_height,
             digests,
             total_input_atoms,
@@ -181,8 +181,8 @@ where
             input_index,
             scheme: w.scheme,
         }
-        .message(&env.hash);
-        if !(env.verify)(w.scheme, &w.pubkey, &message, &w.signature) {
+        .message(&net.hash);
+        if !(net.verify)(w.scheme, &w.pubkey, &message, &w.signature) {
             return Err(SpendError::InvalidSignature);
         }
     }
@@ -194,7 +194,7 @@ where
 /// Validates the transactions of a block at `height` against the parent's set and returns the
 /// next set.
 pub fn connect_block<H, V>(
-    env: &Env<H, V>,
+    net: &Env<H, V>,
     height: BlockHeight,
     parent: &Utxo,
     txs: &[Transaction],
@@ -232,9 +232,9 @@ where
     let mut utxo = parent.clone();
     let mut fees: u128 = 0;
     for (tx, spend) in spends {
-        let id = txid(&env.hash, tx.base());
+        let id = txid(&net.hash, tx.base());
         let witness = tx.witness().as_slice();
-        fees += u128::from(apply_spend(env, height, &mut utxo, spend, id, witness)?);
+        fees += u128::from(apply_spend(net, height, &mut utxo, spend, id, witness)?);
     }
 
     // The coinbase outputs enter last. No spend of this block could use them before
@@ -242,7 +242,7 @@ where
     if total_out(coinbase.outputs()) > u128::from(subsidy_at_height(height)) + fees {
         return Err(SpendError::CoinbaseAboveLimit);
     }
-    let id = txid(&env.hash, first.base());
+    let id = txid(&net.hash, first.base());
     insert_created(&mut utxo, id, coinbase.outputs(), height, true)?;
     Ok(utxo)
 }
