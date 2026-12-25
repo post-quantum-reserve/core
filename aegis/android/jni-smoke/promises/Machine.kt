@@ -26,7 +26,7 @@ object Phone {
         if (::dir.isInitialized) dir.deleteRecursively()
         dir = Files.createTempDirectory("aegis-promises").toFile()
         Disk.forget()
-        Keys.keys.clear(); Keys.certs.clear()
+        Keys.keys.clear(); Keys.certs.clear(); Keys.readsFail = false
         Clock.skew = 0
         Clock.booted = Clock.real - 1000
         Aegis.uptime = { Clock.real - Clock.booted }
@@ -36,6 +36,8 @@ object Phone {
     private fun field(c: Any, name: String) = c.javaClass.getDeclaredField(name).apply { isAccessible = true }
 
     fun stop() {
+        // A sync that was still running dies too: its next step on the storage throws, as [Disk] is still dead.
+        if (Disk.dead) runCatching { (field(ChainSync, "worker").get(ChainSync) as java.util.concurrent.ExecutorService).submit {}.get() }
         val h = field(Aegis, "handle")
         if (h.getLong(Aegis) != 0L) Native.appFree(h.getLong(Aegis))
         h.setLong(Aegis, 0L)
@@ -49,7 +51,11 @@ object Phone {
         override fun getApplicationContext(): Context = this
     })
 
-    fun restart(lost: Int = 0) { stop(); Disk.revive(lost); start() }
+    /** After a power cut the phone starts again, and with it the clock that counts from there. */
+    fun restart(lost: Int = 0) {
+        if (Disk.powerCut || lost > 0) Clock.booted = Clock.real
+        stop(); Disk.revive(lost); start()
+    }
 }
 
 /** One thing that happens. The same [seed] in the same state does the same. */
@@ -57,7 +63,7 @@ data class Step(val what: What, val seed: Int)
 
 enum class What(val weight: Int) {
     WAIT(14), SYNC(8), LIE(6), PAY(14), BUILD(8), RELEASE(10), SHOW(4), SIGN(18), CANCEL(3), ADD_PAYEE(6), REMOVE_PAYEE(2), RULE(5),
-    RECEIVE(4), INCOME(3), REST(5), BYPASS(2), CLOCK(5), RESTART(3), OLD_FILES(2), BACKUP(1),
+    RECEIVE(4), INCOME(3), REST(5), BYPASS(2), CLOCK(5), RESTART(3), OLD_FILES(2), BACKUP(1), BACKDATE(2),
 }
 
 /**
@@ -83,9 +89,18 @@ class Machine(private val open: Set<Break>, private val log: (String) -> Unit = 
     private var synced = Long.MIN_VALUE
     private var truthful = false
     private var withheld = false
+    private var ahead = false
+    /**
+     * The clock was set back while a server hid the newest blocks (#631). A date
+     * from then on may be wrong, and the promise is about the wait: whether a
+     * payment is shown too early ([handed]) or a rule is in force too early.
+     */
+    private var tricked = false
     /** What an honest server's blocks had paid at that sync. */
     private var used = emptySet<String>()
     private val oldFiles = mutableListOf<ByteArray>()
+    /** Every payment ever confirmed, also the cancelled ones. */
+    private val ever = linkedSetOf<String>()
     /** The states the phone may be in if its process dies now. */
     private var possible = listOf(model)
     /** How often each thing happened, so that a run can show that it did. */
@@ -146,7 +161,8 @@ class Machine(private val open: Set<Break>, private val log: (String) -> Unit = 
     fun agree(states: List<Model>, whenever: String) {
         val v = Aegis.view()
         must(7, v.optString("result") != "error") { "$whenever the app no longer opens its records: ${v.optString("error")}" }
-        dates(v)?.let { throw Broken(2, "$whenever $it") }
+        if (!tricked) dates(v)?.let { throw Broken(2, "$whenever $it") }
+        if (states.all { it.early(v) != null }) throw Broken(2, "$whenever ${states[0].early(v)}")
         val why = states.map { it.differs(w, v) ?: "" }
         val at = why.indexOf("")
         must(7, at >= 0) { "$whenever " + why.distinct().joinToString(", and ") }
@@ -220,7 +236,9 @@ class Machine(private val open: Set<Break>, private val log: (String) -> Unit = 
             What.RESTART -> { if (r.nextInt(3) == 0) Clock.booted = Clock.real; Phone.restart(); agree(listOf(model), "after a restart") }
             What.OLD_FILES -> oldFiles(r)
             What.BACKUP -> shaky(r) { backup(r) }
+            What.BACKDATE -> if (Break.CLOCK_BACK !in open) backdate(r)
         }
+        agree(listOf(model), "after ${s.what}")
         File(Phone.dir, "aegis.sealed").takeIf { it.exists() }?.readBytes()?.let { b -> if (oldFiles.lastOrNull()?.contentEquals(b) != true) oldFiles += b }
     }
 
@@ -228,8 +246,8 @@ class Machine(private val open: Set<Break>, private val log: (String) -> Unit = 
     private var chainWas: ByteArray? = null
     private fun chainFile() = File(Phone.dir, "chain.sealed").takeIf { it.exists() }?.readBytes()
 
-    /** The app's ChainSync, waited for. */
-    fun sync(startOver: Boolean = false): Boolean {
+    /** The app's ChainSync, waited for. Without [look], the state after it is not compared. */
+    fun sync(startOver: Boolean = false, look: Boolean = true): Boolean {
         val q = LinkedBlockingQueue<ChainSync.Result>()
         ChainSync.start(-1, here, startOver) { q.put(it) }
         var r: ChainSync.Result? = null
@@ -242,11 +260,13 @@ class Machine(private val open: Set<Break>, private val log: (String) -> Unit = 
         val hurt = calm()
         // Also when only a step after storing the new data failed.
         if (r.ok || Aegis.chainUptime() == 0L) noted()
-        agree(listOf(model), "after a sync")
+        if (look) agree(listOf(model), "after a sync")
         return r.ok && !hurt
     }
 
     private fun noted() {
+        ahead = Clock.skew > 0
+        if (Clock.skew < 0 && w.lies.withheld > 0) tricked = true
         synced = Clock.real; truthful = w.lies.honest; withheld = w.lies.withheld > 0
         used = w.txs.values.filter { it.second != null }.flatMap { it.first.outs }.map { it.hex }.toSet()
     }
@@ -276,6 +296,21 @@ class Machine(private val open: Set<Break>, private val log: (String) -> Unit = 
             5 -> Lies(moved = pick.txid)
             else -> if (r.nextBoolean()) Lies(hangUp = r.nextInt(2, 60)) else Lies(nonsense = r.nextInt(2, 60))
         }
+    }
+
+    /** Someone sets the phone's clock back to its last sync, and their server ends its chain there. */
+    private fun backdate(r: Random) {
+        w.pass(27 * HOUR + r.nextLong(20 * HOUR))
+        val back = Clock.real - synced - r.nextLong(HOUR)
+        if (back < DAY || back > 300 * DAY) return
+        Clock.skew = -back
+        w.lies = Lies(withheld = (back / World.EVERY).toInt() - 1)
+        sync()
+        when (r.nextInt(3)) { 0 -> addPayee(r); 1 -> rule(r); else -> pay(r) }
+        Clock.skew = 0
+        w.lies = Lies()
+        sync()
+        pay(r)
     }
 
     private fun attacker(r: Random) = byteArrayOf(0, 20) + r.nextBytes(20)
@@ -309,11 +344,14 @@ class Machine(private val open: Set<Break>, private val log: (String) -> Unit = 
         return r
     }
 
-    private fun removePayee(r: Random) { remove(model.payees.keys.randomOrNull(r) ?: return) }
+    private fun removePayee(r: Random) {
+        remove(model.payees.keys.filter { n -> Break.REMOVED !in open || model.payments.none { (id, p) -> p.at == At.HELD && n in p.names && w.txs[id] != null } }.randomOrNull(r) ?: return)
+    }
 
     fun remove(name: String) {
-        // Held payments to the payee are cancelled with it (specification §4.2).
-        val left = model.payments.filterValues { it.at != At.HELD || name !in it.names }
+        // Held payments to the payee are cancelled with it (specification §4.2). One on chain is paid, and counts on.
+        val left = model.payments.filter { (id, p) -> p.at != At.HELD || name !in p.names || w.confirmations(id) > 0 }
+            .mapValues { (_, p) -> if (p.at == At.HELD && name in p.names) p.copy(at = At.SETTLED) else p }
         ask("remove payee", model.copy(payees = model.payees - name, payments = left), { Aegis.config(Aegis.signer()) { h, s -> Native.appRemovePayee(h, s, name, Aegis.now()) } })
     }
 
@@ -321,7 +359,10 @@ class Machine(private val open: Set<Break>, private val log: (String) -> Unit = 
         // A limit that a waiting payment no longer meets.
         val held = model.payments.values.filter { it.at == At.HELD && it.debit > 20_000 }.randomOrNull(r)
         if (held != null && r.nextInt(3) == 0) {
-            rule(JSONObject().put("kind", "payment_cap").put("value", held.debit - 1))
+            // A limit that it is over already, or another one.
+            val had = held.over.keys.filter { ' ' !in it || it.substringBefore(' ') in model.payees }.randomOrNull(r)
+            if (had != null) rule(JSONObject().put("value", held.over.getValue(had) / 2).also { if (' ' !in had) it.put("kind", had) else it.put("payee", had.substringBefore(' ')).put("kind", "payee_" + had.substringAfter(' ')) })
+            else rule(JSONObject().put("kind", listOf("payment_cap", "day_cap", "month_cap").random(r)).put("value", held.debit - 1))
             if (r.nextBoolean()) { w.pass(26 * HOUR); release(held.tx.txid) }
             return
         }
@@ -443,23 +484,30 @@ class Machine(private val open: Set<Break>, private val log: (String) -> Unit = 
     }
 
     /** What [t] takes from the wallet, by the coins' real amounts, and what it pays to whom. */
-    private fun debit(t: Tx) = t.ins.sumOf { w.output(it.coin)!!.sats } - t.outs.filter { Account.find(it.hex) != null }.sumOf { it.sats }
-    private fun fee(t: Tx) = t.ins.sumOf { w.output(it.coin)!!.sats } - t.outs.sumOf { it.sats }
+    private fun debit(t: Tx) = t.ins.sumOf { w.onceOutput(it.coin)!!.sats } - t.outs.filter { Account.find(it.hex) != null }.sumOf { it.sats }
+    private fun fee(t: Tx) = t.ins.sumOf { w.onceOutput(it.coin)!!.sats } - t.outs.sumOf { it.sats }
     private fun paid(t: Tx) = t.outs.filter { Account.find(it.hex) == null }.groupBy { it.hex }.mapValues { (_, l) -> l.sumOf { it.sats } }
 
-    /** Whether [t] would go over a limit now. */
-    private fun over(m: Model, t: Tx): Boolean {
+    /** The limits that [t] would go over now, each with its tighter value. */
+    private fun over(m: Model, t: Tx): Map<String, Long> {
         val paid = paid(t)
-        if (paid.isEmpty()) return false // to yourself (promise 3, first limit)
+        if (paid.isEmpty()) return emptyMap() // to yourself (promise 3, first limit)
         val d = debit(t)
-        fun cap(k: String) = m.rules.getValue(k).loosest
-        return d > cap("payment_cap") || d + m.counted(w, DAY) > cap("day_cap") || d + m.counted(w, 30 * DAY) > cap("month_cap") ||
-            m.payees.values.any { p ->
-                val sum = paid.filterKeys { it in p.since }.values.sum()
-                fun c(k: String) = p.caps.getValue(k).loosest
-                sum > 0 && (sum > c("cap") || sum + m.counted(w, DAY, p.since.keys) > c("day_cap") || sum + m.counted(w, 30 * DAY, p.since.keys) > c("month_cap"))
-            }
+        val out = mutableMapOf<String, Long>()
+        fun look(name: String, r: Rule, sum: Long) { if (sum > r.loosest) out[name] = r.value }
+        look("payment_cap", m.rules.getValue("payment_cap"), d)
+        look("day_cap", m.rules.getValue("day_cap"), d + m.counted(w, DAY))
+        look("month_cap", m.rules.getValue("month_cap"), d + m.counted(w, 30 * DAY))
+        for ((name, p) in m.payees) {
+            val sum = paid.filterKeys { it in p.since }.values.sum()
+            if (sum == 0L) continue
+            look("$name cap", p.caps.getValue("cap"), sum)
+            look("$name day_cap", p.caps.getValue("day_cap"), sum + m.counted(w, DAY, p.since.keys))
+            look("$name month_cap", p.caps.getValue("month_cap"), sum + m.counted(w, 30 * DAY, p.since.keys))
+        }
+        return out
     }
+    private fun limit(k: String): Rule = model.rules[k] ?: k.split(' ').let { (name, cap) -> model.payees.getValue(name).caps.getValue(cap) }
 
     /** The owner reads the summary and presses Confirm. */
     fun confirm(t: Tx, psbt: ByteArray, intended: String, built: Boolean, wrong: String? = null): JSONObject? {
@@ -477,12 +525,26 @@ class Machine(private val open: Set<Break>, private val log: (String) -> Unit = 
         if (!fresh(Aegis.DATED, true)) return null
         val old = model.payments[t.txid]
         val over = over(model.copy(payments = model.payments - t.txid), t)
-        val now = Payment(t, if (decision == "MATCH") At.RELEASED else At.HELD, Clock.real, if (over) Clock.real + DAY - EARLY else 0,
+        val now = Payment(t, if (decision == "MATCH") At.RELEASED else At.HELD, Clock.real, if (over.isNotEmpty()) Clock.real + DAY - EARLY else 0, over,
             model.rules.getValue("payment_cap").loosest, if (paid(t).isEmpty()) 0 else debit(t), paid(t), built, model.payees.filterValues { p -> paid(t).keys.any { it in p.since } }.keys)
         val after = if (old != null && old.at != At.SETTLED) model else model.copy(payments = model.payments + (t.txid to now))
+        if (decision == "WAIT") waitShown(s.opt("release_time"), t, over)
+        ever += t.txid
         val r = ask("confirm", after, { Aegis.confirm(psbt, intended, decision) }) { it.optString("result") in listOf("show", "held") }
+        if (old == null && r.optString("result") == "held") waitShown(r.get("release_at"), t, over)
         if (r.optString("result") == "show") handed(t.txid, unhex(r.getString("relay_psbt")))
         return r
+    }
+
+    /** Promise 6: the time [shown] is when [t] may be released if the owner confirms it now, and null if that is at once. */
+    private fun waitShown(shown: Any?, t: Tx, over: Map<String, Long>) {
+        if (Clock.skew != 0L) return // counted from the phone's clock, and Confirm refuses a wrong one
+        val ends = model.payees.values.filter { p -> paid(t).keys.any { it in p.since } }.map { p ->
+            p.since.filterKeys { it in paid(t) }.values.max().let { it - p.cooling.loosest to it - p.cooling.value } }
+        val early = maxOf(ends.maxOfOrNull { it.first } ?: 0, if (over.isEmpty()) 0 else Clock.real + DAY) - EARLY
+        val late = maxOf(ends.maxOfOrNull { it.second } ?: 0, Clock.real + DAY) + EARLY
+        if (shown == null || shown == JSONObject.NULL) must(6, early <= Clock.real) { "the summary names no wait, and ${(early - Clock.real) / HOUR} h are left" }
+        else must(6, (shown as Number).toLong() in early..late) { "the release time shown is ${((shown as Number).toLong() - early - EARLY) / HOUR} h off" }
     }
 
     /** Promise 6: the summary [s] says what [t] does. */
@@ -523,10 +585,24 @@ class Machine(private val open: Set<Break>, private val log: (String) -> Unit = 
         val t = p.tx
         must(5, given.maps[0].getValue("00").contentEquals(t.stripped)) { "the signer gets another transaction than the one confirmed" }
         for ((i, x) in t.ins.withIndex()) {
-            val real = w.output(x.coin)
+            val real = w.onceOutput(x.coin)
             must(5, real != null && given.maps[i + 1]["01"].contentEquals(real.bytes) && given.maps[i + 1]["00"]?.let { Tx.parse(it).txid == x.coin.txid } != false) { "the signer gets a wrong amount for input $i" }
         }
+        // What the signer reads besides: the way to each key of the owner, and nothing else. A payee's output that claims one would be hidden as change.
+        fun fields(m: Map<String, ByteArray>) = m.mapValues { hex(it.value) }
+        must(5, given.maps[0].keys == setOf("00") && given.maps.size == 1 + t.ins.size + t.outs.size) { "the signer gets other fields than the transaction's" }
+        for ((i, x) in t.ins.withIndex()) {
+            val own = Account.find(w.onceOutput(x.coin)!!.hex)!!
+            must(5, fields(given.maps[i + 1] - "00" - "01") == mapOf("06" + hex(own.pub) to hex(Psbt.origin(own)))) { "the signer gets ${given.maps[i + 1].keys} for input $i" }
+        }
+        for ((i, o) in t.outs.withIndex()) {
+            val own = Account.find(o.hex)
+            must(5, fields(given.maps[1 + t.ins.size + i]) == (if (own == null) emptyMap() else mapOf("02" + hex(own.pub) to hex(Psbt.origin(own))))) { "the signer reads output $i, to ${own?.let { "own address ${it.chain}/${it.index}" } ?: "a payee"}, as ${given.maps[1 + t.ins.size + i].keys}" }
+        }
         shape(t)
+        for ((k, _) in over(model.copy(payments = model.payments - txid), t)) {
+            must(3, p.over[k].let { it != null && limit(k).loosest >= it }) { "a payment over the limit $k is shown, and its wait did not cover that limit (${p.over})" }
+        }
         for ((script, sats) in p.paid) {
             val (name, payee) = model.payees.entries.firstOrNull { script in it.value.since }?.toPair() ?: throw Broken(1, "$sats sats go to an address that is not enrolled")
             val waited = Clock.real - payee.since.getValue(script)
@@ -540,6 +616,10 @@ class Machine(private val open: Set<Break>, private val log: (String) -> Unit = 
 
     private fun release(r: Random) {
         val held = model.payments.filterValues { it.at == At.HELD }.keys
+        if (r.nextInt(8) == 0) (ever - held).randomOrNull(r)?.let { id ->
+            val x = ask("release", model, { Aegis.release(id, Aegis.generation()) }) { false }
+            must(7, x.optString("result") != "show") { "a payment that is ${model.payments[id]?.at ?: "cancelled"} is released" }
+        }
         val one = held.randomOrNull(r) ?: return
         // An impatient owner, or someone in a hurry.
         if (r.nextInt(3) == 0) w.pass(r.nextLong(20 * HOUR))
@@ -557,6 +637,13 @@ class Machine(private val open: Set<Break>, private val log: (String) -> Unit = 
 
     private fun show(r: Random) {
         if (Break.F24 in open && Clock.skew < 0) return
+        // Also one that still waits, is settled or was cancelled.
+        if (r.nextInt(3) == 0) (ever - model.payments.filterValues { it.at == At.RELEASED }.keys).randomOrNull(r)?.let { id ->
+            val was = model.payments[id]?.at
+            val x = ask("show again", model, { Aegis.ledger { h, s -> Native.appRedisplay(h, s, id, Aegis.chainJson() ?: "", Aegis.now()) } }) { it.optString("result") == "show" }
+            must(if (was == At.HELD) 2 else 7, x.optString("result") != "show") { "a payment that is ${was ?: "cancelled"} is shown to the signer" }
+        }
+        if (r.nextInt(4) == 0 && !(ahead && Break.F24 in open)) { hurried = true; w.pass(r.nextLong(DAY + 1, 3 * DAY)) }
         show(model.payments.filterValues { it.at == At.RELEASED }.keys.randomOrNull(r) ?: return)
     }
 
@@ -694,6 +781,7 @@ class Machine(private val open: Set<Break>, private val log: (String) -> Unit = 
         if (half.optString("result") != "error" && Break.F05 !in open) spendsKept(half)
         recover(null)
         agree(listOf(model), "after a recovery")
+        if (Break.UNSYNCED in open) Disk.synced()
     }
 
     /** What Settings does for a frozen phone: a new sync, then the owner's unlock. The error, if any. */
@@ -759,6 +847,8 @@ class Machine(private val open: Set<Break>, private val log: (String) -> Unit = 
         val b = build(name, hex(script), 21_000)
         must(8, b?.optString("result") == "held") { "no payment to a new payee: $b" }
         w.pass(27 * HOUR)
+        Clock.booted = Clock.real
+        Phone.restart()
         val c = release(b!!.getString("txid"))
         must(8, c?.optString("result") == "show") { "the payment is not released after its wait: $c" }
         val t = sign(b.getString("txid"), Signer.Way.HONEST)
@@ -774,10 +864,14 @@ class Machine(private val open: Set<Break>, private val log: (String) -> Unit = 
 
     /** Promise 10: no file shows the account, a payee or an address to whoever reads the disk. */
     private fun secrets() {
-        val words = listOf("tpub", "wpkh", "bcrt1", "73c5da0a", "approvals") + model.payees.keys
+        // Long enough that no random bytes hold one by chance.
+        val words = listOf("tpubDC8msFG", "wpkh([73c5", "73c5da0a", "approvals", "added_at") + model.payees.keys.map { "\"$it\"" }.filter { it.length > 6 } +
+            model.payees.values.flatMap { it.since.keys }.flatMap { listOf(it, Address.of(unhex(it))) }
         for (f in Phone.dir.walk().filter { it.isFile }) {
             val s = String(f.readBytes(), Charsets.ISO_8859_1)
-            words.firstOrNull { it in s && (it.length > 3) }?.let { throw Broken(10, "${f.name} can be read without a key: \"$it\"") }
+            val small = java.io.ByteArrayOutputStream().also { o -> java.util.zip.DeflaterOutputStream(o).use { d -> d.write(f.readBytes()) } }.size()
+            must(10, s.length < 64 || small >= s.length) { "${f.name} is not encrypted: ${s.length} bytes pack into $small" }
+            words.firstOrNull { it in s }?.let { throw Broken(10, "${f.name} can be read without a key: \"$it\"") }
         }
     }
 }

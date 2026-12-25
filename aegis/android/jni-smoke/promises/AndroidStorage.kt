@@ -11,8 +11,9 @@ import java.io.IOException
 
 /**
  * Stands in for Android's class of this name, step by step as in Android 15,
- * so that each step can fail. As there, [finishWrite] reports nothing: a sync or
- * a rename that fails is only logged, and the old file stays.
+ * so that each step can fail. As there, [finishWrite] reports nothing. A sync
+ * that fails is only logged, and the new file still takes the old one's place.
+ * After a rename that fails, the old file stays.
  */
 class AtomicFile(val baseFile: File) {
     private val fresh = File(baseFile.path + ".new")
@@ -34,6 +35,7 @@ class AtomicFile(val baseFile: File) {
 
     fun finishWrite(out: FileOutputStream?) {
         if (out == null) return
+        Disk.fails() // the sync, whose failure changes nothing: the app has synced the file itself
         out.close()
         if (Disk.fails()) return
         Disk.renaming(baseFile)

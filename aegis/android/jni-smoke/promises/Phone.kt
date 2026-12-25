@@ -128,14 +128,22 @@ object Keys {
         override fun verify(key: PublicKey?, p: String?) {}
     }
 
+    /**
+     * Reads can fail too. As in Android 15's AndroidKeyStoreSpi, a Keystore
+     * that gives an error is then only logged, and looks empty. Off, except in
+     * the history KEYLOST: the app does not stand it yet.
+     */
+    var readsFail = false
+    private fun empty() = readsFail && Disk.fails()
+
     private fun step() { if (Disk.fails()) throw ProviderException("Keystore busy") }
 
     class Store : KeyStoreSpi() {
         override fun engineLoad(s: InputStream?, p: CharArray?) {}
         override fun engineGetKey(a: String, p: CharArray?) = keys[a]
-        override fun engineGetCertificate(a: String) = certs[a]
-        override fun engineContainsAlias(a: String) = a in keys
-        override fun engineAliases(): Enumeration<String> = Collections.enumeration(keys.keys.toList())
+        override fun engineGetCertificate(a: String): Certificate? = if (empty()) null else certs[a]
+        override fun engineContainsAlias(a: String) = !empty() && a in keys
+        override fun engineAliases(): Enumeration<String> = Collections.enumeration(if (empty()) emptyList() else keys.keys.toList())
         override fun engineDeleteEntry(a: String) { step(); keys.remove(a); certs.remove(a) }
         override fun engineSize() = keys.size
         override fun engineGetCertificateChain(a: String): Array<Certificate>? = null

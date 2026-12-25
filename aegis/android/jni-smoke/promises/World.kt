@@ -52,6 +52,9 @@ class World {
     fun mtp(at: Int = height) = (maxOf(0, at - 10)..at).map { blocks[it].time }.sorted().let { it[it.size / 2] }
 
     fun output(c: Coin): Out? = txs[c.txid]?.first?.outs?.getOrNull(c.vout)
+    /** The same, also when its transaction was replaced before it reached a block. */
+    fun onceOutput(c: Coin): Out? = output(c) ?: replaced[c.txid]?.outs?.getOrNull(c.vout)
+    private val replaced = HashMap<String, Tx>()
     fun confirmations(txid: String) = txs[txid]?.second?.let { height - it + 1 } ?: 0
     fun spentBy(c: Coin): String? = spender[c]
 
@@ -78,6 +81,7 @@ class World {
         t.outs.indices.mapNotNull { spender[Coin(txid, it)] }.forEach(::drop)
         waiting.removeAll { it.txid == txid }
         txs.remove(txid)
+        replaced[txid] = t
         t.ins.forEach { spender.remove(it.coin) }
         touching.values.forEach { it.remove(txid) }
     }
