@@ -26,70 +26,6 @@ enum class Break(val promise: Int, val history: Machine.() -> Unit) {
         must(6, r.getString("result") != "ok") { "a payee's name holds a line break" }
     }),
 
-    /** Recovery ends the freeze before the chain's spends are saved. */
-    F05(7, {
-        payee()
-        val id = build("Alice", hex(ALICE), 40_000)!!.getString("txid")
-        w.send(Signer.sign(w, model.payments.getValue(id).tx))
-        w.pass(8 * World.EVERY)
-        var n = 0
-        do {
-            // Taken away for a moment, the phone's records freeze it.
-            java.io.File(Phone.dir, "aegis.sealed").let { f -> val b = f.readBytes(); f.delete(); Phone.restart(); f.writeBytes(b); Phone.restart() }
-            recover(Fault.LASTING to n++)
-            Disk.calm()
-        } while (Aegis.view().optString("result") == "error")
-        spendsKept(Aegis.view())
-    }),
-
-    /** A signed payment is passed on although the record of its signature was not saved. */
-    F07(5, {
-        for (n in 0..12) Machine(emptySet()).run {
-            payee()
-            sign(build("Alice", hex(ALICE), 40_000)!!.getString("txid"), Signer.Way.HONEST, Fault.ONCE, n)
-        }
-    }),
-
-    /**
-     * Found by this machine. Storage fails after a payment is saved and before
-     * the app can read it back. Later the app works on with what it remembers,
-     * and its next save takes the payment off the record.
-     */
-    STALE(7, {
-        payee()
-        fun approvals() = Aegis.view().getJSONArray("approvals").length()
-        for (n in 0..25) {
-            val (saves, before) = Aegis.generation() to approvals()
-            val b = Aegis.build(payment("Alice", hex(ALICE), 15_000L + n))
-            Disk.arm(Fault.LASTING, n)
-            Aegis.confirm(unhex(b.getString("psbt")), b.getJSONObject("intended").toString(), "MATCH")
-            Disk.calm()
-            if (Aegis.ready() && Aegis.generation() > saves && approvals() == before) {
-                Aegis.receive()
-                Phone.restart()
-                must(7, approvals() > before) { "a payment that was saved is gone after the next save" }
-            }
-        }
-    }),
-
-    /**
-     * Found by this machine. The app dies between putting a new file in place
-     * and syncing the folder. Started again, it commits to that file, still
-     * without syncing. If the phone loses power within the next seconds, the
-     * file is gone, and the phone is frozen without a way back.
-     */
-    UNSYNCED(7, {
-        for (n in 0..40) {
-            sync()
-            Disk.synced()
-            Disk.arm(Fault.KILL, n)
-            runCatching { Aegis.addPayee(Aegis.signer(), "Payee $n", Address.of(byteArrayOf(0, 20) + sha256(byteArrayOf(n.toByte())).copyOf(20)), "typed", DAY) }
-            Phone.restart()
-            Phone.restart(Disk.pendingNames)
-            must(7, Aegis.view().optString("result") != "error") { "the app no longer opens its records: ${Aegis.view().optString("error")}" }
-        }
-    }),
-
     /** An account without a fingerprint is enrolled, and then no backup of it passes. */
     F13(9, {
         Phone.new()
@@ -167,14 +103,103 @@ enum class Break(val promise: Int, val history: Machine.() -> Unit) {
         w.lies = Lies(forged = w.forge(20, Clock.wall))
         sync()
         rest()
-    });
+    })
+}
 
-    companion object {
-        val ALICE = byteArrayOf(0, 20) + sha256("Alice".toByteArray()).copyOf(20)
-        private fun Machine.payee() {
-            add("Alice", Address.of(ALICE), ALICE)
-            w.pass(27 * HOUR)
-            sync()
-        }
+private val ALICE = byteArrayOf(0, 20) + sha256("Alice".toByteArray()).copyOf(20)
+
+private fun Machine.payee() {
+    add("Alice", Address.of(ALICE), ALICE)
+    w.pass(27 * HOUR)
+    sync()
+}
+
+/** [f] with a fault at step 0, at step 1 and so on, until one comes after the last step. */
+private fun everyStep(f: (Int) -> Unit) {
+    for (n in 0..200) {
+        f(n)
+        if (!Disk.hit) return
     }
+    error("there is no last step")
+}
+
+/**
+ * Breaks of the way the app saves its records, now fixed: each history has a
+ * save fail or stop at every step in turn, and must keep every promise. The
+ * random histories seldom hit just these steps.
+ */
+enum class Mended(val history: Machine.() -> Unit) {
+    /** Recovery ended the freeze before the chain's spends were saved. */
+    F05({
+        fun Machine.frozen() {
+            payee()
+            val id = build("Alice", hex(ALICE), 40_000)!!.getString("txid")
+            w.send(Signer.sign(w, model.payments.getValue(id).tx))
+            w.pass(8 * World.EVERY)
+            // Taken away for a moment, the phone's records freeze it.
+            java.io.File(Phone.dir, "aegis.sealed").let { f -> val b = f.readBytes(); f.delete(); Phone.restart(); f.writeBytes(b); Phone.restart() }
+        }
+        // Storage that fails for good stops the recovery too. One failed step might not.
+        for (kind in listOf(Fault.LASTING, Fault.ONCE)) everyStep { n -> Machine(emptySet()).run {
+            frozen()
+            recover(kind to n)
+            Disk.calm()
+            if (Aegis.view().optString("result") == "error") must(7, recover(null) == null) { "the second try at a recovery fails" }
+            spendsKept(Aegis.view())
+        } }
+    }),
+
+    /** A signed payment was passed on although the record of its signature was not saved. */
+    F07({
+        everyStep { n -> Machine(emptySet()).run {
+            payee()
+            val id = build("Alice", hex(ALICE), 40_000)!!.getString("txid")
+            sign(id, Signer.Way.HONEST, Fault.ONCE, n)
+            // Storage works again, and so does the same signature.
+            must(5, sign(id, Signer.Way.HONEST) != null) { "a payment is held back after its signature could be saved" }
+        } }
+    }),
+
+    /**
+     * Found by this machine. Storage failed after a payment was saved and before
+     * the app could read it back. Later the app worked on with what it remembered,
+     * and its next save took the payment off the record.
+     */
+    STALE({
+        everyStep { n -> Machine(emptySet()).run {
+            payee()
+            val b = Aegis.build(payment("Alice", hex(ALICE), 15_000))
+            val saves = Aegis.generation()
+            fun approvals() = Aegis.view().getJSONArray("approvals").length()
+            Disk.arm(Fault.LASTING, n)
+            Aegis.confirm(unhex(b.getString("psbt")), b.getJSONObject("intended").toString(), "MATCH")
+            Disk.calm()
+            val saved = approvals()
+            must(7, saved == if (Aegis.generation() > saves) 1 else 0) { "a payment was saved and is not shown" }
+            check(Disk.hit || saved == 1) { "nothing failed, and nothing was saved" }
+            Aegis.receive()
+            Phone.restart()
+            must(7, approvals() == saved) { "a payment that was saved is gone after the next save" }
+        } }
+    }),
+
+    /**
+     * Found by this machine. The app died between putting a new file in place
+     * and syncing the folder. Started again, it committed to that file, still
+     * without syncing. If the phone lost power within the next seconds, the
+     * file was gone, and the phone was frozen without a way back.
+     */
+    UNSYNCED({
+        everyStep { n ->
+            sync()
+            Disk.synced()
+            Disk.arm(Fault.KILL, n)
+            val (name, script) = "Payee $n" to byteArrayOf(0, 20) + sha256(byteArrayOf(n.toByte())).copyOf(20)
+            runCatching { Aegis.addPayee(Aegis.signer(), name, Address.of(script), "typed", DAY) }
+            Phone.restart()
+            Phone.restart(Disk.pendingNames)
+            val added = Payee(Rule(-DAY), Model.PAYEE.associateWith { Rule(Long.MAX_VALUE) }, mapOf(hex(script) to Clock.real))
+            agree(listOf(model, model.copy(payees = model.payees + (name to added))), "after a crash and a power cut")
+        }
+    })
 }

@@ -50,6 +50,12 @@ private fun breaks(): Boolean {
             else -> { ok = false; println("$b should break promise ${b.promise}, but: $e\n" + lines.joinToString("\n") + "\n" + e.stackTraceToString().take(1500)) }
         }
     }
+    for (m in Mended.entries) {
+        val lines = mutableListOf<String>()
+        val e = try { m.history(Machine(emptySet()) { lines += it }); null } catch (e: Throwable) { e }
+        Disk.calm()
+        if (e != null) { ok = false; println("$m is back: $e\n" + lines.joinToString("\n") + "\n" + e.stackTraceToString().take(1500)) } else println("$m stays fixed")
+    }
     return ok
 }
 

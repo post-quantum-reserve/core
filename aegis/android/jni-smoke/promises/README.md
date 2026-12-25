@@ -22,6 +22,8 @@ When a history breaks a promise, the machine leaves out steps for as long as the
 
 `Breaks.kt` holds each known break as one short history that **must still break**. So CI stays green while a break is open, and turns red as soon as it is fixed. Whoever fixes one removes its entry, and its text from the table in promises.md. The random histories keep out of the way of the listed breaks, so whatever they find is new. Without the entry, they go there too.
 
+`Mended`, in the same file, holds breaks of how the app saves its records that are fixed. Each history has a save fail or stop at every step in turn, and must keep every promise. `machine.sh breaks` runs them too.
+
 An entry is a debt, not an excuse: add one only for a break that is reported in an issue or in the pull request that adds it.
 
 ## What it does not cover

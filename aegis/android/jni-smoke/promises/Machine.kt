@@ -129,7 +129,6 @@ class Machine(private val open: Set<Break>, private val log: (String) -> Unit = 
             // What the app holds in memory and what a new process reads are the same.
             if (failed && r.nextBoolean()) { Phone.restart(); agree(listOf(model), "after a failed save and a restart") }
             failed = false
-            if (Break.UNSYNCED in open) Disk.synced()
         }
     }
 
@@ -178,9 +177,7 @@ class Machine(private val open: Set<Break>, private val log: (String) -> Unit = 
         possible = listOf(model, after)
         val r = call()
         if (Disk.dead) throw Killed()
-        val restart = Disk.lasting && Break.STALE in open
         val hurt = calm()
-        if (restart) Phone.restart()
         log("  $what: " + (r.optString("result") + " " + r.optString("decision") + " " + r.optString("error") + " " + (r.optJSONArray("findings") ?: "")).take(200) + if (hurt) " (a save failed)" else "")
         agree(if (ok(r)) listOf(after) else if (hurt) listOf(model, after) else listOf(model), "after $what")
         saw(what + if (ok(r)) "" else " refused")
@@ -571,10 +568,10 @@ class Machine(private val open: Set<Break>, private val log: (String) -> Unit = 
     private fun sign(r: Random) {
         val txid = model.payments.filterValues { it.at == At.RELEASED }.keys.randomOrNull(r) ?: return
         val way = if (nonces.isNotEmpty() && r.nextInt(4) == 0) Signer.Way.SAME_NONCE else if (r.nextInt(3) > 0) Signer.Way.HONEST else Signer.Way.entries.random(r)
-        // Without F07, a save may also fail here. The process may die in any case.
+        // A save may fail here, or the process may die.
         val fault = when (r.nextInt(4)) { 0 -> Fault.KILL; 1 -> Fault.entries.random(r); else -> null }
         var tx: Tx? = null
-        shaky(r, false) { tx = sign(txid, way, fault.takeIf { Break.F07 !in open || it == Fault.KILL || it == Fault.POWER }, r.nextInt(12)) }
+        shaky(r, false) { tx = sign(txid, way, fault, r.nextInt(12)) }
         if (tx != null && r.nextInt(4) == 0) {
             Phone.restart()
             agree(listOf(model), "after a restart")
@@ -689,9 +686,8 @@ class Machine(private val open: Set<Break>, private val log: (String) -> Unit = 
         }
         Disk.calm()
         saw(if (fault == null) "recovery" else "recovery with a fault")
-        if (fault != null) Phone.start()
         val half = Aegis.view()
-        if (half.optString("result") != "error" && Break.F05 !in open) spendsKept(half)
+        if (half.optString("result") != "error") spendsKept(half)
         recover(null)
         agree(listOf(model), "after a recovery")
     }
