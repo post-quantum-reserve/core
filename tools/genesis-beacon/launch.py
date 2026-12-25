@@ -142,10 +142,19 @@ def _load_strict_json_object(
         raise LaunchError(f"{label} {path_str!r} is not valid UTF-8") from exc
 
     # Python's own limit differs between versions, and none of these files nests deeper than 2.
-    # Brackets inside text count too, but no valid field has any.
+    # Brackets inside text are skipped: a "]" there would hide a level.
     depth = 0
-    for char in text:
-        if char in "[{":
+    in_text = False
+    chars = iter(text)
+    for char in chars:
+        if in_text:
+            if char == "\\":
+                next(chars, None)
+            elif char == '"':
+                in_text = False
+        elif char == '"':
+            in_text = True
+        elif char in "[{":
             depth += 1
             if depth > MAX_JSON_DEPTH:
                 raise LaunchError(f"{label} {path_str!r} is nested too deeply")
@@ -426,6 +435,7 @@ class NodeCheckResult:
     btc_hash_be: str | None
     h_btc_mtp: int | None
     confirmations: int
+    block_hashes: tuple[str, ...]  # one per height from `start_height - 1` to `tip_height`
 
 
 def verify_bitcoin_node_file(
@@ -478,6 +488,7 @@ def verify_bitcoin_node_file(
     timestamps: list[int] = []
     display_hashes: list[str] = []
     prev_dbl_sha_internal: bytes | None = None
+    first_parent = ""
 
     for idx, hdr_hex in enumerate(headers_raw):
         height = start_height + idx
@@ -504,10 +515,23 @@ def verify_bitcoin_node_file(
                 f"{src}: header at height {height} misses its nBits (0x{nbits_le:08x}) PoW target"
             )
 
-        if prev_dbl_sha_internal is not None and prev_hash_field != prev_dbl_sha_internal:
+        if prev_dbl_sha_internal is None:
+            first_parent = prev_hash_field[::-1].hex()
+        elif prev_hash_field != prev_dbl_sha_internal:
             raise LaunchError(
                 f"{src}: broken parent link at height {height} "
                 f"(prev_hash {prev_hash_field[::-1].hex()} != parent hash {prev_dbl_sha_internal[::-1].hex()})"
+            )
+
+        # Bitcoin requires each timestamp to exceed the parent's median time past, so the median
+        # never decreases and `H_btc` is unique (§6.1 Step 1). The median is the sixth largest of
+        # the parent's 11 timestamps. Where the file holds only 6 to 10 of them, the sixth largest
+        # of those is a lower bound for it.
+        parent_window = sorted(timestamps[-11:])
+        if len(parent_window) >= 6 and ts_le <= parent_window[-6]:
+            raise LaunchError(
+                f"{src}: header at height {height} has timestamp {ts_le}, which does not exceed "
+                f"the median time past of its parent (at least {parent_window[-6]})"
             )
 
         prev_dbl_sha_internal = dbl_sha_internal
@@ -545,6 +569,7 @@ def verify_bitcoin_node_file(
         btc_hash_be=btc_hash_be,
         h_btc_mtp=h_btc_mtp,
         confirmations=confirmations,
+        block_hashes=(first_parent, *display_hashes),
     )
 
 
@@ -701,6 +726,25 @@ def check_launch(
                     f"Bitcoin nodes disagree: {first.source!r} crossed btc_threshold at "
                     f"height {agreed_h_btc}, whereas {uncrossed.source!r} reached tip_height "
                     f"{uncrossed.tip_height} without crossing btc_threshold"
+                )
+
+    # Once one file shows 6 confirmations, the Bitcoin input is fixed (§6.1 Step 3). A file with
+    # fewer must then be behind on the same chain, not on another one. Hashes link, so its tip is
+    # enough. Files with 6 confirmations may differ above H_btc, so one that has this tip will do.
+    # The first header names its parent, so a file also shows the block below `start_height`.
+    confirmed = [res for res in found_nodes if res.confirmations >= k_btc]
+    for behind in node_results:
+        if behind.confirmations < k_btc:
+            tip = behind.tip_height
+            shown = [
+                (res.source, res.block_hashes[tip - res.start_height + 1])
+                for res in confirmed
+                if tip >= res.start_height - 1
+            ]
+            if shown and all(block != behind.block_hashes[-1] for _, block in shown):
+                raise LaunchError(
+                    f"Bitcoin nodes disagree: {shown[0][0]!r} has block {shown[0][1]} at "
+                    f"height {tip}, whereas {behind.source!r} has {behind.block_hashes[-1]}"
                 )
 
     drand_verified_info: dict[str, int | str] | None = None
