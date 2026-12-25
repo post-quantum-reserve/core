@@ -4,7 +4,7 @@
 mod common;
 
 use common::{created, owner, quick_rules, spend, Twist, FEE, NOW};
-use core_types::codec::{pow_context, Block, NBits, Transaction, Wire};
+use core_types::codec::{pow_context, Block, NBits, Timestamp, Transaction, Wire};
 use core_types::emission::subsidy_at_height;
 use core_types::u256::U256;
 use core_types::weight::W_MAX;
@@ -1535,12 +1535,60 @@ fn the_first_job_pays_the_first_miner() {
     assert_eq!(audit_now(RULES, &page.text, net.node).faults, [""; 0]);
 }
 
-/// A log without the first line is no log. A pool could otherwise answer with nothing.
+/// A log without the first line is no log. A pool could otherwise answer with nothing. With the
+/// first line alone, the audit still finds the blocks that name it.
 #[test]
 fn an_empty_log_is_a_fault() {
     let net = network("empty");
     let faults = audit_now(RULES, "", net.node).faults;
     assert_eq!(faults, ["the log is empty"]);
+    net.mine(&mut [net.miner([1; 32], 3)], 3);
+    let log = net.log();
+    let first = log.split_inclusive('\n').next().unwrap();
+    let report = audit_now(RULES, first, net.node);
+    assert_eq!(report.not_in_log, [1, 2, 3]);
+    assert_eq!(net.audit().not_in_log, [0; 0]);
+}
+
+/// The operator is the log's first miner and never works. It accepts the shares that find block 1,
+/// but gives out a job on it as if there were none. A second job on the old block does not make room
+/// for them again.
+#[test]
+fn shares_cannot_wait_for_the_next_block() {
+    let net = network("wait");
+    let first = Entry::Pool {
+        genesis_id: Hex(GENESIS_ID),
+        rules: RULES,
+        random: Hex([0; 16]),
+    };
+    let mut forged = Forged::new(format!("{}\n", serde_json::to_string(&first).unwrap()));
+    let mark = forged.ledger.mark(0).unwrap();
+    let (one, height) = operators_block(net.node, &mark);
+    let block = Block::decode(&one).unwrap();
+    let job = forged.job(&block, 0, height);
+    let work = Work::of(job, height, &block).unwrap();
+    let share = no_block(&mut net.miner(VICTIM, 3), &work);
+    let sent: Value = call(
+        net.node,
+        "submitblock",
+        json!({ "block": Hex(one.clone()) }),
+    )
+    .unwrap();
+    assert_eq!(sent["status"], "active");
+    forged.block(job, &one);
+    let (two, height) = operators_block(net.node, &mark);
+    forged.job(&Block::decode(&two).unwrap(), 0, height);
+    // So far, nobody but the victim can know better.
+    assert_eq!(forged.audit(net.node).faults, [""; 0]);
+
+    let mut again = block;
+    let later = again.header.timestamp.get() + 1;
+    again.header.timestamp = Timestamp::new(later).unwrap();
+    forged.job(&again, 0, 1);
+    let miner = forged.number(VICTIM);
+    let tail = std::array::from_fn(|i| share[16 + i]);
+    let late = Entry::Share(job, miner, Hex(tail));
+    assert_eq!(forged.ledger.apply(&late), Err(Fault::Stale));
 }
 
 /// A node at which a share comes in while the pool has its next job checked.

@@ -279,9 +279,10 @@ pub fn audit(
     }
 
     // Every block in the chain that solves one of the jobs must be in the log. From the first job
-    // on, no other may name it, also where this log has no job.
+    // on, no other may name it, also where this log has no job. A log without any job is compared
+    // with the whole chain: a pool could show only the first line.
     let first = ledger.jobs().iter().map(|job| job.height).min();
-    for height in first.into_iter().flat_map(|first| first..=height) {
+    for height in first.unwrap_or(1)..=height {
         if let Some(block) = chain.block(height)? {
             if book.found().iter().any(|found| found.id == block.id) {
                 continue;

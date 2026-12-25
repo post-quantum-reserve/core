@@ -70,7 +70,7 @@ pub enum Fault {
     BadJob,
     /// The level is above the pool's limit, or too high for the target.
     Level,
-    /// Newer jobs have replaced this one, or the newest one has another parent.
+    /// Newer jobs have replaced this one, or one of them has another parent.
     Stale,
     Repeated,
     /// The hash is above the share target.
@@ -222,8 +222,12 @@ impl Ledger {
         tail: &Tail,
     ) -> Result<(BlockHeader, bool), Fault> {
         let found = self.jobs.get(job as usize).ok_or(Fault::UnknownJob)?;
-        let newest = self.jobs.last().map(|job| job.header.prev_hash);
-        if job as usize + LIVE_JOBS < self.jobs.len() || newest != Some(found.header.prev_hash) {
+        // A job on another block ends all jobs before it for good, also if a later one is on the old
+        // block again. A pool could otherwise keep shares back for many blocks, give out jobs that do
+        // not count them, and write them down later.
+        let newer = &self.jobs[job as usize + 1..];
+        let parent = found.header.prev_hash;
+        if newer.len() >= LIVE_JOBS || newer.iter().any(|job| job.header.prev_hash != parent) {
             return Err(Fault::Stale);
         }
         let level = level(tail);

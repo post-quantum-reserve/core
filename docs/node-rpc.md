@@ -75,7 +75,7 @@ A program that pays several miners at once, such as [`pqr-pool`](./mining-pool.m
 
 ### `checktemplate {block}`
 
-Gives `valid`: whether the block could follow the tip, by every rule except proof of work. It stores nothing. `false` does not say why. A block whose parent is not the tip any more is `false` too.
+Gives `valid`: whether the block could follow the tip, by every rule except proof of work. It does not look at the clock, so `submitblock` can still answer `too_early`. It stores nothing. `false` does not say why. A block whose parent is not the tip any more is `false` too.
 
 ### `submitblock {block}`
 

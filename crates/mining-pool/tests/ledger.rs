@@ -211,7 +211,8 @@ fn a_job_shows_its_payments() {
     assert_eq!(ledger.jobs()[1].paid, log);
 }
 
-/// Work for an old tip does not count.
+/// Work for an old tip does not count, also not after another job on that tip. A pool could otherwise
+/// keep shares back until many blocks were paid without them.
 #[test]
 fn a_new_parent_ends_the_older_jobs() {
     let mut ledger = ledger();
@@ -219,6 +220,11 @@ fn a_new_parent_ends_the_older_jobs() {
     ledger.apply(&job(&ledger, 1, 0, 1)).unwrap();
     ledger.apply(&job_on([7; 32], &ledger, 2, 0, 2)).unwrap();
     assert_eq!(ledger.apply(&share(0, tail)), Err(Fault::Stale));
+    ledger.apply(&job(&ledger, 3, 0, 1)).unwrap();
+    for number in [0, 1, 2] {
+        let old = share(number, tail);
+        assert_eq!(ledger.apply(&old), Err(Fault::Stale), "{number}");
+    }
 }
 
 /// A share counts for the 16 latest jobs, once, and up to the highest level of the rules.
