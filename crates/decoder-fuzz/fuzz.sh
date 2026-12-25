@@ -29,6 +29,7 @@ targets=(parts transaction block message)
 "$afl" afl build --release --locked -p decoder-fuzz --features afl --target-dir target/afl
 fuzzer=target/afl/release/decoder-fuzz-afl
 tool=target/afl/release/decoder-fuzz
+cmin=$(ls "$XDG_DATA_HOME"/afl.rs/rustc-*/afl.rs-0.18.2/afl/bin/afl-cmin.awk)
 # Instrumented programs also run without the fuzzer.
 "$tool" seeds "$dir/corpus"
 
@@ -66,9 +67,15 @@ for i in "${!targets[@]}"; do
       failed=1
     fi
   done
-  # Keeps the smallest set of inputs that reaches the same code.
-  "$afl" afl cmin -i "$found/queue" -o "$dir/out/$target/smallest" -t 1000 -m 512 \
-    -- "$fuzzer" "$target" > "$dir/out/$target.cmin.log" 2>&1
+  # Keeps the smallest set of inputs that reaches the same code. Not with `cargo afl cmin`: the
+  # Python script behind it keeps nothing in 4.40c and still says that all went well. The bash one
+  # is 20 times slower.
+  AFL_PATH=$(dirname "$cmin") "$cmin" -i "$found/queue" -o "$dir/out/$target/smallest" -t 1000 -m 512 \
+    -- "$PWD/$fuzzer" "$target" > "$dir/out/$target.cmin.log" 2>&1
+  if [ -z "$(ls "$dir/out/$target/smallest")" ]; then
+    echo "error: no input of $target was kept" >&2
+    exit 1
+  fi
   rm -rf "${dir:?}/corpus/$target"
   mv "$dir/out/$target/smallest" "$dir/corpus/$target"
 done
