@@ -30,6 +30,7 @@ private fun MainActivity.held(txid: String): Unit = page {
             saveEvidence(unhex(s.getString("proposal")), s, "tampering")
         }
     }
+    remindersOff(this)
     text("You confirmed this payment ${Ui.time(a.getLong("confirmed_at"))}. Nothing has been shown to the signer.")
     if (decision == "WAIT") {
         text(

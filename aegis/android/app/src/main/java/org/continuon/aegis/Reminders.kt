@@ -32,6 +32,13 @@ object Reminders {
     // payments never match each other, whatever their request codes.
     private fun key(txid: String, slot: String): Uri = Uri.fromParts("aegis-hold", txid, slot)
 
+    /** Whether Android shows this app's reminders: the permission, the app's
+     * own switch, and the switch of the reminders' channel once it exists. */
+    fun on(context: Context): Boolean {
+        val nm = context.getSystemService(NotificationManager::class.java)!!
+        return nm.areNotificationsEnabled() && nm.getNotificationChannel(CHANNEL)?.importance != NotificationManager.IMPORTANCE_NONE
+    }
+
     /** Schedule every reminder still ahead for every held payment. */
     fun scheduleAll(context: Context) {
         if (!Aegis.init(context)) return

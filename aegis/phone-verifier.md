@@ -365,7 +365,7 @@ The addresses in a report still link the owner's coins, and a P2TR address conta
 | --- | --- |
 | Malware with full control of the computer, including the wallet app and the USB link | Yes. The main case. |
 | A tampered wallet web page (Suite web) | Later, advisory only (§3.3). Version 1 does not serve Suite. |
-| Malware on the phone without root or system privileges | Partly. Hardware-keystore sealing (§4.2) and OS sandboxing apply. |
+| Malware on the phone without root or system privileges | Partly. Hardware-keystore sealing (§4.2) and OS sandboxing apply. An app that draws over others could cover an address or amount with its own text. On Android 12 and later, Aegis has the system hide such windows. On Android 11 it can only refuse touches while it is covered, so text drawn after the last touch is not noticed. |
 | Full compromise of the phone OS | No. It can change what the screen shows and what the app stores. The recipient and amount on the signer's own screen are the only check left, and an honest computer does not add one for a payment created on the phone (§3.5). |
 | Compromise of both phone and computer | No. |
 | A compromised, counterfeit or faulty hardware wallet, including one that leaks its seed through the signatures it makes | No. The phone checks that a signature is valid. It cannot see how the signer chose its secret numbers (§3.4). |

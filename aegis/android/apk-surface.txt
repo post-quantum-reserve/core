@@ -20,6 +20,7 @@ manifest manifest/uses-permission name="android.permission.CAMERA"
 manifest manifest/uses-permission name="android.permission.USE_BIOMETRIC"
 manifest manifest/uses-permission name="android.permission.POST_NOTIFICATIONS"
 manifest manifest/uses-permission name="android.permission.RECEIVE_BOOT_COMPLETED"
+manifest manifest/uses-permission name="android.permission.HIDE_OVERLAY_WINDOWS"
 manifest manifest/uses-feature name="android.hardware.camera.any" required=true
 manifest manifest/uses-feature name="android.hardware.usb.host" required=false
 manifest manifest/application theme=@0x01030238 label="Aegis" icon=@0x01080093 allowBackup=false extractNativeLibs=false fullBackupContent=false dataExtractionRules=@0x7f010000
