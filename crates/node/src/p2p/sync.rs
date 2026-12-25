@@ -495,24 +495,27 @@ impl<R: HeaderRules> HeaderSync<R> {
         self.first_sync
     }
 
-    /// The first sync has ended: every block of the chosen chain is connected. Announces the last one,
-    /// because this node may have made it or got it since it caught up.
+    /// The first sync has ended: every block of the chosen chain is connected.
     pub fn first_sync_done(&mut self) {
         self.first_sync = false;
-        if !std::mem::replace(&mut self.serving, true) {
-            let tip = self.tree.active();
-            if let Some(header) = self
-                .tree
-                .header(&tip)
-                .filter(|_| tip != self.tree.genesis().id)
-            {
-                self.announced = header.prev_hash;
-                self.announce();
-            }
-        }
+        self.start_serving();
         // A node that starts with a recent chain asks all its outbound peers at once.
         if self.phase == Phase::First && self.syncs.is_empty() {
             self.phase = Phase::Done;
+        }
+    }
+
+    /// From now on this node answers and announces. Announces its last block, because it may have
+    /// made it or got it since it caught up.
+    fn start_serving(&mut self) {
+        if std::mem::replace(&mut self.serving, true) {
+            return;
+        }
+        let tip = self.tree.active();
+        let header = self.tree.header(&tip);
+        if let Some(header) = header.filter(|_| tip != self.tree.genesis().id) {
+            self.announced = header.prev_hash;
+            self.announce();
         }
     }
 
@@ -601,7 +604,7 @@ impl<R: HeaderRules> HeaderSync<R> {
         }
         if self.is_alone(now) {
             // Otherwise the first nodes of a network would wait for each other.
-            self.serving = true;
+            self.start_serving();
         }
         let bytes = self
             .height_bound(now)
