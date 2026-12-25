@@ -30,6 +30,7 @@ pub struct UtxoEntry {
     pub is_coinbase: bool,
 }
 
+/// The unspent outputs. The map's order is random, so sort by `OutPoint` before writing or hashing it.
 pub type Utxo = HashMap<OutPoint, UtxoEntry>;
 
 /// The network and the two primitives that the rules use.
@@ -41,7 +42,8 @@ pub struct Env<H, V> {
     pub genesis_id: Hash32,
 }
 
-/// Why a block is invalid.
+/// Why a block is invalid. A block that breaks several rules may break another one first in the
+/// Lean rules, which only say whether a block is valid. The reason is for diagnostics.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SpendError {
     /// The block is empty or does not start with a coinbase.

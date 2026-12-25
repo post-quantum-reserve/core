@@ -233,6 +233,25 @@ class CheckReviewPassesCategoryTests(unittest.TestCase):
         self.assertEqual(result["state"], "failure")
         self.assertIn("maintainer-reviewed gate files: no counted pass from a maintainer", result["description"])
 
+    def test_aegis_release_gate_requires_maintainer_pass(self) -> None:
+        for path, needed in (("scripts/aegis_release_gate.py", True), ("aegis/android/security-review.json", True),
+                             ("aegis/android/network-test/drive.py", True), ("scripts/test_aegis_release_gate.py", False),
+                             ("aegis/android/README.md", False)):
+            with self.subTest(path=path):
+                result = check_review_passes.evaluate(_FakeGitHub([path]), "post-quantum-reserve/core", 1)
+                self.assertFalse(result["touches_g1"])
+                self.assertEqual((result["in_category"], result["needs_maintainer"]), (needed, needed))
+        # Every script and list that the workflow's own steps name is covered, and none is stale.
+        workflow = (REPO_ROOT / ".github/workflows/aegis-release-gate.yml").read_text(encoding="utf-8").split("\njobs:", 1)[1]
+        used = set(re.findall(r"\b(?:scripts|aegis/android)/[\w./-]+\.(?:py|sh)\b", workflow)) - {"aegis/android/gradle.sh"}
+        self.assertGreaterEqual(len(used), 6)
+        for path in used:
+            self.assertTrue(check_review_passes.matches(path, check_review_passes.AEGIS_GATE_GLOBS), path)
+        rules = (REPO_ROOT / "AGENTS.md").read_text(encoding="utf-8").split("Multi-Pass Review", 1)[1].split("\n8. ", 1)[0]
+        for glob in check_review_passes.AEGIS_GATE_GLOBS:
+            self.assertIn(f"`{glob.removesuffix('*')}`", rules)
+            self.assertTrue(list(REPO_ROOT.glob(glob)), glob)
+
     @staticmethod
     def _licence_gate() -> tuple[str, str, str]:
         workflow = (REPO_ROOT / ".github/workflows/aegis-android.yml").read_text(encoding="utf-8")
@@ -369,7 +388,7 @@ class CheckReviewPassesCategoryTests(unittest.TestCase):
         # a workflow gate trusts, so a typo or stale path cannot sit there.
         _, _, gate = self._licence_gate()
         gate_inputs = set(re.findall(r"^\s*(?:checker|table)=(\S+)$", gate, re.M))
-        self.assertEqual(set(check_review_passes.MAINTAINER_PASS_GLOBS), checkers | gate_inputs)
+        self.assertEqual(set(check_review_passes.MAINTAINER_PASS_GLOBS), checkers | gate_inputs | set(check_review_passes.AEGIS_GATE_GLOBS))
         self.assertIn("public-api-checker-approved", g3d)
         agents = (REPO_ROOT / "AGENTS.md").read_text(encoding="utf-8")
         section = agents.split("Gate G3d", 1)[1].split("\n---", 1)[0]

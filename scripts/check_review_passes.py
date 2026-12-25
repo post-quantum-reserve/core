@@ -58,10 +58,20 @@ G1_GLOBS = [
     "scripts/test_spec_manifest.py",
 ]
 
+# What the Aegis release gate trusts: its checks, and the lists that say what a
+# person has reviewed (aegis/android/README.md, "Safety gate").
+AEGIS_GATE_GLOBS = [
+    "scripts/aegis_apk_surface.py", "scripts/aegis_release_gate.py", "scripts/verify_aegis_apk.py",
+    "aegis/android/apk-surface.txt", "aegis/android/accepted-findings.json", "aegis/android/security-review.json",
+    "aegis/android/make-candidate.sh", "aegis/android/mobsf.sh", "aegis/android/shipped-crates.sh",
+    "aegis/android/network-test/*",
+]
+
 # Paths that put a PR in the §1.7 multi-pass category, besides every G1-locked path except the ledger.
 # Consensus-rule changes in crates/ cannot be detected from paths; maintainers add the
 # `multi-pass-review` label.
 CATEGORY_GLOBS = [
+    *AEGIS_GATE_GLOBS,
     "ARCHITECTURE.md", "AGENTS.md", "CLAUDE.md", "REVIEW.md", "LESSONS.md", "CONTRIBUTING.md",
     ".agents/skills/*", ".claude/skills/*", "lessons/*", "scripts/repo_lint.py",
     "scripts/lesson_id.py", "scripts/check_review_passes.py", "scripts/check_learning_rollout.py",
@@ -77,7 +87,9 @@ CATEGORY_LABEL = "multi-pass-review"
 # licence checker, and the maintainer labels that run a PR's own copy are not bound
 # to a commit (AGENTS.md §2 G3d for the first, §1.7 for the second). The Gradle licence table is where build-only
 # licence exceptions are granted, so the maintainer reviews every change to it.
+# The Aegis release gate runs the PR's own copies, so for it this pass is the only check.
 MAINTAINER_PASS_GLOBS = [
+    *AEGIS_GATE_GLOBS,
     "scripts/public_api.py", "scripts/check_gradle_licences.py", "aegis/android/gradle-licences.json",
 ]
 
