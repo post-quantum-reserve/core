@@ -153,7 +153,10 @@ fn reason(name: &str) -> SpendError {
         "two coinbases" | "coinbase after a valid spend" | "coinbase before a valid spend" => {
             ExtraCoinbase
         }
-        "same input twice in one spend" | "same input in two spends" => DuplicateInput,
+        "same input twice in one spend"
+        | "same input in two spends"
+        | "output of the same block in two spends"
+        | "output of the same block twice in one spend" => DuplicateInput,
         "missing input"
         | "input 0 missing"
         | "input 1 missing"
@@ -225,7 +228,7 @@ fn spend_blocks_match_lean() {
     let parent = utxo(vectors.get("spend_utxo"));
 
     let rows = vectors.get("spend_blocks").arr();
-    assert_eq!(rows.len(), 88);
+    assert_eq!(rows.len(), 91);
     for row in rows {
         let name = row.get("name").str();
         let txs: Vec<_> = row.get("txs").arr().iter().map(transaction).collect();
