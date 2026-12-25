@@ -128,6 +128,7 @@ pub fn asert_next_target(anchor: &U256, height_delta: u64, time_delta: i64) -> O
 #[cfg(kani)]
 mod kani_proofs {
     use super::*;
+    use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
     /// Spec §3.3 `canonicalNBits`, written out per exponent instead of as a round trip.
     #[kani::proof]
@@ -211,7 +212,7 @@ mod kani_proofs {
     /// `n` half-lives late multiply the target by `2^n` and `n` early divide it, before clamping.
     ///
     /// Bounded: any anchor, but only the listed whole half-lives, where the cubic is exactly 1.
-    /// In between, the rounding and the cubic are checked only by the Lean vectors and `ruint`.
+    /// For times in between, see `asert_between_half_lives_scales_and_rounds_down`.
     #[kani::proof]
     #[kani::unwind(33)]
     fn asert_whole_half_lives_are_shifts() {
@@ -228,6 +229,87 @@ mod kani_proofs {
             let early = anchor.shr(n).max(MIN_TARGET);
             let next = asert_next_target(&anchor, 1_440 * u64::from(n), 0);
             assert_eq!(next, Some(early));
+        }
+    }
+
+    /// The anchor and the factor that the next product must have (factor 0: it must be the shift),
+    /// and the product that `any_product` gave, low limb first.
+    static ANCHOR: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+    static FACTOR: AtomicU64 = AtomicU64::new(0);
+    static PRODUCT: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
+
+    /// Stands in for `mul_wide`, whose exact product is too hard for the solver here.
+    ///
+    /// The first call must be `anchor * factor`, and the answer is any number below `2^269`, so
+    /// also the true product. The second must be a product by a power of two, which is a shift.
+    /// `u256.rs` proves both kinds of product for `mul_wide` itself.
+    fn any_product(x: &U256, y: &U256) -> (U256, U256) {
+        let factor = FACTOR.swap(0, Relaxed);
+        if factor != 0 {
+            for i in 0..4 {
+                assert!(x.0[i] == ANCHOR[i].load(Relaxed));
+                assert!(y.0[i] == if i == 0 { factor } else { 0 });
+            }
+            let product: [u64; 5] = kani::any();
+            kani::assume(product[4] < 1 << 13);
+            for i in 0..5 {
+                PRODUCT[i].store(product[i], Relaxed);
+            }
+            let [a, b, c, d, e] = product;
+            return (U256([e, 0, 0, 0]), U256([a, b, c, d]));
+        }
+        let mut n = 0;
+        for i in 0..4 {
+            if y.0[i] != 0 {
+                n = 64 * i as u32 + y.0[i].trailing_zeros();
+            }
+        }
+        assert!(*y == U256::ONE.shl(n));
+        (x.shr(256 - n), x.shl(n))
+    }
+
+    /// Between half-lives the target is `floor(floor(anchor * factor / 2^16) * 2^q)`, then clamped,
+    /// where the drift is `q` half-lives and `r` seconds, and `r >= 0`.
+    ///
+    /// Bounded: any anchor, but only the listed drifts, because the cubic is too hard for the
+    /// solver when the drift is free. The test `every_second_of_four_half_lives` runs it on every
+    /// `r` instead. The factors were computed from spec §3.3.1 with Python integers. The positive
+    /// `q` are shifts that `mul_wide_by_power_of_two_is_a_shift` covers.
+    #[kani::proof]
+    #[kani::unwind(33)]
+    #[kani::stub(U256::mul_wide, any_product)]
+    fn asert_between_half_lives_scales_and_rounds_down() {
+        let anchor = U256(kani::any());
+        kani::assume(anchor >= MIN_TARGET && anchor <= MAX_TARGET);
+        for i in 0..4 {
+            ANCHOR[i].store(anchor.0[i], Relaxed);
+        }
+        for (q, r, factor) in [
+            (0, 3, 65_537),
+            (0, 86_400, 92_674),
+            (0, 172_799, 131_071),
+            (-1, 172_799, 131_071), // one second early
+            (-1, 57_600, 82_567),
+            (-3, 115_200, 104_032),
+            (-252, 12_345, 68_869),
+            (1, 43_200, 77_938),
+            (101, 115_200, 104_032),
+            (229, 100_000, 97_872),
+        ] {
+            FACTOR.store(factor, Relaxed);
+            let next = asert_next_target(&anchor, 0, q * 172_800 + r);
+            assert!(FACTOR.load(Relaxed) == 0, "the anchor was never scaled");
+            let part =
+                |i: usize| PRODUCT[i].load(Relaxed) >> 16 | PRODUCT[i + 1].load(Relaxed) << 48;
+            let scaled = U256([part(0), part(1), part(2), part(3)]);
+            let expected = if q < 0 {
+                scaled.shr(-q as u32)
+            } else if scaled.shr(256 - q as u32) == U256::ZERO {
+                scaled.shl(q as u32)
+            } else {
+                MAX_TARGET
+            };
+            assert!(next == Some(expected.min(MAX_TARGET).max(MIN_TARGET)));
         }
     }
 }
@@ -595,5 +677,29 @@ mod tests {
             asert_next_target(&MAX_TARGET, u64::MAX, i64::MIN),
             Some(MIN_TARGET)
         );
+    }
+
+    /// Every drift from two half-lives early up to two late, second by second.
+    ///
+    /// The factor depends only on the seconds into the half-life, so this runs the cubic on every
+    /// input it can get. With the anchor `2^64`, no bit of the factor is shifted out.
+    #[test]
+    fn every_second_of_four_half_lives() {
+        let anchor = pow2(64);
+        for q in -2i64..2 {
+            for r in 0..172_800i64 {
+                // The cubic of spec §3.3.1 in u64, in Horner form: its largest sum is below 2^64.
+                let f = r as u64 * 65_536 / 172_800;
+                let sum = ((5_127 * f + 971_821_376) * f + 195_766_423_245_049) * f + (1 << 47);
+                let factor = 65_536 + (sum >> 48);
+                let expected = U256([factor << (48 + q), factor >> (16 - q), 0, 0]);
+                // Two half-lives early is 2,880 blocks ahead of the clock.
+                let next = asert_next_target(&anchor, 2_880, (q + 2) * 172_800 + r);
+                assert_eq!(next, Some(expected), "q = {q}, r = {r}");
+                // The cubic stands for 2^(r / H). The two differ by less than 0.02%.
+                let ideal = 65_536.0 * (r as f64 / 172_800.0).exp2();
+                assert!((factor as f64 / ideal - 1.0).abs() < 2e-4, "r = {r}");
+            }
+        }
     }
 }

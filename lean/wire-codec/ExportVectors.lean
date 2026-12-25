@@ -511,8 +511,16 @@ def blockInputs (b : Block) : List HashInput :=
 def allInputs : List HashInput :=
   ([G0, G1, G2, orderA, orderB, threeTxBlock].flatMap blockInputs ++ idLists.flatMap rootInputs ++
     [S1, signedB].flatMap (SignedSpend.hashInputs H) ++
-    ([.powOuter (ramp 0x10), .lock (.singleSig .sha2_128s witA.pubkey),
+    powInputs H (fun _ => ramp 0x10) sampleHeader ++ powInputs H (fun _ => fill 0xb3) edgeHeader ++
+    ([.lock (.singleSig .sha2_128s witA.pubkey),
       .lock (.singleSig .shake_128s witA.pubkey)] : List HashInput)).eraseDups
+
+/-- A `pow_hash` row. Lean has no `BLAKE3`, and the spec leaves it arbitrary, so
+the row fixes its output as `inner`: the digest is `powHash` with `B` the
+constant `inner`. The replay passes the same constant as `BLAKE3`. -/
+def powRow (h : BlockHeader) (inner : Hash32) : String :=
+  obj [("header", headerJson h), ("inner", hash inner),
+    ("context", hash (hashInput H (powContextOf h))), ("digest", hash (powHash H (fun _ => inner) h))]
 
 def main : IO Unit := do
   unless boundaryMismatches.isEmpty do
@@ -521,7 +529,7 @@ def main : IO Unit := do
     ("byte_sweep", sweeps), ("blocks", blockIdRows), ("roots", rootRows),
     ("signed", [signedRow "S-1" S1, signedRow "distinct fields" signedB]),
     ("locks", [lockRow .sha2_128s witA.pubkey, lockRow .shake_128s witA.pubkey]),
-    ("pow_outer", [obj [("inner", hash (ramp 0x10)), ("digest", hash (hashInput H (.powOuter (ramp 0x10))))]]),
+    ("pow", [powRow sampleHeader (ramp 0x10), powRow edgeHeader (fill 0xb3)]),
     ("hashes", allInputs.map fun x => obj [("input", hex x.bytes), ("digest", hash (hashInput H x))])]
   IO.println (lbrace ++ "\n  " ++ ",\n  ".intercalate (tables.map fun (k, rows) => str k ++ ": " ++ table rows) ++
     "\n" ++ rbrace)

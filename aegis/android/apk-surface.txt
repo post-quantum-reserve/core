@@ -1,0 +1,625 @@
+# What the release APK can reach. Written by scripts/aegis_apk_surface.py --bless; review every change.
+file AndroidManifest.xml
+file META-INF/com/android/build/gradle/app-metadata.properties
+file kotlin-tooling-metadata.json
+file kotlin/annotation/annotation.kotlin_builtins
+file kotlin/collections/collections.kotlin_builtins
+file kotlin/coroutines/coroutines.kotlin_builtins
+file kotlin/internal/internal.kotlin_builtins
+file kotlin/kotlin.kotlin_builtins
+file kotlin/ranges/ranges.kotlin_builtins
+file kotlin/reflect/reflect.kotlin_builtins
+file lib/arm64-v8a/libaegis_jni.so
+file lib/x86_64/libaegis_jni.so
+file res/4j.xml
+file resources.arsc
+manifest manifest compileSdkVersion=35 compileSdkVersionCodename="15" package="org.continuon.aegis" platformBuildVersionCode=35 platformBuildVersionName=15
+manifest manifest/uses-sdk minSdkVersion=30 targetSdkVersion=35
+manifest manifest/uses-permission name="android.permission.INTERNET"
+manifest manifest/uses-permission name="android.permission.CAMERA"
+manifest manifest/uses-permission name="android.permission.USE_BIOMETRIC"
+manifest manifest/uses-permission name="android.permission.POST_NOTIFICATIONS"
+manifest manifest/uses-permission name="android.permission.RECEIVE_BOOT_COMPLETED"
+manifest manifest/uses-feature name="android.hardware.camera.any" required=true
+manifest manifest/uses-feature name="android.hardware.usb.host" required=false
+manifest manifest/application theme=@0x01030238 label="Aegis" icon=@0x01080093 allowBackup=false extractNativeLibs=false fullBackupContent=false dataExtractionRules=@0x7f010000
+manifest manifest/application/activity name="org.continuon.aegis.MainActivity" exported=true launchMode=2
+manifest manifest/application/activity/intent-filter
+manifest manifest/application/activity/intent-filter/action name="android.intent.action.MAIN"
+manifest manifest/application/activity/intent-filter/category name="android.intent.category.LAUNCHER"
+manifest manifest/application/receiver name="org.continuon.aegis.HoldReceiver" exported=false
+manifest manifest/application/receiver/intent-filter
+manifest manifest/application/receiver/intent-filter/action name="android.intent.action.BOOT_COMPLETED"
+manifest manifest/application/receiver/intent-filter/action name="android.intent.action.MY_PACKAGE_REPLACED"
+res/4j.xml data-extraction-rules
+res/4j.xml data-extraction-rules/cloud-backup
+res/4j.xml data-extraction-rules/cloud-backup/exclude domain="root"
+res/4j.xml data-extraction-rules/cloud-backup/exclude domain="file"
+res/4j.xml data-extraction-rules/cloud-backup/exclude domain="database"
+res/4j.xml data-extraction-rules/cloud-backup/exclude domain="sharedpref"
+res/4j.xml data-extraction-rules/cloud-backup/exclude domain="external"
+res/4j.xml data-extraction-rules/device-transfer
+res/4j.xml data-extraction-rules/device-transfer/exclude domain="root"
+res/4j.xml data-extraction-rules/device-transfer/exclude domain="file"
+res/4j.xml data-extraction-rules/device-transfer/exclude domain="database"
+res/4j.xml data-extraction-rules/device-transfer/exclude domain="sharedpref"
+res/4j.xml data-extraction-rules/device-transfer/exclude domain="external"
+class android.app.Activity
+class android.app.AlarmManager
+class android.app.AlertDialog
+class android.app.AlertDialog$Builder
+class android.app.Notification
+class android.app.Notification$Action
+class android.app.Notification$Action$Builder
+class android.app.Notification$BigTextStyle
+class android.app.Notification$Builder
+class android.app.Notification$Style
+class android.app.NotificationChannel
+class android.app.NotificationManager
+class android.app.PendingIntent
+class android.content.BroadcastReceiver
+class android.content.ClipData
+class android.content.ClipboardManager
+class android.content.ContentResolver
+class android.content.Context
+class android.content.DialogInterface
+class android.content.DialogInterface$OnClickListener
+class android.content.Intent
+class android.content.IntentFilter
+class android.content.pm.ApplicationInfo
+class android.content.res.Resources
+class android.graphics.Bitmap
+class android.graphics.Bitmap$Config
+class android.graphics.Color
+class android.graphics.SurfaceTexture
+class android.graphics.Typeface
+class android.graphics.drawable.Drawable
+class android.graphics.drawable.Icon
+class android.hardware.biometrics.BiometricPrompt
+class android.hardware.biometrics.BiometricPrompt$AuthenticationCallback
+class android.hardware.biometrics.BiometricPrompt$AuthenticationResult
+class android.hardware.biometrics.BiometricPrompt$Builder
+class android.hardware.biometrics.BiometricPrompt$CryptoObject
+class android.hardware.camera2.CameraCaptureSession
+class android.hardware.camera2.CameraCaptureSession$CaptureCallback
+class android.hardware.camera2.CameraCaptureSession$StateCallback
+class android.hardware.camera2.CameraCharacteristics
+class android.hardware.camera2.CameraCharacteristics$Key
+class android.hardware.camera2.CameraDevice
+class android.hardware.camera2.CameraDevice$StateCallback
+class android.hardware.camera2.CameraManager
+class android.hardware.camera2.CaptureRequest
+class android.hardware.camera2.CaptureRequest$Builder
+class android.hardware.camera2.CaptureRequest$Key
+class android.hardware.camera2.params.OutputConfiguration
+class android.hardware.camera2.params.SessionConfiguration
+class android.hardware.camera2.params.StreamConfigurationMap
+class android.hardware.usb.UsbDevice
+class android.hardware.usb.UsbDeviceConnection
+class android.hardware.usb.UsbEndpoint
+class android.hardware.usb.UsbInterface
+class android.hardware.usb.UsbManager
+class android.hardware.usb.UsbRequest
+class android.media.Image
+class android.media.Image$Plane
+class android.media.ImageReader
+class android.media.ImageReader$OnImageAvailableListener
+class android.net.Uri
+class android.os.Build$VERSION
+class android.os.Bundle
+class android.os.CancellationSignal
+class android.os.Handler
+class android.os.HandlerThread
+class android.os.Looper
+class android.os.Parcelable
+class android.os.SystemClock
+class android.security.keystore.KeyGenParameterSpec
+class android.security.keystore.KeyGenParameterSpec$Builder
+class android.security.keystore.StrongBoxUnavailableException
+class android.system.Os
+class android.system.OsConstants
+class android.text.Editable
+class android.util.AtomicFile
+class android.util.Base64
+class android.util.DisplayMetrics
+class android.util.Size
+class android.view.Surface
+class android.view.TextureView
+class android.view.TextureView$SurfaceTextureListener
+class android.view.View
+class android.view.View$OnClickListener
+class android.view.ViewGroup$LayoutParams
+class android.view.Window
+class android.widget.Button
+class android.widget.CheckBox
+class android.widget.EditText
+class android.widget.ImageView
+class android.widget.LinearLayout
+class android.widget.LinearLayout$LayoutParams
+class android.widget.ScrollView
+class android.widget.TextView
+class android.widget.Toast
+class dalvik.annotation.AnnotationDefault
+class dalvik.annotation.EnclosingClass
+class dalvik.annotation.EnclosingMethod
+class dalvik.annotation.InnerClass
+class dalvik.annotation.MemberClasses
+class dalvik.annotation.Signature
+class dalvik.annotation.SourceDebugExtension
+class dalvik.annotation.Throws
+class java.io.ObjectInput
+class java.io.ObjectOutput
+class java.io.ObjectStreamException
+class java.lang.ClassLoader
+class java.lang.System
+class java.lang.reflect.Array
+class java.lang.reflect.Constructor
+class java.lang.reflect.Field
+class java.lang.reflect.GenericArrayType
+class java.lang.reflect.GenericDeclaration
+class java.lang.reflect.Method
+class java.lang.reflect.Modifier
+class java.lang.reflect.ParameterizedType
+class java.lang.reflect.Type
+class java.lang.reflect.TypeVariable
+class java.lang.reflect.WildcardType
+class java.net.InetAddress
+class java.net.InetSocketAddress
+class java.net.Socket
+class java.net.SocketAddress
+class java.net.URI
+class java.net.URL
+class java.net.URLDecoder
+class java.security.Key
+class java.security.KeyPair
+class java.security.KeyPairGenerator
+class java.security.KeyStore
+class java.security.KeyStore$LoadStoreParameter
+class java.security.MessageDigest
+class java.security.PrivateKey
+class java.security.PublicKey
+class java.security.SecureRandom
+class java.security.Signature
+class java.security.cert.Certificate
+class java.security.cert.CertificateException
+class java.security.cert.X509Certificate
+class java.security.spec.AlgorithmParameterSpec
+class java.security.spec.ECGenParameterSpec
+class javax.crypto.Cipher
+class javax.crypto.KeyGenerator
+class javax.crypto.SecretKey
+class javax.crypto.spec.GCMParameterSpec
+class javax.crypto.spec.SecretKeySpec
+class javax.net.ssl.KeyManager
+class javax.net.ssl.SSLContext
+class javax.net.ssl.SSLException
+class javax.net.ssl.SSLParameters
+class javax.net.ssl.SSLSocket
+class javax.net.ssl.SSLSocketFactory
+class javax.net.ssl.TrustManager
+class javax.net.ssl.X509TrustManager
+class org.json.JSONArray
+class org.json.JSONException
+class org.json.JSONObject
+method android.app.Activity.<init>
+method android.app.Activity.onActivityResult
+method android.app.Activity.onBackPressed
+method android.app.Activity.onCreate
+method android.app.Activity.onDestroy
+method android.app.Activity.onPause
+method android.app.Activity.onRequestPermissionsResult
+method android.app.Activity.onResume
+method android.content.ContentResolver.openInputStream
+method android.content.ContentResolver.openOutputStream
+method android.content.Context.getApplicationContext
+method android.content.Context.getFilesDir
+method android.content.Context.getPackageName
+method android.content.Context.getResources
+method android.content.Context.getSystemService
+method android.content.Context.registerReceiver
+method android.content.Context.unregisterReceiver
+method android.system.Os.close
+method android.system.Os.fsync
+method android.system.Os.open
+method inherited.checkSelfPermission
+method inherited.getApplicationContext
+method inherited.getApplicationInfo
+method inherited.getContentResolver
+method inherited.getLastNonConfigurationInstance
+method inherited.getMainExecutor
+method inherited.getSystemService
+method inherited.getWindow
+method inherited.hashCode
+method inherited.isChangingConfigurations
+method inherited.isDestroyed
+method inherited.isFinishing
+method inherited.ordinal
+method inherited.requestPermissions
+method inherited.setContentView
+method inherited.startActivity
+method inherited.startActivityForResult
+method java.lang.Class.forName
+method java.lang.Class.getAnnotation
+method java.lang.Class.getCanonicalName
+method java.lang.Class.getClassLoader
+method java.lang.Class.getComponentType
+method java.lang.Class.getDeclaredField
+method java.lang.Class.getDeclaredMethod
+method java.lang.Class.getDeclaringClass
+method java.lang.Class.getEnclosingConstructor
+method java.lang.Class.getEnclosingMethod
+method java.lang.Class.getEnumConstants
+method java.lang.Class.getField
+method java.lang.Class.getGenericInterfaces
+method java.lang.Class.getMethods
+method java.lang.Class.getModifiers
+method java.lang.Class.getName
+method java.lang.Class.getSimpleName
+method java.lang.Class.getTypeParameters
+method java.lang.Class.hashCode
+method java.lang.Class.isAnonymousClass
+method java.lang.Class.isArray
+method java.lang.Class.isAssignableFrom
+method java.lang.Class.isInstance
+method java.lang.Class.isLocalClass
+method java.lang.Class.isPrimitive
+method java.lang.Class.newInstance
+method java.lang.Class.toString
+method java.lang.ClassLoader.loadClass
+method java.lang.System.arraycopy
+method java.lang.System.currentTimeMillis
+method java.lang.System.exit
+method java.lang.System.getProperty
+method java.lang.System.loadLibrary
+method java.lang.System.nanoTime
+package com.google.zxing 291 classes
+package kotlin 115 classes
+package kotlin.annotation 6 classes
+package kotlin.collections 133 classes
+package kotlin.collections.builders 23 classes
+package kotlin.collections.jdk8 1 classes
+package kotlin.collections.unsigned 11 classes
+package kotlin.comparisons 23 classes
+package kotlin.concurrent 6 classes
+package kotlin.contracts 11 classes
+package kotlin.coroutines 24 classes
+package kotlin.coroutines.cancellation 1 classes
+package kotlin.coroutines.intrinsics 12 classes
+package kotlin.coroutines.jvm 16 classes
+package kotlin.enums 6 classes
+package kotlin.experimental 5 classes
+package kotlin.internal 20 classes
+package kotlin.internal.jdk7 2 classes
+package kotlin.internal.jdk8 2 classes
+package kotlin.io 38 classes
+package kotlin.io.encoding 10 classes
+package kotlin.io.path 33 classes
+package kotlin.jdk7 2 classes
+package kotlin.js 5 classes
+package kotlin.jvm 24 classes
+package kotlin.jvm.functions 24 classes
+package kotlin.jvm.internal 102 classes
+package kotlin.jvm.jdk8 1 classes
+package kotlin.jvm.optionals 1 classes
+package kotlin.math 5 classes
+package kotlin.properties 8 classes
+package kotlin.random 15 classes
+package kotlin.random.jdk8 1 classes
+package kotlin.ranges 42 classes
+package kotlin.reflect 57 classes
+package kotlin.sequences 85 classes
+package kotlin.streams.jdk8 6 classes
+package kotlin.system 2 classes
+package kotlin.text 81 classes
+package kotlin.text.jdk8 1 classes
+package kotlin.time 32 classes
+package kotlin.time.jdk8 1 classes
+package kotlin.uuid 8 classes
+package org.continuon.aegis
+package org.intellij.lang 25 classes
+package org.jetbrains.annotations 7 classes
+uses com.google.zxing java.lang.System.arraycopy
+uses com.google.zxing java.lang.System.currentTimeMillis
+uses com.google.zxing java.lang.System.getProperty
+uses com.google.zxing java.lang.reflect.Array
+uses com.google.zxing java.net.URI
+uses com.google.zxing java.net.URLDecoder
+uses kotlin.collections java.lang.Class.getComponentType
+uses kotlin.collections java.lang.Class.isInstance
+uses kotlin.collections java.lang.System.arraycopy
+uses kotlin.collections java.lang.reflect.Array
+uses kotlin.collections.builders java.io.ObjectInput
+uses kotlin.collections.builders java.io.ObjectOutput
+uses kotlin.coroutines.jvm java.lang.Class.getAnnotation
+uses kotlin.coroutines.jvm java.lang.Class.getClassLoader
+uses kotlin.coroutines.jvm java.lang.Class.getDeclaredField
+uses kotlin.coroutines.jvm java.lang.Class.getDeclaredMethod
+uses kotlin.coroutines.jvm java.lang.Class.getName
+uses kotlin.coroutines.jvm java.lang.ClassLoader.loadClass
+uses kotlin.coroutines.jvm java.lang.reflect.Field
+uses kotlin.coroutines.jvm java.lang.reflect.Method
+uses kotlin.enums java.lang.Class.getComponentType
+uses kotlin.enums java.lang.Class.getEnumConstants
+uses kotlin.internal java.lang.Class.getClassLoader
+uses kotlin.internal java.lang.Class.getMethods
+uses kotlin.internal java.lang.reflect.Method
+uses kotlin.internal.jdk7 java.lang.Class.forName
+uses kotlin.internal.jdk7 java.lang.Class.getField
+uses kotlin.internal.jdk7 java.lang.reflect.Field
+uses kotlin.internal.jdk8 java.lang.Class.forName
+uses kotlin.internal.jdk8 java.lang.Class.getField
+uses kotlin.internal.jdk8 java.lang.reflect.Field
+uses kotlin.io java.lang.System
+uses kotlin.io java.net.URL
+uses kotlin.jvm java.lang.Class.getComponentType
+uses kotlin.jvm java.lang.Class.getName
+uses kotlin.jvm java.lang.Class.isAssignableFrom
+uses kotlin.jvm java.lang.Class.isPrimitive
+uses kotlin.jvm.internal java.lang.Class.forName
+uses kotlin.jvm.internal java.lang.Class.getCanonicalName
+uses kotlin.jvm.internal java.lang.Class.getComponentType
+uses kotlin.jvm.internal java.lang.Class.getEnclosingConstructor
+uses kotlin.jvm.internal java.lang.Class.getEnclosingMethod
+uses kotlin.jvm.internal java.lang.Class.getGenericInterfaces
+uses kotlin.jvm.internal java.lang.Class.getName
+uses kotlin.jvm.internal java.lang.Class.getSimpleName
+uses kotlin.jvm.internal java.lang.Class.hashCode
+uses kotlin.jvm.internal java.lang.Class.isAnonymousClass
+uses kotlin.jvm.internal java.lang.Class.isArray
+uses kotlin.jvm.internal java.lang.Class.isInstance
+uses kotlin.jvm.internal java.lang.Class.isLocalClass
+uses kotlin.jvm.internal java.lang.Class.isPrimitive
+uses kotlin.jvm.internal java.lang.Class.newInstance
+uses kotlin.jvm.internal java.lang.Class.toString
+uses kotlin.jvm.internal java.lang.System.arraycopy
+uses kotlin.jvm.internal java.lang.reflect.Array
+uses kotlin.jvm.internal java.lang.reflect.Constructor
+uses kotlin.jvm.internal java.lang.reflect.Method
+uses kotlin.reflect java.lang.Class.getComponentType
+uses kotlin.reflect java.lang.Class.getDeclaringClass
+uses kotlin.reflect java.lang.Class.getModifiers
+uses kotlin.reflect java.lang.Class.getName
+uses kotlin.reflect java.lang.Class.getSimpleName
+uses kotlin.reflect java.lang.Class.getTypeParameters
+uses kotlin.reflect java.lang.Class.hashCode
+uses kotlin.reflect java.lang.Class.isArray
+uses kotlin.reflect java.lang.Class.isPrimitive
+uses kotlin.reflect java.lang.reflect.GenericArrayType
+uses kotlin.reflect java.lang.reflect.Modifier
+uses kotlin.reflect java.lang.reflect.ParameterizedType
+uses kotlin.reflect java.lang.reflect.Type
+uses kotlin.reflect java.lang.reflect.TypeVariable
+uses kotlin.reflect java.lang.reflect.WildcardType
+uses kotlin.sequences java.lang.Class.isInstance
+uses kotlin.system java.lang.System.currentTimeMillis
+uses kotlin.system java.lang.System.exit
+uses kotlin.system java.lang.System.nanoTime
+uses kotlin.text java.lang.System.getProperty
+uses kotlin.time java.lang.System.nanoTime
+uses kotlin.uuid java.security.SecureRandom
+uses org.continuon.aegis android.app.Activity
+uses org.continuon.aegis android.app.Activity.<init>
+uses org.continuon.aegis android.app.Activity.onActivityResult
+uses org.continuon.aegis android.app.Activity.onBackPressed
+uses org.continuon.aegis android.app.Activity.onCreate
+uses org.continuon.aegis android.app.Activity.onDestroy
+uses org.continuon.aegis android.app.Activity.onPause
+uses org.continuon.aegis android.app.Activity.onRequestPermissionsResult
+uses org.continuon.aegis android.app.Activity.onResume
+uses org.continuon.aegis android.app.AlarmManager
+uses org.continuon.aegis android.app.AlertDialog$Builder
+uses org.continuon.aegis android.app.Notification$Action$Builder
+uses org.continuon.aegis android.app.Notification$BigTextStyle
+uses org.continuon.aegis android.app.Notification$Builder
+uses org.continuon.aegis android.app.Notification$Style
+uses org.continuon.aegis android.app.NotificationChannel
+uses org.continuon.aegis android.app.NotificationManager
+uses org.continuon.aegis android.app.PendingIntent
+uses org.continuon.aegis android.content.BroadcastReceiver
+uses org.continuon.aegis android.content.ClipData
+uses org.continuon.aegis android.content.ClipboardManager
+uses org.continuon.aegis android.content.ContentResolver.openInputStream
+uses org.continuon.aegis android.content.ContentResolver.openOutputStream
+uses org.continuon.aegis android.content.Context
+uses org.continuon.aegis android.content.Context.getApplicationContext
+uses org.continuon.aegis android.content.Context.getFilesDir
+uses org.continuon.aegis android.content.Context.getPackageName
+uses org.continuon.aegis android.content.Context.getResources
+uses org.continuon.aegis android.content.Context.getSystemService
+uses org.continuon.aegis android.content.Context.registerReceiver
+uses org.continuon.aegis android.content.Context.unregisterReceiver
+uses org.continuon.aegis android.content.DialogInterface$OnClickListener
+uses org.continuon.aegis android.content.Intent
+uses org.continuon.aegis android.content.IntentFilter
+uses org.continuon.aegis android.content.pm.ApplicationInfo
+uses org.continuon.aegis android.content.res.Resources
+uses org.continuon.aegis android.graphics.Bitmap
+uses org.continuon.aegis android.graphics.Bitmap$Config
+uses org.continuon.aegis android.graphics.Color
+uses org.continuon.aegis android.graphics.SurfaceTexture
+uses org.continuon.aegis android.graphics.Typeface
+uses org.continuon.aegis android.hardware.biometrics.BiometricPrompt
+uses org.continuon.aegis android.hardware.biometrics.BiometricPrompt$AuthenticationCallback
+uses org.continuon.aegis android.hardware.biometrics.BiometricPrompt$AuthenticationResult
+uses org.continuon.aegis android.hardware.biometrics.BiometricPrompt$Builder
+uses org.continuon.aegis android.hardware.biometrics.BiometricPrompt$CryptoObject
+uses org.continuon.aegis android.hardware.camera2.CameraCaptureSession
+uses org.continuon.aegis android.hardware.camera2.CameraCaptureSession$StateCallback
+uses org.continuon.aegis android.hardware.camera2.CameraCharacteristics
+uses org.continuon.aegis android.hardware.camera2.CameraDevice
+uses org.continuon.aegis android.hardware.camera2.CameraDevice$StateCallback
+uses org.continuon.aegis android.hardware.camera2.CameraManager
+uses org.continuon.aegis android.hardware.camera2.CaptureRequest
+uses org.continuon.aegis android.hardware.camera2.CaptureRequest$Builder
+uses org.continuon.aegis android.hardware.camera2.params.OutputConfiguration
+uses org.continuon.aegis android.hardware.camera2.params.SessionConfiguration
+uses org.continuon.aegis android.hardware.camera2.params.StreamConfigurationMap
+uses org.continuon.aegis android.hardware.usb.UsbDevice
+uses org.continuon.aegis android.hardware.usb.UsbDeviceConnection
+uses org.continuon.aegis android.hardware.usb.UsbEndpoint
+uses org.continuon.aegis android.hardware.usb.UsbInterface
+uses org.continuon.aegis android.hardware.usb.UsbManager
+uses org.continuon.aegis android.hardware.usb.UsbRequest
+uses org.continuon.aegis android.media.Image
+uses org.continuon.aegis android.media.Image$Plane
+uses org.continuon.aegis android.media.ImageReader
+uses org.continuon.aegis android.media.ImageReader$OnImageAvailableListener
+uses org.continuon.aegis android.net.Uri
+uses org.continuon.aegis android.os.Build$VERSION
+uses org.continuon.aegis android.os.CancellationSignal
+uses org.continuon.aegis android.os.Handler
+uses org.continuon.aegis android.os.HandlerThread
+uses org.continuon.aegis android.os.Looper
+uses org.continuon.aegis android.os.SystemClock
+uses org.continuon.aegis android.security.keystore.KeyGenParameterSpec$Builder
+uses org.continuon.aegis android.system.Os.close
+uses org.continuon.aegis android.system.Os.fsync
+uses org.continuon.aegis android.system.Os.open
+uses org.continuon.aegis android.system.OsConstants
+uses org.continuon.aegis android.util.AtomicFile
+uses org.continuon.aegis android.util.Base64
+uses org.continuon.aegis android.util.DisplayMetrics
+uses org.continuon.aegis android.util.Size
+uses org.continuon.aegis android.view.Surface
+uses org.continuon.aegis android.view.TextureView
+uses org.continuon.aegis android.view.TextureView$SurfaceTextureListener
+uses org.continuon.aegis android.view.View
+uses org.continuon.aegis android.view.View$OnClickListener
+uses org.continuon.aegis android.view.ViewGroup$LayoutParams
+uses org.continuon.aegis android.view.Window
+uses org.continuon.aegis android.widget.Button
+uses org.continuon.aegis android.widget.CheckBox
+uses org.continuon.aegis android.widget.EditText
+uses org.continuon.aegis android.widget.ImageView
+uses org.continuon.aegis android.widget.LinearLayout
+uses org.continuon.aegis android.widget.LinearLayout$LayoutParams
+uses org.continuon.aegis android.widget.ScrollView
+uses org.continuon.aegis android.widget.TextView
+uses org.continuon.aegis android.widget.Toast
+uses org.continuon.aegis java.lang.Class.getSimpleName
+uses org.continuon.aegis java.lang.System.currentTimeMillis
+uses org.continuon.aegis java.lang.System.loadLibrary
+uses org.continuon.aegis java.lang.System.nanoTime
+uses org.continuon.aegis java.net.InetAddress
+uses org.continuon.aegis java.net.InetSocketAddress
+uses org.continuon.aegis java.net.Socket
+uses org.continuon.aegis java.net.SocketAddress
+uses org.continuon.aegis java.security.Key
+uses org.continuon.aegis java.security.KeyPairGenerator
+uses org.continuon.aegis java.security.KeyStore
+uses org.continuon.aegis java.security.MessageDigest
+uses org.continuon.aegis java.security.PrivateKey
+uses org.continuon.aegis java.security.SecureRandom
+uses org.continuon.aegis java.security.Signature
+uses org.continuon.aegis java.security.cert.Certificate
+uses org.continuon.aegis java.security.cert.CertificateException
+uses org.continuon.aegis java.security.cert.X509Certificate
+uses org.continuon.aegis java.security.spec.AlgorithmParameterSpec
+uses org.continuon.aegis java.security.spec.ECGenParameterSpec
+uses org.continuon.aegis javax.crypto.Cipher
+uses org.continuon.aegis javax.crypto.KeyGenerator
+uses org.continuon.aegis javax.crypto.SecretKey
+uses org.continuon.aegis javax.crypto.spec.GCMParameterSpec
+uses org.continuon.aegis javax.crypto.spec.SecretKeySpec
+uses org.continuon.aegis javax.net.ssl.SSLContext
+uses org.continuon.aegis javax.net.ssl.SSLParameters
+uses org.continuon.aegis javax.net.ssl.SSLSocket
+uses org.continuon.aegis javax.net.ssl.SSLSocketFactory
+uses org.continuon.aegis javax.net.ssl.TrustManager
+uses org.continuon.aegis javax.net.ssl.X509TrustManager
+uses org.continuon.aegis org.json.JSONArray
+uses org.continuon.aegis org.json.JSONException
+uses org.continuon.aegis org.json.JSONObject
+native lib/arm64-v8a/libaegis_jni.so __cxa_atexit
+native lib/arm64-v8a/libaegis_jni.so __cxa_finalize
+native lib/arm64-v8a/libaegis_jni.so __errno
+native lib/arm64-v8a/libaegis_jni.so __register_atfork
+native lib/arm64-v8a/libaegis_jni.so __sF
+native lib/arm64-v8a/libaegis_jni.so abort
+native lib/arm64-v8a/libaegis_jni.so calloc
+native lib/arm64-v8a/libaegis_jni.so close
+native lib/arm64-v8a/libaegis_jni.so dl_iterate_phdr
+native lib/arm64-v8a/libaegis_jni.so fflush
+native lib/arm64-v8a/libaegis_jni.so fprintf
+native lib/arm64-v8a/libaegis_jni.so free
+native lib/arm64-v8a/libaegis_jni.so fstat
+native lib/arm64-v8a/libaegis_jni.so fwrite
+native lib/arm64-v8a/libaegis_jni.so getcwd
+native lib/arm64-v8a/libaegis_jni.so getenv
+native lib/arm64-v8a/libaegis_jni.so getpid
+native lib/arm64-v8a/libaegis_jni.so gettid
+native lib/arm64-v8a/libaegis_jni.so library:libc.so
+native lib/arm64-v8a/libaegis_jni.so library:libdl.so
+native lib/arm64-v8a/libaegis_jni.so lseek64
+native lib/arm64-v8a/libaegis_jni.so malloc
+native lib/arm64-v8a/libaegis_jni.so memcmp
+native lib/arm64-v8a/libaegis_jni.so memcpy
+native lib/arm64-v8a/libaegis_jni.so memmove
+native lib/arm64-v8a/libaegis_jni.so memset
+native lib/arm64-v8a/libaegis_jni.so mmap
+native lib/arm64-v8a/libaegis_jni.so munmap
+native lib/arm64-v8a/libaegis_jni.so open
+native lib/arm64-v8a/libaegis_jni.so posix_memalign
+native lib/arm64-v8a/libaegis_jni.so pthread_getspecific
+native lib/arm64-v8a/libaegis_jni.so pthread_key_create
+native lib/arm64-v8a/libaegis_jni.so pthread_key_delete
+native lib/arm64-v8a/libaegis_jni.so pthread_rwlock_rdlock
+native lib/arm64-v8a/libaegis_jni.so pthread_rwlock_unlock
+native lib/arm64-v8a/libaegis_jni.so pthread_rwlock_wrlock
+native lib/arm64-v8a/libaegis_jni.so pthread_setspecific
+native lib/arm64-v8a/libaegis_jni.so read
+native lib/arm64-v8a/libaegis_jni.so readlink
+native lib/arm64-v8a/libaegis_jni.so realloc
+native lib/arm64-v8a/libaegis_jni.so realpath
+native lib/arm64-v8a/libaegis_jni.so stat
+native lib/arm64-v8a/libaegis_jni.so strerror_r
+native lib/arm64-v8a/libaegis_jni.so strlen
+native lib/arm64-v8a/libaegis_jni.so syscall
+native lib/arm64-v8a/libaegis_jni.so write
+native lib/arm64-v8a/libaegis_jni.so writev
+native lib/x86_64/libaegis_jni.so __cxa_atexit
+native lib/x86_64/libaegis_jni.so __cxa_finalize
+native lib/x86_64/libaegis_jni.so __errno
+native lib/x86_64/libaegis_jni.so __register_atfork
+native lib/x86_64/libaegis_jni.so __sF
+native lib/x86_64/libaegis_jni.so abort
+native lib/x86_64/libaegis_jni.so calloc
+native lib/x86_64/libaegis_jni.so close
+native lib/x86_64/libaegis_jni.so dl_iterate_phdr
+native lib/x86_64/libaegis_jni.so fflush
+native lib/x86_64/libaegis_jni.so fprintf
+native lib/x86_64/libaegis_jni.so free
+native lib/x86_64/libaegis_jni.so fstat
+native lib/x86_64/libaegis_jni.so fwrite
+native lib/x86_64/libaegis_jni.so getcwd
+native lib/x86_64/libaegis_jni.so getenv
+native lib/x86_64/libaegis_jni.so gettid
+native lib/x86_64/libaegis_jni.so library:libc.so
+native lib/x86_64/libaegis_jni.so library:libdl.so
+native lib/x86_64/libaegis_jni.so lseek64
+native lib/x86_64/libaegis_jni.so malloc
+native lib/x86_64/libaegis_jni.so memcmp
+native lib/x86_64/libaegis_jni.so memcpy
+native lib/x86_64/libaegis_jni.so memmove
+native lib/x86_64/libaegis_jni.so memset
+native lib/x86_64/libaegis_jni.so mmap
+native lib/x86_64/libaegis_jni.so munmap
+native lib/x86_64/libaegis_jni.so open
+native lib/x86_64/libaegis_jni.so posix_memalign
+native lib/x86_64/libaegis_jni.so pthread_getspecific
+native lib/x86_64/libaegis_jni.so pthread_key_create
+native lib/x86_64/libaegis_jni.so pthread_key_delete
+native lib/x86_64/libaegis_jni.so pthread_rwlock_rdlock
+native lib/x86_64/libaegis_jni.so pthread_rwlock_unlock
+native lib/x86_64/libaegis_jni.so pthread_rwlock_wrlock
+native lib/x86_64/libaegis_jni.so pthread_setspecific
+native lib/x86_64/libaegis_jni.so read
+native lib/x86_64/libaegis_jni.so readlink
+native lib/x86_64/libaegis_jni.so realloc
+native lib/x86_64/libaegis_jni.so realpath
+native lib/x86_64/libaegis_jni.so stat
+native lib/x86_64/libaegis_jni.so strerror_r
+native lib/x86_64/libaegis_jni.so strlen
+native lib/x86_64/libaegis_jni.so syscall
+native lib/x86_64/libaegis_jni.so write
+native lib/x86_64/libaegis_jni.so writev

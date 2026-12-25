@@ -9,11 +9,12 @@ use core_types::codec::{
 use core_types::u256::U256;
 use core_types::Hash32;
 use devnet::genesis::{genesis_block, GENESIS_ID};
-use devnet::rules::{regtest, StandInSpending};
+use devnet::rules::regtest;
 use node::chain::ChainStore;
 use node::fs::DirFs;
 use node::index::MemoryIndex;
 use node::rules::{sha3, Rules};
+use node::spending::Spending;
 use node::template::TemplateRules;
 use node_rpc::hex::{decode, encode};
 use node_rpc::jsonrpc::handle;
@@ -25,7 +26,10 @@ use std::path::PathBuf;
 /// Midnight on 2026-12-24. The chain's clock stands still, and block times follow the median.
 pub const NOW: u64 = 1_798_070_400;
 
-pub struct TestNode<R = Rules<StandInSpending>> {
+/// Enough for a payment of up to two inputs and three outputs at the lowest rate.
+pub const FEE: u64 = 20_000;
+
+pub struct TestNode<R = Rules<Spending>> {
     node: Node<DirFs, MemoryIndex, R>,
     dir: PathBuf,
 }
@@ -37,8 +41,10 @@ impl<R> Drop for TestNode<R> {
 }
 
 /// Rules whose signatures are hashes that anybody can make, because real ones take a second.
-pub fn quick_rules() -> Rules<StandInSpending> {
-    regtest(|_, public, message, signature| *signature == quick_signature(public, message))
+pub fn quick_rules() -> Rules<Spending> {
+    regtest(Spending::with_test_signatures(
+        |_, public, message, signature| *signature == quick_signature(public, message),
+    ))
 }
 
 pub fn quick_signature(public: &[u8; 32], message: &Hash32) -> [u8; SIGNATURE_BYTES] {

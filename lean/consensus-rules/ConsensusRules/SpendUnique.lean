@@ -12,8 +12,13 @@ blocks and chains, with the same fees and unspent outputs.
 
 A `Utxo` is a list, but its order has no meaning, so sets are compared by their
 entries (`Same`). Sets with two entries for one `OutPoint` are left out: no
-valid chain reaches one (`BlockConservesStmt`). The codec, the hash and the
-emission schedule are fixed by their own packages.
+valid chain reaches one (`BlockConservesStmt`). The result is relative to the
+codec and the emission schedule, which their own packages fix, and holds for
+every hash, signature verifier and genesis id in `Env`.
+
+Two helpers are compared less strictly, which does not affect the rules:
+`unmarked` by its entries only, and the signed message only where the index and
+the sums are in range.
 -/
 
 namespace ConsensusRules.Spend

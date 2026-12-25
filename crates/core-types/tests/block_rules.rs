@@ -68,6 +68,7 @@ fn check(
 ) -> Result<ChainWork, HeaderError> {
     let hash = |tag: u8, _: &[u8]| match tag {
         tag::POW_OUTER => digest,
+        tag::POW_CONTEXT => [0; 32],
         other => panic!("tag {other:#x} is not part of a header check"),
     };
     check_header(&hash, &|_: &[u8]| [0; 32], chain, header)
@@ -118,13 +119,57 @@ fn difficulty_needs_a_height_and_times_of_a_valid_chain() {
 }
 
 #[test]
-fn proof_of_work_is_the_tagged_hash_of_blake3_of_the_header() {
+fn proof_of_work_hashes_blake3_the_nonce_and_the_rest_of_the_header() {
     let header = header(GENESIS_TIME, T200);
     let blake3 = |data: &[u8]| toy(0xb3, data);
+    // §2.2: SHA3-256(0x07 ‖ BLAKE3(header) ‖ nonce ‖ SHA3-256(0x08 ‖ header[32..144])).
+    let bytes = header.encode();
+    let mut outer = toy(0xb3, &bytes).to_vec();
+    outer.extend_from_slice(&[1; 32]);
+    outer.extend_from_slice(&toy(0x08, &bytes[32..]));
+    assert_eq!(outer.len(), 96);
+    assert_eq!(pow_hash(&toy, &blake3, &header), toy(0x07, &outer));
+}
+
+#[test]
+fn the_context_covers_every_field_but_the_nonce() {
+    let base = header(GENESIS_TIME, T200);
+    let context = pow_context(&toy, &base);
     assert_eq!(
-        pow_hash(&toy, &blake3, &header),
-        toy(0x07, &toy(0xb3, &header.encode()))
+        pow_context(
+            &toy,
+            &BlockHeader {
+                nonce: [9; 32],
+                ..base.clone()
+            }
+        ),
+        context
     );
+    let others = [
+        BlockHeader {
+            prev_hash: [9; 32],
+            ..base.clone()
+        },
+        BlockHeader {
+            tx_merkle_root: [9; 32],
+            ..base.clone()
+        },
+        BlockHeader {
+            witness_commitment_root: [9; 32],
+            ..base.clone()
+        },
+        BlockHeader {
+            timestamp: Timestamp::new(GENESIS_TIME + 1).unwrap(),
+            ..base.clone()
+        },
+        BlockHeader {
+            n_bits: NBits::new(T200 + 1).unwrap(),
+            ..base.clone()
+        },
+    ];
+    for other in others {
+        assert_ne!(pow_context(&toy, &other), context, "{other:?}");
+    }
 }
 
 #[test]

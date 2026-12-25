@@ -138,6 +138,17 @@ def sChild (minAge : Nat := 0) : Spend :=
 def txChild (minAge : Nat := 0) : Transaction :=
   spendTx (sChild minAge) [payTo keyA (amt 4000)] [keyA]
 
+/-- Spends output 0 of `txA` into the given outputs, signed by `k`. -/
+def txChildOuts (outs : Vec TxOut 1 MAX_TX_OUTPUTS) (minHeight : Nat := 0) (k : Key := keyA) :
+    Transaction :=
+  spendTx (mkSpend ⟨[input ⟨txid toyHash (txA).base, toU32 0⟩], by simp [MAX_TX_INPUTS]⟩ outs minHeight)
+    [payTo keyA (amt 4000)] [k]
+
+/-- `txChild` carrying a signature for a spend with another output. -/
+def txChildAltered : Transaction :=
+  ⟨.spend sChild, ⟨(txChildOuts ⟨[pay keyB (amt 2000)], by decide⟩).witness.1, by
+    simp [txChildOuts, spendTx, MAX_TX_INPUTS]⟩, rfl⟩
+
 def sOne (op : OutPoint) (out : TxOut) : Spend :=
   mkSpend ⟨[input op], by simp [MAX_TX_INPUTS]⟩ ⟨[out], by simp [MAX_TX_OUTPUTS]⟩
 
@@ -191,6 +202,12 @@ def txThree : Transaction :=
   txOuts ⟨[pay keyA (amt 1000), pay keyA (amt 1000), pay keyA (amt 3000)], by decide⟩
 def txAfterThree : Transaction :=
   spendTx (sOne ⟨txid toyHash txThree.base, toU32 2⟩ (pay keyB (amt 3000))) [payTo keyA (amt 3000)] [keyA]
+
+/-- Spends outputs 0 and 2 of `txThree`. -/
+def txTwoOfThree : Transaction :=
+  spendTx (mkSpend ⟨[input ⟨txid toyHash txThree.base, toU32 0⟩, input ⟨txid toyHash txThree.base, toU32 2⟩],
+      by simp [MAX_TX_INPUTS]⟩ ⟨[pay keyB (amt 4000)], by decide⟩)
+    [payTo keyA (amt 1000), payTo keyA (amt 3000)] [keyA, keyA]
 
 /-- A coinbase with two outputs. -/
 def cbTwo : Transaction :=
@@ -309,6 +326,8 @@ def rows : List Row := [
     txs := [cbEmpty HMAX, txAged (coin 0x07 0) 100], valid := false },
   { name := "immature coinbase output at u64 max", height := HMAX,
     txs := [cbEmpty HMAX, txAged (coin 0x06 0) 0], valid := false },
+  { name := "output from a later height", txs := [cbEmpty, txAged (coin 0x07 0) 0],
+    valid := false },
   -- §4.4 authorization
   { name := "negative vector: valid signature by another key",
     txs := [cbEmpty, spendTx sA [coinA] [⟨.sha2_128s, fill32 0xbb⟩]], valid := false },
@@ -372,6 +391,19 @@ def rows : List Row := [
   { name := "first of two spends pays more than its input",
     txs := [cbEmpty, txA 0 0 (pay keyA (amt 5001)), txB (coin 0x02 3)], valid := false },
   { name := "coinbase before a valid spend", txs := [cbEmpty, cbEmpty, txA], valid := false },
+  -- An output of the same block is spent under the same rules
+  { name := "output of the same block signed by another key",
+    txs := [cbEmpty, txA, txChildOuts ⟨[pay keyB (amt 3000)], by decide⟩ (k := keyB)], valid := false },
+  { name := "output of the same block with a signature for other outputs",
+    txs := [cbEmpty, txA, txChildAltered], valid := false },
+  { name := "output of the same block below min_spend_height",
+    txs := [cbEmpty, txA, txChildOuts ⟨[pay keyB (amt 3000)], by decide⟩ 1001], valid := false },
+  { name := "output of the same block into two burns",
+    txs := [cbEmpty, txA, txChildOuts ⟨[burn 1, burn 1], by decide⟩], valid := false },
+  { name := "output of the same block pays more than it holds",
+    txs := [cbEmpty, txA, txChildOuts ⟨[pay keyB (amt 4001)], by decide⟩], valid := false },
+  { name := "spend two outputs of one transaction", txs := [cbEmpty, txThree, txTwoOfThree],
+    valid := true },
   -- Every output is created
   { name := "spend output 2", txs := [cbEmpty, txThree, txAfterThree], valid := true },
   { name := "coinbase with two outputs", txs := [cbTwo], valid := true }]

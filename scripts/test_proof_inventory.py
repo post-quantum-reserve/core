@@ -311,7 +311,7 @@ class ProofInventoryTests(unittest.TestCase):
     def test_wire_codec_locked_triples_and_ci_vector_diff(self):
         section = package_section("wire-codec")
         expected = locked_pairs(section)
-        self.assertEqual(len(expected), 15)
+        self.assertEqual(len(expected), 16)  # 16th: PowBindsStmt (wave2 v5.7)
         bound = axioms_triples("lean/wire-codec/Axioms.lean")
         self.assertEqual([(thm, stmt) for thm, stmt, _ in bound], expected)
         self.assertEqual({module for _, _, module in bound}, {"WireCodec.CodecSpec"})

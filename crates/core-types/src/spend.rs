@@ -4,17 +4,21 @@
 //! Status: prototype. It mirrors `lean/consensus-rules/ConsensusRules/SpendSpec.lean` and
 //! replays `vectors/spend_vectors.json`, but it is not admitted to consensus code until the
 //! `ARCHITECTURE.md` §8(a) steps are complete. Agreement on those rows is not a proof about
-//! this code.
+//! this code. That proof, for every input, is written but not merged yet (#80).
 //!
 //! Header rules, commitments and block weight are not checked here.
+//!
+//! Written so that `verification/rules-aeneas` can translate it to Lean, so without closures,
+//! hash maps, `?` and most iterators, and no variable has the name of a module.
+
+#![allow(clippy::explicit_counter_loop, clippy::question_mark)]
 
 use crate::codec::{
     single_sig_locking_digest, txid, BaseTx, InputWitness, OutPoint, SchemeId, SighashPreimage,
-    Spend, SpendDigests, Spendable, Transaction, TxOut, MAX_SUPPLY_ATOMS, SIGNATURE_BYTES,
+    Spend, SpendDigests, Spendable, Transaction, TxIn, TxOut, MAX_SUPPLY_ATOMS, SIGNATURE_BYTES,
 };
 use crate::emission::subsidy_at_height;
 use crate::{BlockHeight, Hash32};
-use std::collections::{HashMap, HashSet};
 
 /// Blocks before a coinbase output can be spent (§4.3).
 pub const COINBASE_MATURITY: u64 = 720;
@@ -30,7 +34,18 @@ pub struct UtxoEntry {
     pub is_coinbase: bool,
 }
 
-pub type Utxo = HashMap<OutPoint, UtxoEntry>;
+/// The unspent outputs. An `Err` is a local failure, such as a disk error, and never a verdict.
+///
+/// After any error of a function of this module the caller must drop the changes made so far.
+pub trait Coins {
+    type Error;
+
+    /// Removes the entry at `outpoint` and returns it, or `None` if there is none.
+    fn take(&mut self, outpoint: &OutPoint) -> Result<Option<UtxoEntry>, Self::Error>;
+
+    /// Adds an entry. Returns false if there already is one at `outpoint`.
+    fn add(&mut self, outpoint: OutPoint, entry: UtxoEntry) -> Result<bool, Self::Error>;
+}
 
 /// The network and the two primitives that the rules use.
 pub struct Env<H, V> {
@@ -41,7 +56,8 @@ pub struct Env<H, V> {
     pub genesis_id: Hash32,
 }
 
-/// Why a block is invalid.
+/// Why a block is invalid. A block that breaks several rules may break another one first in the
+/// Lean rules, which only say whether a block is valid. The reason is for diagnostics.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SpendError {
     /// The block is empty or does not start with a coinbase.
@@ -74,175 +90,331 @@ pub enum SpendError {
     OutPointExists,
 }
 
-/// Atoms of the outputs, burns included. No sum of `u64` values in memory can overflow `u128`.
-fn total_out(outputs: &[TxOut]) -> u128 {
-    outputs
-        .iter()
-        .map(|o| match o {
-            TxOut::Spendable(s) => u128::from(s.amount.get()),
-            TxOut::BurnData(b) => u128::from(b.amount.get()),
-        })
-        .sum()
+/// Why there is no new set of coins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Failure<E> {
+    Invalid(SpendError),
+    /// [`Coins`] failed, so nothing is known about the block.
+    Local(E),
 }
 
-/// Inserts the spendable outputs. The index counts every output, burns included.
-fn insert_created(
-    utxo: &mut Utxo,
+/// Atoms of the outputs, burns included. No sum of `u64` values in memory can overflow `u128`.
+fn total_out(outputs: &[TxOut]) -> u128 {
+    let mut total = 0;
+    for output in outputs {
+        total += match output {
+            TxOut::Spendable(s) => s.amount.get() as u128,
+            TxOut::BurnData(b) => b.amount.get() as u128,
+        };
+    }
+    total
+}
+
+fn total_in(spent: &[Spendable]) -> u128 {
+    let mut total = 0;
+    for output in spent {
+        total += output.amount.get() as u128;
+    }
+    total
+}
+
+fn burn_count(outputs: &[TxOut]) -> usize {
+    let mut count = 0;
+    for output in outputs {
+        if let TxOut::BurnData(_) = output {
+            count += 1;
+        }
+    }
+    count
+}
+
+/// Adds the spendable outputs. The index counts every output, burns included.
+fn create<C: Coins>(
+    coins: &mut C,
     txid: Hash32,
     outputs: &[TxOut],
     create_height: BlockHeight,
     is_coinbase: bool,
-) -> Result<(), SpendError> {
-    for (vout, output) in (0u32..).zip(outputs) {
+) -> Result<(), Failure<C::Error>> {
+    let mut vout = 0;
+    for output in outputs {
         if let TxOut::Spendable(output) = output {
             let entry = UtxoEntry {
                 output: *output,
                 create_height,
                 is_coinbase,
             };
-            if utxo.insert(OutPoint { txid, vout }, entry).is_some() {
-                return Err(SpendError::OutPointExists);
+            match coins.add(OutPoint { txid, vout }, entry) {
+                Ok(true) => {}
+                Ok(false) => return Err(Failure::Invalid(SpendError::OutPointExists)),
+                Err(e) => return Err(Failure::Local(e)),
+            }
+        }
+        vout += 1;
+    }
+    Ok(())
+}
+
+/// Whether `input` may spend `entry` in a block at `height` (§4.3).
+fn check_age(height: BlockHeight, input: &TxIn, entry: &UtxoEntry) -> Result<(), SpendError> {
+    // An entry from a later height has no age, so it fails like an input that is too young.
+    let Some(age) = height.checked_sub(entry.create_height) else {
+        return Err(SpendError::RelativeLock);
+    };
+    if age < input.min_input_age_blocks as u64 {
+        return Err(SpendError::RelativeLock);
+    }
+    if entry.is_coinbase && age < COINBASE_MATURITY {
+        return Err(SpendError::ImmatureCoinbase);
+    }
+    Ok(())
+}
+
+/// Removes what `inputs` spend and returns it. Removing an entry also rejects a second input that
+/// names it.
+fn take_inputs<C: Coins>(
+    coins: &mut C,
+    height: BlockHeight,
+    inputs: &[TxIn],
+) -> Result<Vec<Spendable>, Failure<C::Error>> {
+    let mut spent = Vec::new();
+    for input in inputs {
+        let entry = match coins.take(&input.prevout) {
+            Ok(Some(entry)) => entry,
+            Ok(None) => return Err(Failure::Invalid(SpendError::MissingInput)),
+            Err(e) => return Err(Failure::Local(e)),
+        };
+        if let Err(e) = check_age(height, input, &entry) {
+            return Err(Failure::Invalid(e));
+        }
+        spent.push(entry.output);
+    }
+    Ok(spent)
+}
+
+/// `total_input_atoms` and `fee_atoms` (§4.3).
+fn amounts(spent: &[Spendable], outputs: &[TxOut]) -> Result<(u64, u64), SpendError> {
+    let total_in = total_in(spent);
+    let total_out = total_out(outputs);
+    let cap = MAX_SUPPLY_ATOMS as u128;
+    if total_in > cap || total_out > cap {
+        return Err(SpendError::SupplyCapExceeded);
+    }
+    let Some(fee) = total_in.checked_sub(total_out) else {
+        return Err(SpendError::OutputsExceedInputs);
+    };
+    // Both are at most `MAX_SUPPLY_ATOMS`, so the casts are lossless.
+    Ok((total_in as u64, fee as u64))
+}
+
+/// Checks the key and the signature of input number `preimage.input_index` (§4.4).
+fn check_witness<H, V>(
+    net: &Env<H, V>,
+    preimage: &SighashPreimage,
+    output: &Spendable,
+    witness: &InputWitness,
+) -> Result<(), SpendError>
+where
+    H: Fn(u8, &[u8]) -> Hash32,
+    V: Fn(SchemeId, &[u8; 32], &Hash32, &[u8; SIGNATURE_BYTES]) -> bool,
+{
+    let (scheme, pubkey) = (witness.scheme, &witness.pubkey);
+    if single_sig_locking_digest(&net.hash, scheme, pubkey) != output.locking_digest {
+        return Err(SpendError::KeyMismatch);
+    }
+    if !(net.verify)(
+        scheme,
+        pubkey,
+        &preimage.message(&net.hash),
+        &witness.signature,
+    ) {
+        return Err(SpendError::InvalidSignature);
+    }
+    Ok(())
+}
+
+/// Checks the key and the signature of every input.
+fn check_witnesses<H, V>(
+    net: &Env<H, V>,
+    body: &Spend,
+    spent: &[Spendable],
+    witness: &[InputWitness],
+    total_input_atoms: u64,
+    fee_atoms: u64,
+) -> Result<(), SpendError>
+where
+    H: Fn(u8, &[u8]) -> Hash32,
+    V: Fn(SchemeId, &[u8; 32], &Hash32, &[u8; SIGNATURE_BYTES]) -> bool,
+{
+    if witness.len() != spent.len() {
+        return Err(SpendError::WitnessCountMismatch);
+    }
+    let digests = match SpendDigests::compute(&net.hash, body, spent) {
+        Ok(digests) => digests,
+        // `spent` has one output for each input, so this cannot happen.
+        Err(_) => return Err(SpendError::MissingInput),
+    };
+    for i in 0..spent.len() {
+        let preimage = SighashPreimage {
+            genesis_id: net.genesis_id,
+            min_spend_height: body.min_spend_height,
+            digests,
+            total_input_atoms,
+            fee_atoms,
+            input_index: i as u32,
+            scheme: witness[i].scheme,
+        };
+        if let Err(e) = check_witness(net, &preimage, &spent[i], &witness[i]) {
+            return Err(e);
+        }
+    }
+    Ok(())
+}
+
+/// Checks `tx`, a transaction after the coinbase of a block at `height`. Removes what it spends
+/// from `coins`, adds what it creates and returns its fee.
+pub fn apply_spend<H, V, C>(
+    net: &Env<H, V>,
+    height: BlockHeight,
+    coins: &mut C,
+    tx: &Transaction,
+) -> Result<u64, Failure<C::Error>>
+where
+    H: Fn(u8, &[u8]) -> Hash32,
+    V: Fn(SchemeId, &[u8; 32], &Hash32, &[u8; SIGNATURE_BYTES]) -> bool,
+    C: Coins,
+{
+    let body = match tx.base() {
+        BaseTx::Spend(body) => body,
+        BaseTx::Coinbase(_) => return Err(Failure::Invalid(SpendError::ExtraCoinbase)),
+    };
+    let outputs = body.outputs.as_slice();
+    if body.min_spend_height > height {
+        return Err(Failure::Invalid(SpendError::AbsoluteLock));
+    }
+    if burn_count(outputs) > MAX_BURN_OUTPUTS {
+        return Err(Failure::Invalid(SpendError::TooManyBurns));
+    }
+    let spent = match take_inputs(coins, height, body.inputs.as_slice()) {
+        Ok(spent) => spent,
+        Err(e) => return Err(e),
+    };
+    let (total_input_atoms, fee_atoms) = match amounts(&spent, outputs) {
+        Ok(amounts) => amounts,
+        Err(e) => return Err(Failure::Invalid(e)),
+    };
+    let witness = tx.witness().as_slice();
+    if let Err(e) = check_witnesses(net, body, &spent, witness, total_input_atoms, fee_atoms) {
+        return Err(Failure::Invalid(e));
+    }
+    match create(coins, txid(&net.hash, tx.base()), outputs, height, false) {
+        Ok(()) => Ok(fee_atoms),
+        Err(e) => Err(e),
+    }
+}
+
+fn is_named(named: &[OutPoint], outpoint: &OutPoint) -> bool {
+    for other in named {
+        if other == outpoint {
+            return true;
+        }
+    }
+    false
+}
+
+/// Adds the outputs that `inputs` spend to `named`. Returns false if one is already there.
+fn name_inputs(named: &mut Vec<OutPoint>, inputs: &[TxIn]) -> bool {
+    for input in inputs {
+        if is_named(named, &input.prevout) {
+            return false;
+        }
+        named.push(input.prevout);
+    }
+    true
+}
+
+/// Checks that every transaction after the coinbase is a spend and that no two inputs name the
+/// same output (§4.2). The time is quadratic, but no block within the weight limit has more than
+/// 264 inputs.
+fn check_inputs_differ(rest: &[Transaction]) -> Result<(), SpendError> {
+    let mut named = Vec::new();
+    for tx in rest {
+        match tx.base() {
+            BaseTx::Coinbase(_) => return Err(SpendError::ExtraCoinbase),
+            BaseTx::Spend(body) => {
+                if !name_inputs(&mut named, body.inputs.as_slice()) {
+                    return Err(SpendError::DuplicateInput);
+                }
             }
         }
     }
     Ok(())
 }
 
-/// Validates one spend at `height`, removes what it spends from `utxo`, inserts what it creates
-/// and returns its fee. `utxo` is left in an unspecified state on an error.
-fn apply_spend<H, V>(
-    env: &Env<H, V>,
+/// Checks the transactions after the coinbase in order and returns the sum of their fees. That sum
+/// cannot overflow, because no more than `u64::MAX` transactions fit in memory.
+fn apply_spends<H, V, C>(
+    net: &Env<H, V>,
     height: BlockHeight,
-    utxo: &mut Utxo,
-    spend: &Spend,
-    base_txid: Hash32,
-    witness: &[InputWitness],
-) -> Result<u64, SpendError>
+    coins: &mut C,
+    rest: &[Transaction],
+) -> Result<u128, Failure<C::Error>>
 where
     H: Fn(u8, &[u8]) -> Hash32,
     V: Fn(SchemeId, &[u8; 32], &Hash32, &[u8; SIGNATURE_BYTES]) -> bool,
+    C: Coins,
 {
-    let inputs = spend.inputs.as_slice();
-    if witness.len() != inputs.len() {
-        return Err(SpendError::WitnessCountMismatch);
-    }
-    if spend.min_spend_height > height {
-        return Err(SpendError::AbsoluteLock);
-    }
-    let is_burn = |o: &&TxOut| matches!(o, TxOut::BurnData(_));
-    if spend.outputs.as_slice().iter().filter(is_burn).count() > MAX_BURN_OUTPUTS {
-        return Err(SpendError::TooManyBurns);
-    }
-
-    let mut spent = Vec::with_capacity(inputs.len());
-    for input in inputs {
-        // Removing the entry also rejects a second input that names it.
-        let entry = utxo
-            .remove(&input.prevout)
-            .ok_or(SpendError::MissingInput)?;
-        // An entry from a later height has no age, so it fails like an input that is too young.
-        let age = height
-            .checked_sub(entry.create_height)
-            .ok_or(SpendError::RelativeLock)?;
-        if age < u64::from(input.min_input_age_blocks) {
-            return Err(SpendError::RelativeLock);
-        }
-        if entry.is_coinbase && age < COINBASE_MATURITY {
-            return Err(SpendError::ImmatureCoinbase);
-        }
-        spent.push(entry.output);
-    }
-
-    let total_in: u128 = spent.iter().map(|o| u128::from(o.amount.get())).sum();
-    let total_out = total_out(spend.outputs.as_slice());
-    let cap = u128::from(MAX_SUPPLY_ATOMS);
-    if total_in > cap || total_out > cap {
-        return Err(SpendError::SupplyCapExceeded);
-    }
-    let fee = total_in
-        .checked_sub(total_out)
-        .ok_or(SpendError::OutputsExceedInputs)?;
-    // Both are at most `MAX_SUPPLY_ATOMS`, so the casts are lossless.
-    let (total_input_atoms, fee_atoms) = (total_in as u64, fee as u64);
-
-    // `spent` has one output per input, so this cannot fail.
-    let digests =
-        SpendDigests::compute(&env.hash, spend, &spent).map_err(|_| SpendError::MissingInput)?;
-    for (input_index, (output, w)) in (0u32..).zip(spent.iter().zip(witness)) {
-        if single_sig_locking_digest(&env.hash, w.scheme, &w.pubkey) != output.locking_digest {
-            return Err(SpendError::KeyMismatch);
-        }
-        let message = SighashPreimage {
-            genesis_id: env.genesis_id,
-            min_spend_height: spend.min_spend_height,
-            digests,
-            total_input_atoms,
-            fee_atoms,
-            input_index,
-            scheme: w.scheme,
-        }
-        .message(&env.hash);
-        if !(env.verify)(w.scheme, &w.pubkey, &message, &w.signature) {
-            return Err(SpendError::InvalidSignature);
+    let mut fees = 0;
+    for tx in rest {
+        match apply_spend(net, height, coins, tx) {
+            Ok(fee) => fees += fee as u128,
+            Err(e) => return Err(e),
         }
     }
-
-    insert_created(utxo, base_txid, spend.outputs.as_slice(), height, false)?;
-    Ok(fee_atoms)
+    Ok(fees)
 }
 
-/// Validates the transactions of a block at `height` against the parent's set and returns the
-/// next set.
-pub fn connect_block<H, V>(
-    env: &Env<H, V>,
+/// Checks the transactions of a block at `height` against the coins of its parent, and changes
+/// `coins` to those after the block. The caller has checked the weight of the block.
+pub fn connect_block<H, V, C>(
+    net: &Env<H, V>,
     height: BlockHeight,
-    parent: &Utxo,
+    coins: &mut C,
     txs: &[Transaction],
-) -> Result<Utxo, SpendError>
+) -> Result<(), Failure<C::Error>>
 where
     H: Fn(u8, &[u8]) -> Hash32,
     V: Fn(SchemeId, &[u8; 32], &Hash32, &[u8; SIGNATURE_BYTES]) -> bool,
+    C: Coins,
 {
-    let (first, rest) = txs.split_first().ok_or(SpendError::MissingCoinbase)?;
-    let BaseTx::Coinbase(coinbase) = first.base() else {
-        return Err(SpendError::MissingCoinbase);
+    if txs.is_empty() {
+        return Err(Failure::Invalid(SpendError::MissingCoinbase));
+    }
+    let first = &txs[0];
+    let coinbase = match first.base() {
+        BaseTx::Coinbase(coinbase) => coinbase,
+        BaseTx::Spend(_) => return Err(Failure::Invalid(SpendError::MissingCoinbase)),
     };
     if height == 0 {
-        return Err(SpendError::GenesisHeight);
+        return Err(Failure::Invalid(SpendError::GenesisHeight));
     }
     if coinbase.block_height() != height {
-        return Err(SpendError::CoinbaseHeightMismatch);
+        return Err(Failure::Invalid(SpendError::CoinbaseHeightMismatch));
     }
-
-    // Before any signature: every other transaction is a spend and no output is named twice.
-    let mut spends = Vec::with_capacity(rest.len());
-    let mut named = HashSet::new();
-    for tx in rest {
-        let BaseTx::Spend(spend) = tx.base() else {
-            return Err(SpendError::ExtraCoinbase);
-        };
-        for input in spend.inputs.as_slice() {
-            if !named.insert(input.prevout) {
-                return Err(SpendError::DuplicateInput);
-            }
-        }
-        spends.push((tx, spend));
+    // Before any signature.
+    let rest = &txs[1..];
+    if let Err(e) = check_inputs_differ(rest) {
+        return Err(Failure::Invalid(e));
     }
-
-    let mut utxo = parent.clone();
-    let mut fees: u128 = 0;
-    for (tx, spend) in spends {
-        let id = txid(&env.hash, tx.base());
-        let witness = tx.witness().as_slice();
-        fees += u128::from(apply_spend(env, height, &mut utxo, spend, id, witness)?);
-    }
-
+    let fees = match apply_spends(net, height, coins, rest) {
+        Ok(fees) => fees,
+        Err(e) => return Err(e),
+    };
     // The coinbase outputs enter last. No spend of this block could use them before
     // `COINBASE_MATURITY` anyway.
-    if total_out(coinbase.outputs()) > u128::from(subsidy_at_height(height)) + fees {
-        return Err(SpendError::CoinbaseAboveLimit);
+    let outputs = coinbase.outputs();
+    if total_out(outputs) > subsidy_at_height(height) as u128 + fees {
+        return Err(Failure::Invalid(SpendError::CoinbaseAboveLimit));
     }
-    let id = txid(&env.hash, first.base());
-    insert_created(&mut utxo, id, coinbase.outputs(), height, true)?;
-    Ok(utxo)
+    create(coins, txid(&net.hash, first.base()), outputs, height, true)
 }

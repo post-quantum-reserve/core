@@ -890,8 +890,8 @@ fn which_frames_use_which_memory() {
     let small = memory.payload(65_536, false, never);
     let large = memory.payload(65_537, false, never);
     let decoded = memory.decoded(BLOCK, never);
-    // 1,024 + 5 × 2,097,152 + 1,048,576 for the block.
-    let left = [8 * MIB - 65_536, 48 * MIB - 65_537, 16 * MIB - 11_535_360];
+    // 1,024 + 6 × 2,097,152 + 1,048,576 for the block.
+    let left = [8 * MIB - 65_536, 48 * MIB - 65_537, 16 * MIB - 13_632_512];
     assert_eq!(memory.free(), left);
     drop((small, large, decoded));
     // Every connection can hold a small frame at once: 112 + 11, and 16 that only say hello.
