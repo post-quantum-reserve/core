@@ -83,6 +83,26 @@ impl Service for Restless {
     }
 }
 
+/// A node that asks for 1,000 more for each block, and refuses payments.
+struct Rising(Arc<TestNode>);
+
+impl Service for Rising {
+    fn call(&self, method: &str, params: Params<'_>) -> Result<Box<RawValue>, RpcError> {
+        #[derive(Deserialize)]
+        struct Within {
+            blocks: u64,
+        }
+        match method {
+            "getfeerate" => {
+                let within: Within = params.read()?;
+                result(&json!({ "rate": 1_000 * within.blocks }))
+            }
+            "sendtransaction" => Err(RpcError::new(RpcError::TRANSACTION_REFUSED, "not today")),
+            _ => self.0.call(method, params),
+        }
+    }
+}
+
 /// Serves on a free port until the test ends.
 fn serve<S: Service + Send + 'static>(service: Arc<S>) -> SocketAddr {
     let server = Server::bind((Ipv4Addr::LOCALHOST, 0).into()).unwrap();
@@ -224,6 +244,20 @@ fn a_restored_wallet_finds_its_coins_and_pays() {
     };
     for (rate, fee) in [(5_000, "0.00084500"), (100_000, "0.01690000")] {
         let (output, _, _) = asks(rate);
+        assert!(output.contains(&format!("Fee      {fee} PQR")), "{output}");
+    }
+    let rising = serve(Arc::new(Rising(service.clone())));
+    let port = rising.port().to_string();
+    for (options, fee) in [(&[][..], "0.00050700"), (&["--within", "7"], "0.00118300")] {
+        let file = dir.file(fee);
+        let args = [
+            "send", &restored, &to, "10", "--out", &file, "--yes", "--port", &port,
+        ];
+        let args = [&args[..], options].concat();
+        let args: Vec<_> = args.into_iter().map(str::to_owned).collect();
+        let mut output = Vec::new();
+        wallet_online::run(&args, &mut &b""[..], &mut output).unwrap_err();
+        let output = String::from_utf8(output).unwrap();
         assert!(output.contains(&format!("Fee      {fee} PQR")), "{output}");
     }
     let (output, error, signed) = asks(100_001);

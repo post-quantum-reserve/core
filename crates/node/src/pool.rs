@@ -388,8 +388,8 @@ impl Pool {
     /// The lowest rate at which a payment is mined within `blocks` blocks, if nothing better comes
     /// and all miners have the same transactions.
     pub fn rate_within(&self, blocks: u64, now: u64) -> u64 {
-        let room = blocks.saturating_mul(W_MAX - RESERVED_WEIGHT);
-        let mut room = room.saturating_sub(PAYMENT_WEIGHT);
+        // A block without the payment has no room left for it, so this much is better.
+        let mut room = blocks.saturating_mul(W_MAX - RESERVED_WEIGHT - PAYMENT_WEIGHT);
         // The best that would leave no room for the payment has to come after it.
         let in_the_way = self.chunks().find(|chunk| {
             let fits = chunk.weight <= room;

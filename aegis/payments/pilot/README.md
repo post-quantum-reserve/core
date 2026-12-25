@@ -19,7 +19,7 @@ The [replay script](replay.sh) checks the Rust object symbol, length, executable
 
 - `Aegis.boundaries` fixes literal outcomes independently of the reference/implementation equivalence proof. It covers the example above, each limit failing alone, both failing, a zero-fee spend with payment plus change equal to the largest input, and a total of 2^64 against it. Changing both definitions to strict limits must fail this theorem.
 - `Aegis.belowImage` checks, for any byte image the loader places at 4096, that every address below 4096 has a zero model byte and no permission. The loader checks the lower bound before natural-number subtraction, which would otherwise map those addresses onto the first image byte. The statement covers every image because the pilot image starts with byte 0, which would hide that mistake.
-- The replay also audits a deliberately forged module that fakes `#print axioms` output and tries to end the audit from an initializer. The audit must reject it.
+- The replay also audits two planted modules that the audit must reject. One fakes `#print axioms` output and tries to end the audit from an initializer. The other "proves" 1 = 2 with an `unsafe def` that calls itself.
 - The replay clears inherited Lean search paths. For each named proof, [Audit.lean](Audit.lean) loads the compiled module in a separate Lean process, requires a theorem, and compares the exact set returned by `Lean.collectAxioms` against the expected set, as the G2 check in `lean/` does. Printed axiom lines are informational. Review the declaration list, toolchain and script as part of the trusted build. Axiom checks alone cannot establish that a statement captures the owner's intent.
 
 ## Rebuild in isolation
