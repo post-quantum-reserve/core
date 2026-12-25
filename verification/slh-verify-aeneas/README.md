@@ -25,13 +25,13 @@ export PATH=/tmp/rules-tools/bin:$PATH
 ./check.sh
 ```
 
-The first run compiles Mathlib and Aeneas, 12 to 28 minutes on 4 cores. Later runs take about half a minute. After any change to `lib.rs`, run `./check.sh --bless` and commit the new `Generated.lean`.
+The first run compiles Mathlib and Aeneas, 12 to 28 minutes on 4 cores. Later runs take about a minute. After any change to `lib.rs`, run `./check.sh --bless` and commit the new `Generated.lean`.
 
 ## What this does not show
 
 - **The hash functions are not proved.** The adapters that build `F`, `H`, `T_ℓ` and `H_msg` from SHA-256 and SHAKE256 (compressed addresses, padding, MGF1) are test code in [`tests/support/hashes.rs`](../../crates/slh-verify/tests/support/hashes.rs). SHA-256 and SHAKE256 themselves would stay §8(b) primitives.
 - **It says nothing about `slh-dsa`**, which the node uses. The tests compare the two on valid and damaged signatures.
-- **No person has compared `Fips205.lean` with the standard's PDF.** An AI agent wrote it and compared it, algorithm by algorithm, with the independent Lean transcription in note 14 of [`anthropics/crypto-notes`](https://github.com/anthropics/crypto-notes) (commit `a9d52cd`). The file is not under the G1 lock.
+- **No person has compared `Fips205.lean` with the standard's PDF.** A second AI agent did, from the PDF's text, in the [review of #637](https://github.com/post-quantum-reserve/core/pull/637#pullrequestreview-6504049137), and found no difference. The first wrote it and compared it, algorithm by algorithm, with the independent Lean transcription in note 14 of [`anthropics/crypto-notes`](https://github.com/anthropics/crypto-notes) (commit `a9d52cd`). The file is not under the G1 lock.
 - **No CI job runs the proof**, so `Generated.lean` can fall behind the Rust. CI does run the Rust tests.
 - The proofs trust Charon, Aeneas, the compilers and Aeneas's Lean models of the standard library.
 - It does not admit this code to consensus use (`ARCHITECTURE.md` §8).
@@ -54,7 +54,7 @@ Fourteen faults were put into the Rust one at a time. The crate's tests failed f
 - WOTS+: the checksum adds the wrong amount, one of its digits is not masked, a chain stops one step early, the key is hashed with the wrong address type
 - Trees: left and right swapped, the height off by one, the layer left out of the address, the tree index one bit too long, the leaf index one bit too short
 - FORS: the tree number left out of the leaf index, the last tree skipped, the key pair left out of the last address
-- The end: the last byte of the root not compared (only the adversarial one-check vectors catch this one among the tests), a wrong context prefix
+- The end: the last byte of the root not compared (caught by the one-check vectors and by a test with constant hash functions), a wrong context prefix
 
 In a few cases the first error was only a missing name or step. A harmless rewrite of one checksum digit also stopped the proof, while the tests still passed.
 
@@ -62,14 +62,14 @@ So a failed proof is a reason to look, not a verdict.
 
 ## Speed
 
-Median of 200 verifications in one run on a shared cloud machine, so only a rough comparison:
+Medians of 200 verifications in each of three runs on a shared cloud machine, so only a rough comparison:
 
 | | `slh-verify` | `slh-dsa` |
 | --- | --- | --- |
-| SHA2-128s | 189 µs | 174 µs |
-| SHAKE-128s | 1,341 µs | 895 µs |
+| SHA2-128s | 166 to 199 µs | 158 to 189 µs |
+| SHAKE-128s | 776 to 828 µs | 766 to 862 µs |
 
-Both use the same hash crates. Nobody has looked into the SHAKE gap yet.
+Both use the same hash crates. An earlier single run showed SHAKE 1.5 times slower. That did not happen again, here or in the review of #637.
 
 ## What a full proof would take
 
