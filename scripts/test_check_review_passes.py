@@ -152,6 +152,7 @@ class LearningTests(unittest.TestCase):
             self.assertEqual(list(check_review_passes.decision_lines(prefix + "\n" + valid)), [])
 
     def test_learning_failure_preserves_review_outcome(self):
+        # Alice's change is Gemini-assisted, so the pass from Codex is the one §1.7 requires.
         class Reviewed(_FakeGitHub):
             def request(self, method, path, body=None):
                 pr = super().request(method, path, body)
@@ -162,9 +163,11 @@ class LearningTests(unittest.TestCase):
                 if path.endswith("/issues/1/comments"):
                     return [{"user": {"login": login}, "html_url": "https://example.org/" + login,
                              "created_at": "2026-12-13T00:00:00Z",
-                             "body": (f"Reviewer: @{login} (human) — non-author\n"
+                             "body": (f"Reviewer: @{login} {who} — non-author\n"
                                       f"Commit Reviewed: {HEAD_SHA}\nVerdict: {verdict}")}
-                            for login, verdict in (("bob", first), ("carol", "APPROVE"))]
+                            for login, who, verdict in (
+                                ("bob", "(human)", first),
+                                ("carol", "via Codex CLI (GPT-6), session codex-0a1b2c3d", "APPROVE"))]
                 return super().pages(path)
 
         for first, summary in (("APPROVE", "2 independent passes on head"),
@@ -174,6 +177,118 @@ class LearningTests(unittest.TestCase):
                 self.assertEqual(result["state"], "failure")
                 self.assertIn(summary, result["description"])
                 self.assertIn("Learning:", result["description"])
+
+
+class RequiredFamilyTests(unittest.TestCase):
+    """Richard, 2026-12-25: one of the two passes must be Codex or Gemini/Antigravity."""
+
+    MODELS = {
+        "codex": "via Codex CLI (GPT-6), session codex-0a1b2c3d",
+        "gemini": "via Gemini app (Gemini 4 Carbon), session gemini-app-0a1b2c3d",
+        "antigravity": "via Antigravity (Gemini 3.1 Pro), session agy-0a1b2c3d",
+        "antigravity-claude": "via Antigravity (Claude Opus 5.6), session agy-4e5f6a7b",
+        "deepseek": "via OpenRouter (deepseek/deepseek-v4.1-flash), session gen-0a1b2c3d",
+        "muse": "via OpenRouter (meta/muse-ember-1.1), session gen-4e5f6a7b",
+        "human": "(human)",
+        "human2": "(human)",
+        "gemma": "via OpenRouter (google/gemma-3-27b-it), session gen-8c9d0e1f",
+        "gpt-oss": "via Antigravity (GPT-OSS 120B), session agy-8c9d0e1f",
+        "gpt-neox": "via OpenRouter (EleutherAI/gpt-neox-20b), session gen-2a3b4c5d",
+        "glm": "via Codex CLI (GLM-5 in Codex CLI), session codex-8c9d0e1f",
+    }
+
+    def count(self, assisted_by, reviewers, files=("AGENTS.md",), codex_app=False, sha=HEAD_SHA, verdict="APPROVE"):
+        """sha and verdict are those of the last reviewer."""
+        models = self.MODELS
+
+        class Reviewed(_FakeGitHub):
+            def request(self, method, path, body=None):
+                data = super().request(method, path, body)
+                if "head" in data:
+                    data["body"] = "Learning: none | Fixture.\n" + assisted_by
+                return data
+
+            def pages(self, path):
+                if path.endswith("/pulls/1/commits"):
+                    return [{"author": {"login": "alice"}, "committer": {"login": "alice"},
+                             "commit": {"message": "chore: test"}}]
+                if path.endswith("/issues/1/comments"):
+                    out = [{"user": {"login": f"r-{name}"}, "html_url": "https://example.org/" + name,
+                            "created_at": "2026-12-25T00:00:00Z",
+                            "body": (f"Reviewer: @r-{name} {models[name]} — non-author\n"
+                                     f"Commit Reviewed: {sha if name == reviewers[-1] else HEAD_SHA}\n"
+                                     f"Verdict: {verdict if name == reviewers[-1] else 'APPROVE'}")}
+                           for name in reviewers]
+                    if codex_app:
+                        state = ('{"code_review":{"commit_sha":"%s","status":"completed",'
+                                 '"has_unresolved_findings":false}}' % HEAD_SHA)
+                        out.append({"user": {"login": check_review_passes.CODEX_BOT, "type": "Bot"},
+                                    "html_url": "https://example.org/codex", "created_at": "2026-12-25T00:00:00Z",
+                                    "body": f"<!-- codex-review-state:v1 {state} -->"})
+                    return out
+                return super().pages(path)
+
+        return check_review_passes.evaluate(Reviewed(list(files)), "org/repo", 1)
+
+    CLAUDE = "Assisted-by: Claude Code (Claude Opus 5.6)"
+    GEMINI = "Assisted-by: Gemini app (Gemini 4 Carbon)"
+    GPT = "Assisted-by: Codex (GPT-6)"
+
+    def test_a_codex_or_gemini_pass_is_enough_beside_any_other(self) -> None:
+        for author, reviewers in ((self.CLAUDE, ("deepseek", "codex")), (self.CLAUDE, ("deepseek", "gemini")),
+                                  (self.CLAUDE, ("muse", "antigravity")), (self.CLAUDE, ("gemini", "codex")),
+                                  (self.CLAUDE, ("human", "gemini")), (self.GEMINI, ("deepseek", "codex")),
+                                  (self.GPT, ("deepseek", "gemini"))):
+            with self.subTest(author=author, reviewers=reviewers):
+                result = self.count(author, reviewers)
+                self.assertEqual((result["state"], len(result["counted"])), ("success", 2))
+        self.assertEqual(self.count(self.CLAUDE, ("deepseek",), codex_app=True)["state"], "success")
+
+    def test_other_families_and_humans_do_not_replace_it(self) -> None:
+        for author, reviewers in ((self.CLAUDE, ("deepseek", "muse")), (self.CLAUDE, ("human", "human2")),
+                                  (self.CLAUDE, ("deepseek", "muse", "human")),
+                                  # Antigravity counts by its model: this is an Anthropic pass.
+                                  (self.GPT, ("deepseek", "antigravity-claude")),
+                                  # A family that helped write the change does not count for it.
+                                  (self.GEMINI, ("deepseek", "muse", "gemini"))):
+            with self.subTest(author=author, reviewers=reviewers):
+                result = self.count(author, reviewers)
+                self.assertGreaterEqual(len(result["counted"]), 2)
+                self.assertEqual((result["state"], result["description"]),
+                                 ("failure", f"No counted Codex or Gemini pass on head {HEAD_SHA[:7]}"))
+
+    def test_a_gemini_pass_must_itself_count(self) -> None:
+        stale = self.count(self.CLAUDE, ("deepseek", "muse", "gemini"), sha="b" * 40)
+        self.assertEqual((stale["state"], stale["description"]),
+                         ("failure", f"No counted Codex or Gemini pass on head {HEAD_SHA[:7]}"))
+        blocked = self.count(self.CLAUDE, ("deepseek", "muse", "gemini"), verdict="REQUEST CHANGES")
+        self.assertEqual((blocked["state"], blocked["description"]), ("failure", "1 pass(es) on head request changes"))
+
+    def test_other_models_of_the_two_families_do_not_replace_it(self) -> None:
+        for name in ("gemma", "gpt-oss", "gpt-neox", "glm"):
+            with self.subTest(name=name):
+                result = self.count(self.CLAUDE, ("deepseek", name))
+                self.assertEqual(len(result["counted"]), 2)
+                self.assertEqual((result["state"], result["description"]),
+                                 ("failure", f"No counted Codex or Gemini pass on head {HEAD_SHA[:7]}"))
+        # An earlier Gemma pass does not take the place of the Gemini one.
+        self.assertEqual(self.count(self.CLAUDE, ("gemma", "deepseek", "gemini"))["state"], "success")
+
+    def test_names_that_codex_and_gemini_passes_use(self) -> None:
+        for name in ("GPT-6", "GPT-6.2 Sol", "gpt-6-codex", "openai/gpt-6", "GPT, version not shown", "ChatGPT 6 Pro",
+                     "Codex", "Codex GitHub App", "Gemini 4 Carbon", "Gemini, version not shown",
+                     "google/gemini-3.1-pro-preview", "Google Gemini 3 Pro"):
+            with self.subTest(name=name):
+                self.assertTrue(check_review_passes.REQUIRED_MODEL.match(name))
+
+    def test_no_exemption_when_both_families_helped_write_it(self) -> None:
+        result = self.count(self.GEMINI + "\n" + self.GPT, ("deepseek", "muse", "gemini", "codex"))
+        self.assertEqual(len(result["counted"]), 2)
+        self.assertEqual((result["state"], result["description"]),
+                         ("failure", "OpenAI and Google models both helped write this; the owner decides"))
+
+    def test_other_prs_need_no_pass(self) -> None:
+        self.assertEqual(self.count(self.CLAUDE, (), files=("README.md",))["state"], "success")
 
 
 class CheckReviewPassesCategoryTests(unittest.TestCase):

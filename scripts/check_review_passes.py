@@ -105,6 +105,15 @@ FAMILY_PATTERNS = [
     ("mistral", r"\b(mistral|devstral|codestral)\b"),
 ]
 
+# One counted pass must come from one of these families: Codex, or Gemini in any
+# harness (AGENTS.md §1.7). When both helped write a change no pass can meet this,
+# and the count stays red: an exemption would let a stray disclosure line lift the rule.
+REQUIRED_FAMILIES = {"openai", "google"}
+# FAMILY_PATTERNS match broadly, which is safe for disclosures but not here: Gemma, GPT-OSS
+# (which Antigravity also offers), GPT-NeoX or "GLM-5 in Codex CLI" are neither Codex nor Gemini.
+REQUIRED_MODEL = re.compile(
+    r"(?i)(?:(?:openai|google)[/ ])?(?:gemini\b|codex\b|chatgpt\b|gpt(?:[- ]?\d[\d.]*(?!\w)|(?=,|$)))")
+
 AI_LINE = re.compile(
     r"^Reviewer:\s*@(?P<handle>[A-Za-z0-9][A-Za-z0-9-]*(?:\[bot\])?)\s+via\s+(?P<harness>.+?)\s+"
     r"\((?P<model>[^()]+)\),\s*session\s+(?P<session>\S+?)\s+[—–-]+\s+(?P<tail>.+)$"
@@ -457,10 +466,11 @@ def evaluate(gh: GitHub, repo: str, number: int) -> dict:
         if p.dismissed and p.verdict != "REQUEST CHANGES":
             p.problems.append("GitHub review was dismissed")
     standing = [p for p in standing if not p.dismissed]
-    if needs_maintainer:
-        # Prefer a maintainer's pass as the family's representative, so the G1
-        # maintainer requirement is met whenever some valid selection meets it.
-        standing.sort(key=lambda p: (not is_maintainer(p.poster), p.at))
+    # Prefer a maintainer's pass as the family's representative, so the G1
+    # maintainer requirement is met whenever some valid selection meets it, then a
+    # Codex or Gemini pass over one from another model of the same family.
+    standing.sort(key=lambda p: (needs_maintainer and not is_maintainer(p.poster),
+                                 not REQUIRED_MODEL.match(p.model), p.at))
 
     # Counting: one pass per model family and one per review session (AI), one per
     # account (human); a human pass does not add to an AI pass from the same account.
@@ -492,6 +502,12 @@ def evaluate(gh: GitHub, repo: str, number: int) -> dict:
     elif needs_maintainer and not maintainers:
         where = "G1-locked paths" if touches_g1 else "maintainer-reviewed gate files"
         state, desc = "failure", f"{where}: no counted pass from a maintainer"
+    elif not any(p.family in REQUIRED_FAMILIES and REQUIRED_MODEL.match(p.model) for p in counted):
+        state = "failure"
+        if REQUIRED_FAMILIES <= authoring_families:
+            desc = "OpenAI and Google models both helped write this; the owner decides"
+        else:
+            desc = f"No counted Codex or Gemini pass on head {head[:7]}"
     else:
         state, desc = "success", f"{len(counted)} independent passes on head {head[:7]}"
 
