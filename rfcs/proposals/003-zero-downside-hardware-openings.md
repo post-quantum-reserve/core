@@ -11,7 +11,7 @@
 
 ## 1. Summary & Core Recommendation
 
-Following the whole-server classical and quantum hardware architecture mapping in Discussions [`#119`](https://github.com/post-quantum-reserve/core/discussions/119)–[`#125`](https://github.com/post-quantum-reserve/core/discussions/125) and [`#134`](https://github.com/post-quantum-reserve/core/discussions/134), this proposal isolates **only strictly zero-downside, all-upside architectural openings** for PQR—while **explicitly deferring every Pre-Mainnet trade-off** (`wave2` §7 templates, `#72` MMR/Category-5 choices, `#65` verification weights, and `#105` Finding 3 public-peer KEM selection; note `wave2` §1 `W2-A` already permanently rejects a consensus UTXO root).
+Following the whole-server classical and quantum hardware architecture mapping in Discussions [`#119`](https://github.com/post-quantum-reserve/core/discussions/119)–[`#125`](https://github.com/post-quantum-reserve/core/discussions/125) and [`#134`](https://github.com/post-quantum-reserve/core/discussions/134), this proposal isolates **only strictly zero-downside, all-upside architectural openings** for PQR—while **explicitly deferring every Pre-Mainnet trade-off** (`wave2` §7 templates, `#65` verification weights, and `#105` Finding 3 public-peer KEM selection; note `wave2` §1 `W2-A` already permanently rejects a consensus UTXO root).
 
 Specifically, this RFC specifies four concrete, non-conflicting invariants and interface boundaries:
 
@@ -175,8 +175,8 @@ To keep Phase 0 / Testnet v0 free of premature trade-off lock-ins, this RFC **ex
 | Item | Current Baseline / Tracking | Status & Why Excluded From This Zero-Downside RFC |
 | --- | --- | --- |
 | Declarative `0x01` shared custody and `0x03` swap | [`wave2-tier1-consensus.md`](../specs/wave2-tier1-consensus.md) §7, `#105` F1 & F15 | Requires `§8(a)` `G1`/`G2` Lean specs & proofs before Mainnet admission (including `0x03` hash choice) |
-| Optional `+32 B` `chain_mmr_root` (`0x05`) | [`#72`](https://github.com/post-quantum-reserve/core/issues/72) Decision 1, `wave2` §7 | Trade-off between `+32 B` header (`+22.2%` header growth) + `ChainHistoryMmrSpec.lean` proof complexity vs. `[estimate]` `< 50 KB` SPV proofs |
-| Category-5 Cold Vault `SLH-DSA-SHAKE-256s` | [`#72`](https://github.com/post-quantum-reserve/core/issues/72) Decision 2 | `29,792 B` sigs (`~3.8×` larger than `128s`); default-rejected unless quantified multi-target bounds justify it |
+| Optional `+32 B` `chain_mmr_root` (`0x05`) | [`#72`](https://github.com/post-quantum-reserve/core/issues/72) Decision 1, `wave2` §7 | [Omitted](https://github.com/post-quantum-reserve/core/issues/72#issuecomment-8017617136) by the maintainer on 2026-12-24 |
+| Category-5 Cold Vault `SLH-DSA-SHAKE-256s` | [`#72`](https://github.com/post-quantum-reserve/core/issues/72) Decision 2 | [Omitted](https://github.com/post-quantum-reserve/core/issues/72#issuecomment-7994314719) by the maintainer on 2026-12-23 |
 | Consensus UTXO root | [`wave2-tier1-consensus.md`](../specs/wave2-tier1-consensus.md) §1 (`W2-A`), [`comparative-chain-canvass.md`](../../docs/comparative-chain-canvass.md) | **Already closed (permanently rejected)** in `wave2` §1 `W2-A` (ratified Testnet v0 target specification; consensus admission remains gated on §8(a)); off-consensus HBM STARK/PIR options stay tracked in [`#104`](https://github.com/post-quantum-reserve/core/issues/104) |
 | Mainnet `extra_sig_weight(scheme_id)` | [`#65`](https://github.com/post-quantum-reserve/core/issues/65), [`#85`](https://github.com/post-quantum-reserve/core/issues/85), `wave2` §7 | Must wait for measured commodity-CPU SIMD benchmarks |
 | Public-peer PQ P2P KEM (`HQC-128` vs. `McEliece` vs. Zone-2 `ML-KEM-768`) | [`#86`](https://github.com/post-quantum-reserve/core/issues/86), `#105` F3 | Distinct handshake bandwidth / crate maturity / assumption trade-offs |
