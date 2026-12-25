@@ -145,6 +145,13 @@ impl Node {
         self.connect(n, true, [10, n as u8, 0, 1])
     }
 
+    /// Its first round is over.
+    fn settled(&mut self, n: u64) -> PeerId {
+        let peer = self.outbound(n);
+        self.pass(300);
+        peer
+    }
+
     /// From an address group of its own.
     fn inbound(&mut self, n: u64) -> PeerId {
         self.connect(n, false, [20, n as u8, 0, 1])
@@ -455,11 +462,19 @@ fn nothing_is_requested_twice_or_without_need() {
         node.pass(700);
         assert_eq!(node.requests(), []);
     }
-    // A new block can make a refused one acceptable. What the block contains is not needed.
+    // What a block contains is not needed.
     let mined = simple(4);
     node.tip(std::slice::from_ref(&mined));
-    node.announce(b, &[refused.clone(), mined]);
+    let both = [refused.clone(), mined.clone()];
+    node.announce(b, &both);
+    assert_eq!(node.requests(), []);
+    // After an hour the node asks again for one that it has refused, and at once if a block is lost.
+    node.pass(36_000 - 700);
+    node.announce(b, &both);
     assert_eq!(node.requests(), [(2, vec![id(&refused)])]);
+    node.tip(&[]);
+    node.announce(b, &both);
+    assert_eq!(node.requests(), [(2, vec![id(&mined)])]);
 }
 
 #[test]
@@ -505,7 +520,7 @@ fn a_node_that_syncs_requests_nothing() {
 #[test]
 fn a_node_that_has_synced_asks_for_the_newest() {
     let mut node = Node::new();
-    let peer = node.outbound(1);
+    let peer = node.settled(1);
     node.set_ready(false);
     let txs = txs(1..MAX_OFFERS as u64 + 5);
     node.announce(peer, &txs[..500]);
@@ -1042,7 +1057,7 @@ fn a_useful_peer_is_named() {
 #[test]
 fn parents_are_announced_first_and_once() {
     let mut node = Node::new();
-    let (a, b) = (node.outbound(1), node.inbound(2));
+    let (a, b) = (node.settled(1), node.inbound(2));
     let deaf = NewPeer {
         id: PeerId(3),
         outbound: true,
@@ -1064,14 +1079,9 @@ fn parents_are_announced_first_and_once() {
     node.pool.remove([read(&gone).txid]);
     node.pass(1_000);
     let mut seen = node.announcements();
-    seen.sort();
-    assert_eq!(
-        seen,
-        [
-            (1, vec![id(&child)]),
-            (2, ids(&[parent.clone(), child.clone()]))
-        ]
-    );
+    seen.sort_by_key(|(peer, _)| *peer);
+    let family = ids(&[parent.clone(), child.clone()]);
+    assert_eq!(seen, [(1, vec![id(&child)]), (2, family)]);
 
     // Only what was announced is served, and only the first time is free.
     assert_eq!(node.relay.serve(a, &id(&child)), Some(true));
@@ -1080,95 +1090,14 @@ fn parents_are_announced_first_and_once() {
     assert_eq!(node.relay.serve(b, &id(&parent)), Some(true));
     assert_eq!(node.relay.serve(b, &id(&gone)), None);
     assert_eq!(node.relay.serve(PeerId(3), &id(&child)), None);
-    // The user sends the child again.
-    node.relay.announce_again(&id(&child));
-    node.pass(1_000);
+    // Later both hear again of all that waits.
+    node.pass(5_100);
     let mut seen = node.announcements();
     seen.sort();
-    assert_eq!(seen, [(1, vec![id(&child)]), (2, ids(&[child]))]);
-}
-
-/// What perhaps nobody else has is announced to each new peer, until one asks for it.
-#[test]
-fn a_payment_nobody_has_waits_for_a_peer() {
-    let mut node = Node::new();
-    let [own, resent, theirs, mined, gone] = [1, 2, 3, 4, 5].map(simple);
-    for tx in [&own, &resent, &theirs, &mined, &gone] {
-        node.own(tx);
-    }
-    for tx in [&own, &mined, &gone] {
-        node.relay.nobody_has(&id(tx));
-    }
-    node.relay.announce_again(&id(&resent));
-    node.tip(std::slice::from_ref(&mined));
-    node.pool.remove([read(&gone).txid]);
-    let both = ids(&[own.clone(), resent.clone()]);
-
-    // The first peer goes without asking, and the second one asks for one of them.
-    let first = node.outbound(1);
-    node.pass(1_000);
-    assert_eq!(node.announcements(), [(1, both.clone())]);
-    node.close(first);
-    let second = node.inbound(2);
-    node.pass(1_000);
-    assert_eq!(node.announcements(), [(2, both)]);
-    assert_eq!(node.relay.serve(second, &id(&own)), Some(true));
-    let third = node.outbound(3);
-    node.pass(1_000);
-    assert_eq!(node.announcements(), [(3, vec![id(&resent)])]);
-
-    // Whoever announces a payment has it.
-    node.announce(third, std::slice::from_ref(&resent));
-    node.outbound(4);
-    node.pass(1_000);
-    assert_eq!(node.announcements(), []);
-
-    // Sent again while there are peers, it goes to them alone.
-    node.relay.announce_again(&id(&theirs));
-    node.pass(1_000);
-    assert_eq!(node.announcements().len(), 3);
-    node.outbound(5);
-    node.pass(1_000);
-    assert_eq!(node.announcements(), []);
-}
-
-/// A payment from a lost block goes to those who do not know it, and to nobody twice.
-#[test]
-fn a_returned_payment_is_announced() {
-    let mut node = Node::new();
-    let (knows, _) = (node.outbound(1), node.outbound(2));
-    let tx = simple(1);
-    node.announce(knows, std::slice::from_ref(&tx));
-    node.pool.add(read(&tx), 0).unwrap();
-    for _ in 0..2 {
-        node.relay.nobody_has(&id(&tx));
-    }
-    node.pass(1_000);
-    assert_eq!(node.announcements(), [(2, vec![id(&tx)])]);
-}
-
-/// A temporary peer hears of none of them until it is kept.
-#[test]
-fn a_temporary_peer_hears_nothing_of_them() {
-    let mut node = Node::new();
-    let tx = simple(1);
-    node.own(&tx);
-    node.relay.nobody_has(&id(&tx));
-    let new = NewPeer {
-        id: PeerId(1),
-        outbound: true,
-        ip: IpAddr::V4(Ipv4Addr::new(10, 1, 0, 1)),
-        takes: true,
-        gives: true,
-        is_temporary: true,
-        budgets: Arc::new(Mutex::new(Budgets::new(node.now))),
-    };
-    node.relay.connected(new, at(node.now));
-    node.pass(1_000);
-    assert_eq!(node.announcements(), []);
-    node.relay.keep(PeerId(1), &node.pool, at(node.now));
-    node.pass(1_000);
-    assert_eq!(node.announcements(), [(1, vec![id(&tx)])]);
+    assert_eq!(
+        seen,
+        [1, 2].map(|peer| (peer, ids(&[parent.clone(), child.clone()])))
+    );
 }
 
 /// A peer that may not know a waiting parent hears of it before the child. Else nobody would hear of
@@ -1184,7 +1113,9 @@ fn a_parent_is_announced_again_with_its_child() {
     node.own(&child);
     node.pass(1_000);
     let family = ids(&[parent.clone(), child.clone()]);
-    assert_eq!(node.announcements(), [(1, family.clone())]);
+    // The second one is the first round.
+    let twice = [(1, family.clone()), (1, family.clone())];
+    assert_eq!(node.announcements(), twice);
     // The peer can come again before each child, or push out the note, so the parent is not free.
     assert_eq!(node.relay.serve(peer, &id(&parent)), Some(false));
     assert_eq!(node.relay.serve(peer, &id(&child)), Some(true));
@@ -1192,7 +1123,7 @@ fn a_parent_is_announced_again_with_its_child() {
     // So many payments came between them that C17 has pushed out the note of the parent.
     for others in [MAX_KNOWN as u64 - 1, MAX_KNOWN as u64] {
         let mut node = Node::new();
-        node.outbound(1);
+        node.settled(1);
         node.own(&parent);
         node.pass(1_000);
         assert_eq!(node.announcements(), [(1, vec![id(&parent)])]);
@@ -1238,7 +1169,9 @@ fn a_parent_and_its_child_stay_within_the_limits() {
     let mut node = Node::new();
     let parents: Vec<_> = (0..600).map(|n| payment(&[coin(n)], FEE, 2)).collect();
     parents.iter().for_each(|tx| node.own(tx));
-    node.outbound(1);
+    // The round for inbound peers goes, and the next peer hears nothing of them at first.
+    node.pass(1_000);
+    node.inbound(1);
     let alone = simple(1_000);
     node.own(&alone);
     let child = |parent: &Transaction| {
@@ -1276,7 +1209,7 @@ fn the_order_of_announcements_does_not_show_that_of_arrival() {
     let grandchildren: Vec<_> = children.iter().map(|tx| child_of(tx, FEE)).collect();
     let heard = |came: Vec<&Transaction>| {
         let mut node = Node::new();
-        node.outbound(1);
+        node.settled(1);
         node.inbound(2);
         came.into_iter().for_each(|tx| node.own(tx));
         node.pass(600);
@@ -1334,8 +1267,10 @@ fn nothing_passes_to_or_from_a_temporary_peer() {
     let mut heard = node.relay.take_out();
     heard.retain(|action| !matches!(action, Action::Send(PeerId(2), _)));
     let filter = |id| Action::Send(PeerId(id), Message::FeeFilter(1_000));
-    let offer = Action::Send(temporary, Message::TxInv(vec![id(&next)]));
-    assert_eq!(heard, [filter(1), filter(3), offer]);
+    // It hears of the new one, and then of all that waits.
+    let offer = |wtxids| Action::Send(temporary, Message::TxInv(wtxids));
+    let (new, all) = (offer(vec![id(&next)]), offer(sorted(&[ours, next])));
+    assert_eq!(heard, [filter(1), filter(3), new, all]);
 }
 
 #[test]
@@ -1396,7 +1331,7 @@ fn a_new_peer_waits_for_its_first_announcement_too() {
 #[test]
 fn a_filter_holds_back_and_lets_go() {
     let mut node = Node::new();
-    let peer = node.outbound(1);
+    let peer = node.settled(1);
     let old = payment(&[coin(9)], 8_458, 1);
     node.relay.filter(peer, 3_000);
     // The parent pays 1,000 and its child 9,000, together 5,000. The peer would refuse the parent.
@@ -1408,17 +1343,25 @@ fn a_filter_holds_back_and_lets_go() {
         node.own(tx);
     }
     node.pass(200);
-    assert_eq!(node.announcements(), [(1, ids(&[exact]))]);
-    // It falls, but the node looks again only 10 minutes after the start.
+    assert_eq!(
+        node.announcements(),
+        [(1, ids(std::slice::from_ref(&exact)))]
+    );
+    // It falls, but the first round was in the first 30 seconds.
     node.relay.filter(peer, 2_000);
     node.relay.filter(peer, 1_001);
-    node.pass(5_799);
+    node.pass(5_500);
     assert_eq!(node.announcements(), []);
-    node.pass(201);
-    assert_eq!(node.announcements(), [(1, ids(&[below]))]);
+    node.pass(700);
+    assert_eq!(
+        node.announcements(),
+        [(1, sorted(&[exact.clone(), below.clone()]))]
+    );
     node.relay.filter(peer, 1_000);
     node.pass(6_300);
-    assert_eq!(node.announcements(), [(1, ids(&[old, parent, child]))]);
+    let mut all = sorted(&[exact, below, old, parent]);
+    all.push(id(&child));
+    assert_eq!(node.announcements(), [(1, all)]);
 }
 
 /// The node has asked this peer for no transactions, so a filter would tell it nothing.
@@ -1437,50 +1380,6 @@ fn a_peer_for_blocks_gets_no_filter() {
     node.relay.connected(new, at(node.now));
     node.pass(100);
     assert_eq!(node.filters(), []);
-}
-
-/// The filter falls just when something is in the queue. Neither that nor what was held is lost.
-#[test]
-fn a_falling_filter_keeps_the_queue() {
-    let mut node = Node::new();
-    let peer = node.outbound(1);
-    node.relay.filter(peer, 50 * FEE * 1_000 / 8_000);
-    let low = simple(1);
-    node.own(&low);
-    node.pass(6_000);
-    assert_eq!(node.announcements(), []);
-    let high = payment(&[coin(2)], 100 * FEE, 1);
-    node.own(&high);
-    // The same payment again, as when its owner sends it twice.
-    node.relay.announce_again(&id(&high));
-    node.relay.filter(peer, 0);
-    node.pass(600);
-    let sent = node.announcements().into_iter().flat_map(|a| a.1);
-    assert_eq!(sent.collect::<Vec<_>>(), sorted(&[low, high]));
-}
-
-/// If a filter held back more than C17, the newest go to the peer. It is more likely to have the
-/// others, from before its filter was so high, and nobody else may know the newest.
-#[test]
-fn a_falling_filter_lets_go_of_the_newest() {
-    let mut node = Node::new();
-    let peer = node.outbound(1);
-    node.relay.filter(peer, 20_000);
-    let txs = txs(0..MAX_KNOWN as u64 + 3);
-    txs.iter().for_each(|tx| node.own(tx));
-    node.pass(6_000);
-    assert_eq!(node.announcements(), []);
-    node.relay.filter(peer, 1_000);
-    let fresh = payment(&[coin(1_000_000)], 100 * FEE, 1);
-    node.own(&fresh);
-    node.pass(600);
-    let mut heard: Vec<_> = node
-        .announcements()
-        .into_iter()
-        .flat_map(|(_, ids)| ids)
-        .collect();
-    heard.sort();
-    assert_eq!(heard, sorted(&[&txs[4..], &[fresh]].concat()));
 }
 
 #[test]
@@ -1560,6 +1459,7 @@ fn the_recommended_rate_passes_the_filter_of_a_peer() {
                 accept(&mut node, &tx);
             }
         }
+        heard.dedup();
         assert_eq!(heard, [id(&tx)], "{rate}");
         node.pool.remove([read(&tx).txid]);
         node.pass(4_800);
@@ -1768,31 +1668,6 @@ fn a_failing_disk_does_not_repeat_requests() {
     assert_eq!(asked.len(), 4 * 16);
 }
 
-/// The filters of all peers fall at the same time. The node looks through its mempool for one of
-/// them in each step, because that takes tens of milliseconds when it is full.
-#[test]
-fn one_look_at_the_mempool_in_each_step() {
-    let mut node = Node::new();
-    let peers: Vec<_> = (1..=112).map(|n| node.inbound(n)).collect();
-    for peer in &peers {
-        node.relay.filter(*peer, u64::MAX);
-    }
-    let tx = simple(1);
-    node.own(&tx);
-    node.pass(6_000);
-    assert_eq!(node.announcements(), []);
-    for peer in &peers {
-        node.relay.filter(*peer, 0);
-    }
-    let mut told = BTreeSet::new();
-    for step in 1..=1_200 {
-        node.pass(1);
-        told.extend(node.announcements().into_iter().map(|(peer, _)| peer));
-        assert!(told.len() <= step, "{} after {step} steps", told.len());
-    }
-    assert_eq!(told.len(), 112);
-}
-
 /// Honest nodes pass on every payment to all, each asks for it once, and nobody is disconnected.
 #[test]
 fn payments_reach_every_node() {
@@ -1864,6 +1739,153 @@ fn payments_reach_every_node() {
     assert_eq!(asked.len(), (NODES - 1) * all.len());
 }
 
+/// Every 10 minutes a peer hears of the next 1,000 that wait, from the newest to the oldest, whether it
+/// has asked for them or announced them itself. A transaction always comes with its parents.
+#[test]
+fn all_that_waits_is_announced_again() {
+    let mut node = Node::new();
+    let all = txs(0..2_500);
+    all.iter().for_each(|tx| node.own(tx));
+    // It is the newest, and its parent is the oldest.
+    let child = child_of(&all[0], FEE);
+    node.own(&child);
+    let outbound = node.outbound(1);
+    let inbound = node.inbound(2);
+    node.announce(inbound, &all[2_400..]);
+    node.pass(300);
+    let first = [
+        sorted(&[&all[..1], &all[1_502..]].concat()),
+        ids(std::slice::from_ref(&child)),
+    ]
+    .concat();
+    let mut heard = node.announcements();
+    let mut told = BTreeSet::new();
+    let mut note = |heard: &mut Vec<(u64, Vec<Hash32>)>| {
+        let theirs = heard.iter().filter(|(peer, _)| *peer == inbound.0);
+        told.extend(theirs.flat_map(|(_, ids)| ids.clone()));
+        heard.retain(|(peer, _)| *peer == outbound.0);
+    };
+    note(&mut heard);
+    assert_eq!(heard, [(1, first.clone())]);
+    let second = sorted(&all[502..1_502]);
+    let third = sorted(&all[..502]);
+    for part in [&second, &third, &first] {
+        node.pass(5_700);
+        let mut heard = node.announcements();
+        note(&mut heard);
+        assert_eq!(heard, []);
+        node.pass(300);
+        let mut heard = node.announcements();
+        note(&mut heard);
+        assert_eq!(heard, [(1, part.clone())]);
+        // These copies count, because they come again and again.
+        assert_eq!(node.relay.serve(outbound, &part[7]), Some(false));
+    }
+    // An inbound one hears of all too, and of what it has announced itself.
+    assert_eq!(told.len(), 2_501);
+}
+
+/// A peer that has announced a payment can have lost it since.
+#[test]
+fn a_peer_hears_again_of_what_it_has_announced() {
+    let mut node = Node::new();
+    let peers = [node.outbound(1), node.inbound(2)];
+    let tx = simple(1);
+    node.own(&tx);
+    for peer in peers {
+        node.announce(peer, std::slice::from_ref(&tx));
+    }
+    node.pass(6_300);
+    let heard: BTreeSet<_> = node.announcements().into_iter().collect();
+    let expected = [1, 2].map(|peer| (peer, vec![id(&tx)]));
+    assert_eq!(heard, BTreeSet::from(expected));
+}
+
+/// What a peer sees of a payment does not depend on who made it, nor on when the peer came. In one
+/// world the first of two payments is from this node's user and the second from another peer, and in
+/// the other world it is the other way round.
+#[test]
+fn nobody_sees_who_made_a_payment() {
+    let both = txs(0..2);
+    for seed in 0..20 {
+        let worlds = [0, 1].map(|own| {
+            let mut node = Node::with_seed(seed);
+            let giver = node.outbound(1);
+            node.outbound(2);
+            node.inbound(3);
+            node.pass(100);
+            node.announce(giver, &both[1 - own..2 - own]);
+            node.pass(1);
+            let mut seen = Vec::new();
+            for tenth in 0..15_000 {
+                // The second one comes 17 seconds after the first.
+                for (n, tx) in both.iter().enumerate() {
+                    if tenth != n as u64 * 170 {
+                        continue;
+                    }
+                    if n == own {
+                        node.own(tx);
+                    } else {
+                        node.arrive(giver, tx);
+                        assert_eq!(node.check().unwrap().1, Outcome::Added);
+                    }
+                }
+                // One new inbound connection every second at first, and later others.
+                if tenth < 300 && tenth % 10 == 3 {
+                    node.inbound(100 + tenth);
+                }
+                if tenth == 1_000 {
+                    node.inbound(4);
+                    node.outbound(5);
+                }
+                node.pass(1);
+                for action in node.relay.take_out() {
+                    let Action::Send(peer, Message::TxInv(ids)) = action else {
+                        continue;
+                    };
+                    if peer == giver {
+                        continue;
+                    }
+                    let free = ids.iter().map(|id| node.relay.serve(peer, id));
+                    seen.push((tenth, peer.0, ids.clone(), free.collect::<Vec<_>>()));
+                }
+            }
+            seen
+        });
+        assert!(worlds[0].len() > 30);
+        assert_eq!(worlds[0], worlds[1], "seed {seed}");
+    }
+}
+
+/// All inbound peers hear the same at the same moment. Otherwise somebody who opens one connection
+/// after the other would see by those that hear of a payment when it came.
+#[test]
+fn inbound_peers_hear_the_same_whenever_they_came() {
+    let mut node = Node::new();
+    node.pass(600);
+    let first = simple(1);
+    node.own(&first);
+    node.inbound(1);
+    let second = simple(2);
+    node.own(&second);
+    node.inbound(2);
+    let heard = loop {
+        node.pass(1);
+        let heard = node.announcements();
+        if !heard.is_empty() {
+            break heard;
+        }
+    };
+    let both = sorted(&[first, second]);
+    assert_eq!(heard, [(1, both.clone()), (2, both)]);
+    // This one hears of them with all that waits, like the others.
+    node.inbound(3);
+    node.pass(4_000);
+    assert_eq!(node.announcements(), []);
+    node.pass(2_000);
+    assert_eq!(node.announcements().len(), 3);
+}
+
 /// Numbers from a seed. They need not be good.
 struct Dice(u64);
 
@@ -1875,8 +1897,9 @@ impl Dice {
 }
 
 /// Whatever the relay puts off or drops has to reach every node in the end. So here nodes sync for a
-/// while, filters rise and fall, messages cannot be sent, connections begin as temporary ones, and
-/// one node makes payments before it has a peer.
+/// while and lose payments, filters rise and fall, messages cannot be sent, connections begin as
+/// temporary ones, one node makes payments before it has a peer, and somebody asks every node for
+/// everything and tells nobody.
 #[test]
 fn random_networks_lose_no_payment() {
     (0..40).for_each(random_network);
@@ -1885,6 +1908,8 @@ fn random_networks_lose_no_payment() {
 fn random_network(seed: u64) {
     const NODES: u64 = 6;
     const ALONE: u64 = NODES;
+    /// Asks every node for everything, and tells nobody.
+    const THIEF: u64 = NODES + 1;
     // In tenths of a second. At first there is trouble, and then every filter has time to fall.
     const TROUBLE: u64 = 3_000;
     const END: u64 = TROUBLE + 14_000;
@@ -1913,11 +1938,14 @@ fn random_network(seed: u64) {
         node.relay.connected(new, at(node.now));
         nodes[b as usize].inbound(a);
     }
+    for node in &mut nodes {
+        node.inbound(THIEF);
+    }
     let kept_at = dice.below(TROUBLE);
     let connected_at = dice.below(TROUBLE);
     let mut syncs = vec![false; nodes.len()];
     let mut line: VecDeque<(u64, u64, Message)> = VecDeque::new();
-    let (mut made, mut last) = (Vec::new(), Vec::new());
+    let (mut made, mut makers, mut last) = (Vec::new(), Vec::new(), Vec::new());
     for tenth in 0..END {
         let is_trouble = tenth < TROUBLE;
         // The end goes in steps of a second.
@@ -1949,9 +1977,23 @@ fn random_network(seed: u64) {
                 && node.pool.check(&read(&tx), 0).is_ok()
             {
                 node.own(&tx);
-                node.relay.nobody_has(&id(&tx));
                 made.push(tx.clone());
+                makers.push(n);
                 last.push((n, tx));
+            }
+        }
+        // A node loses a payment that is not its own, for whatever reason.
+        if is_trouble && dice.below(50) == 0 && !made.is_empty() {
+            let (n, which) = (
+                dice.below(NODES + 1),
+                dice.below(made.len() as u64) as usize,
+            );
+            let node = &mut nodes[n as usize];
+            let gone = [read(&made[which]).txid];
+            let after = |tx: &Payment| tx.spends.iter().any(|coin| gone.contains(&coin.txid));
+            let has_child = node.pool.arrivals(None).iter().any(|(_, tx)| after(tx));
+            if makers[which] != n && !has_child {
+                node.pool.remove(gone);
             }
         }
         for n in 0..=NODES {
@@ -1981,11 +2023,22 @@ fn random_network(seed: u64) {
             match message {
                 Message::TxInv(ids) => node.relay.announced(peer, &ids, &node.pool, at(node.now)),
                 Message::FeeFilter(rate) => node.relay.filter(peer, rate),
+                Message::NotFound(NotFound::Transactions(ids)) => {
+                    node.relay.not_found(peer, &ids, &node.pool, at(node.now));
+                }
                 Message::Tx(tx) => node.arrive(peer, &tx),
                 Message::GetTx(ids) => {
                     for wtxid in ids {
-                        assert!(node.relay.serve(peer, &wtxid).is_some());
-                        let payment = node.pool.by_wtxid(&wtxid).unwrap();
+                        // It can have lost the payment, or have failed to announce it again.
+                        let is_known = node.relay.serve(peer, &wtxid).is_some();
+                        let Some(payment) = node.pool.by_wtxid(&wtxid).filter(|_| is_known) else {
+                            line.push_back((
+                                to,
+                                from,
+                                Message::NotFound(NotFound::Transactions(vec![wtxid])),
+                            ));
+                            continue;
+                        };
                         let tx = Transaction::decode(&payment.bytes).unwrap();
                         line.push_back((to, from, Message::Tx(tx)));
                     }
@@ -2008,6 +2061,11 @@ fn random_network(seed: u64) {
                     Action::Send(to, message) if is_trouble && dice.below(10) == 0 => {
                         node.relay.unsent(to, &message, at(node.now));
                     }
+                    Action::Send(PeerId(THIEF), Message::TxInv(ids)) => {
+                        for wtxid in ids {
+                            assert!(node.relay.serve(PeerId(THIEF), &wtxid).is_some());
+                        }
+                    }
                     Action::Send(to, message) => line.push_back((n as u64, to.0, message)),
                     Action::Disconnect(peer) => panic!("{n} disconnects {peer:?}"),
                 }
@@ -2015,7 +2073,7 @@ fn random_network(seed: u64) {
         }
     }
     assert!(made.len() > 100, "{}", made.len());
-    for (n, node) in nodes[..NODES as usize].iter().enumerate() {
+    for (n, node) in nodes.iter().enumerate() {
         let lacks = made
             .iter()
             .filter(|tx| node.pool.by_wtxid(&id(tx)).is_none());

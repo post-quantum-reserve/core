@@ -34,7 +34,7 @@ use super::peers::{InboundPeer, Outbound, PeerId};
 use super::relay;
 use super::served::{Charge, Served, RECENT_BLOCKS};
 use super::session::Received;
-use super::storage::{check_body, BlockAnswer, Body, Followed, Storage, Waiting};
+use super::storage::{check_body, BlockAnswer, Body, Storage, Waiting};
 use super::sync::{HeaderSync, Out};
 use super::Violation;
 use crate::archive::MAX_BLOCK_BYTES;
@@ -385,29 +385,17 @@ impl<R: HeaderRules> Service<R> {
     }
 
     /// Checks a transaction of the node's own user, keeps it and announces it. One that waits already
-    /// is announced again, and counts as refused with [`Refusal::Known`]. `None` if this node relays
-    /// no transactions.
+    /// counts as refused with [`Refusal::Known`], and the node announces it again from time to time
+    /// anyway. `None` if this node relays no transactions.
     pub fn add_payment(&self, tx: &Transaction) -> Result<Option<Result<(), Refused>>, StoreError> {
         let joined = self.network.handler();
         let Some((waiting, payments)) = joined.payments() else {
             return Ok(None);
         };
         let added = waiting.add(tx, joined.now().unix)?;
-        let id = txid(&joined.hash, tx.base());
-        match added {
-            Ok(()) => {
-                let mut relay = lock(payments);
-                let wtxid = wtxid(&joined.hash, tx);
-                relay.accepted(&wtxid, &id);
-                relay.nobody_has(&wtxid);
-            }
-            Err(Refused::Unwanted(Refusal::Known)) => joined.with_relay(|relay, pool, _| {
-                // It may wait with another signature.
-                if let Some(payment) = pool.get(&id) {
-                    relay.announce_again(&payment.wtxid);
-                }
-            }),
-            Err(_) => {}
+        if added.is_ok() {
+            let id = txid(&joined.hash, tx.base());
+            lock(payments).accepted(&wtxid(&joined.hash, tx), &id);
         }
         joined.send_check();
         Ok(Some(added))
@@ -562,7 +550,12 @@ impl<R: HeaderRules> Joined<R> {
             Ok((Ok(added), tx)) => {
                 let outcome = match added {
                     Ok(()) => relay::Outcome::Added,
-                    Err(Refused::Unknown | Refused::Early) => relay::Outcome::Later,
+                    // The newest block may contain most of what it is connected to.
+                    Err(
+                        Refused::Unknown
+                        | Refused::Early
+                        | Refused::Unwanted(Refusal::ClusterFull | Refusal::ChildTooHeavy),
+                    ) => relay::Outcome::Later,
                     Err(Refused::Signature) => relay::Outcome::Broken,
                     Err(_) => relay::Outcome::Refused,
                 };
@@ -587,11 +580,8 @@ impl<R: HeaderRules> Joined<R> {
             return;
         };
         match waiting.follow(self.now().unix) {
-            Ok(Followed { mined, returned }) => {
-                self.with_relay(|relay, _, now| {
-                    relay.new_tip(&mined, now);
-                    returned.iter().for_each(|wtxid| relay.nobody_has(wtxid));
-                });
+            Ok(mined) => {
+                self.with_relay(|relay, _, now| relay.new_tip(&mined, now));
                 self.send_check();
             }
             // It catches up at the next call.

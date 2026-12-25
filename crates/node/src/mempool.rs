@@ -93,8 +93,6 @@ pub struct Mempool {
     retry: bool,
     /// The `wtxid` of what the blocks contain that joined last.
     mined: Vec<Hash32>,
-    /// The `wtxid` of what lost blocks contained when the chain changed last.
-    returned: Vec<Hash32>,
     /// The latest time that a caller has given. A clock can go back, and this does not.
     now: u64,
 }
@@ -113,7 +111,6 @@ impl Mempool {
             aside: Vec::new(),
             retry: false,
             mined: Vec::new(),
-            returned: Vec::new(),
             now: 0,
         }
     }
@@ -127,12 +124,6 @@ impl Mempool {
     /// last. None after a reorganization.
     pub fn mined(&self) -> &[Hash32] {
         &self.mined
-    }
-
-    /// The `wtxid` of each transaction in the blocks that left the active chain when it changed last.
-    /// Not all of them have to wait again.
-    pub fn returned(&self) -> &[Hash32] {
-        &self.returned
     }
 
     /// How many transactions wait, with those kept aside until their parent is mined again.
@@ -226,7 +217,6 @@ impl Mempool {
             // Many blocks are faster to check against than to read.
             let joined = joined.filter(|height| store.height() - height <= MAX_LOST_BLOCKS as u64);
             self.mined.clear();
-            self.returned.clear();
             match joined {
                 Some(height) => {
                     let mut blocks = Vec::new();
@@ -241,12 +231,7 @@ impl Mempool {
                         self.pool.confirm(block);
                     }
                 }
-                None => {
-                    let lost = lost(store, self.tip)?;
-                    self.returned
-                        .extend(lost.iter().map(|payment| payment.wtxid));
-                    self.start_again(lost);
-                }
+                None => self.start_again(lost(store, self.tip)?),
             }
             self.tip = store.tip();
             self.retry = true;

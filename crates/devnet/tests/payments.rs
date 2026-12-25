@@ -89,7 +89,7 @@ impl Time {
 
     /// Lets time pass, a second at a time, until this is true.
     fn until(&self, nodes: &[&Peer], what: impl Fn() -> bool) {
-        for _ in 0..400 {
+        for _ in 0..1_500 {
             for _ in 0..5 {
                 if what() {
                     return;
@@ -472,6 +472,8 @@ fn what_a_peer_says_reaches_the_relay() {
     assert_eq!(first.next(), Some(request));
     first.send(&Message::Tx(tx.clone()));
     settle(|| node.has(&tx));
+    // Inbound peers that come later hear of it only after 10 minutes.
+    time.pass(&all, 60);
 
     // One hears of payments, one has not asked for them, and one wants a higher rate.
     let mut hears = Raw::connect(&node);
@@ -494,7 +496,13 @@ fn what_a_peer_says_reaches_the_relay() {
         let paid = node.pay(again.unwrap_or(&own));
         assert_eq!(paid, if again.is_some() { known } else { Ok(()) });
         time.pass(&all, 90);
-        assert_eq!(hears.heard(), std::slice::from_ref(&offer));
+        // The wallet's user cannot make the node say it once more.
+        let expected = if again.is_some() {
+            vec![]
+        } else {
+            vec![offer.clone()]
+        };
+        assert_eq!(hears.heard(), expected);
         assert_eq!(mute.heard(), []);
         assert_eq!(picky.heard(), []);
     }
@@ -663,13 +671,18 @@ fn payments_do_not_show_a_check() {
     let request = Message::GetTx(ids(&[&theirs]));
     assert_eq!(temporary.next(), Some(request));
     temporary.send(&Message::Tx(theirs.clone()));
-    let mut heard = Vec::new();
+    // And it hears of what waits, like every new peer.
+    let mut heard = [vec![], vec![]];
     for _ in 0..90 {
-        assert_eq!(temporary.heard(), []);
+        heard[0].extend(temporary.heard());
         time.pass(&[&node], 1);
-        heard.extend(hides.heard());
+        heard[1].extend(hides.heard());
     }
-    assert_eq!(heard, [Message::TxInv(ids(&[&theirs]))]);
+    let [temporary, hides] = heard;
+    let told =
+        |message: &Message| matches!(message, Message::TxInv(of) if of.contains(&ids(&[&ours])[0]));
+    assert!(temporary.iter().any(told));
+    assert_eq!(hides, [Message::TxInv(ids(&[&theirs]))]);
 }
 
 /// A payment that the node took while it had no peer reaches the first one, and so does one from a
@@ -702,4 +715,86 @@ fn payments_that_nobody_has_are_passed_on() {
     other.service.add_block(&rivals[1]).unwrap();
     time.until(&all, || other.has(&lost));
     assert!(alone.has(&early) && alone.has(&lost));
+}
+
+/// A payment with three inputs spends a coin of a block that the chain loses. The nodes with the
+/// other block cannot keep it before that coin is in a block again, and it must reach them then.
+#[test]
+fn a_payment_from_a_fork_reaches_the_others() {
+    let miner = TestNode::new("fork-miner");
+    let blocks = miner.grow(&owner(), 732);
+    let coin = coins(&blocks);
+    let rival = TestNode::new("fork-rival");
+    for block in &blocks {
+        assert_eq!(rival.submit(block), "active");
+    }
+    let rivals = rival.grow(&[9; 32], 2);
+    let parent = spend(&[coin[0]], FEE, 1, SOUND);
+    assert!(miner.send(&parent) && rival.send(&parent));
+    let (block, _) = miner.mine(&owner());
+    let (with_parent, _) = rival.mine(&[9; 32]);
+    let from = [created(&parent)[0], coin[1], coin[2]];
+    let paid = spend(&from, 3 * FEE, 1, SOUND);
+
+    // The first time the others hear of it before their block wins, and the second time not.
+    for is_told in [true, false] {
+        let time = Time::new();
+        let theirs = [&blocks[..], &rivals[..1]].concat();
+        let other = Peer::new(&time, &format!("fork-other-{is_told}"), &theirs, &[]);
+        assert_eq!(other.pay(&parent), Ok(()));
+        let ours = [&blocks[..], std::slice::from_ref(&block)].concat();
+        let name = format!("fork-node-{is_told}");
+        let node = Peer::new(&time, &name, &ours, &[other.address]);
+        let all = [&node, &other];
+        time.until(&all, || node.service.network().connections() == 1);
+        time.pass(&all, 30);
+        assert_eq!(node.pay(&paid), Ok(()));
+        if is_told {
+            time.pass(&all, 60);
+        }
+        assert!(!other.has(&paid));
+        other.service.add_block(&rivals[1]).unwrap();
+        settle(|| node.has(&parent));
+        assert!(!node.has(&paid), "it is aside");
+        // It cannot be announced meanwhile.
+        time.pass(&all, 60);
+        other.service.add_block(&with_parent).unwrap();
+        settle(|| node.has(&paid) && !node.has(&parent));
+        time.until(&all, || other.has(&paid));
+    }
+}
+
+/// Eight payments in a row are in the newest block, and the ninth spends the last one. A node that
+/// hears of it just before that block has no room for it yet.
+#[test]
+fn the_ninth_in_a_row_waits_for_the_block() {
+    let miner = TestNode::new("ninth-miner");
+    let blocks = miner.grow(&owner(), 730);
+    let mut row = vec![spend(&coins(&blocks)[..1], FEE, 1, SOUND)];
+    let next = |row: &[Transaction], twist| spend(&created(row.last().unwrap()), FEE, 1, twist);
+    for _ in 0..7 {
+        row.push(next(&row, SOUND));
+    }
+    let time = Time::new();
+    let node = Peer::new(&time, "ninth", &blocks, &[]);
+    for tx in &row {
+        assert_eq!(node.pay(tx), Ok(()));
+        assert!(miner.send(tx));
+    }
+    let (block, _) = miner.mine(&owner());
+    let mut peer = Raw::connect(&node);
+    time.until(&[&node], || node.service.network().connections() == 1);
+    time.pass(&[&node], 60);
+    peer.heard();
+    let newest = Twist {
+        min_spend_height: 732,
+        ..SOUND
+    };
+    let ninth = next(&row, newest);
+    peer.offer(&ninth, &time, &node);
+    assert_eq!(peer.heard(), []);
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(!node.has(&ninth));
+    node.service.add_block(&block).unwrap();
+    settle(|| node.has(&ninth));
 }

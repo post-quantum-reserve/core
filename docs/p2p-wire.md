@@ -340,7 +340,7 @@ The receiver checks in this order, so that the expensive step comes last: size, 
 | Result | Action |
 | --- | --- |
 | Does not decode, or a signature is invalid | Disconnect |
-| Input unknown, or valid only in one of the two blocks after the next | Keep in the orphan pool within its limits |
+| Input unknown, valid only in one of the two blocks after the next, or too much connected to it for now | Keep in the orphan pool within its limits |
 | Input already spent, a wrong key, below the fee floor, valid only later than that, or over a policy limit | Drop. A wrong key costs the node one hash, and the sender the bytes (C21) |
 | A verification budget is used up | Keep it waiting (G15), and request nothing more from this peer until it is checked. A budget is used up when nothing is left in it, so one transaction can take it below zero |
 
@@ -352,7 +352,7 @@ Two transactions can share a `txid` and differ in their signatures. The mempool 
 
 **OPEN-8: saving announcement bandwidth.** Set reconciliation (Minisketch as in BIP 330, or rateless IBLT) sends less than announcing every ID to every peer. At about 1.94 transactions per second, full announcement costs about 62 bytes per second per link `[estimate]`, so version 1 announces every ID.
 
-**OPEN-9: hiding where a transaction came from.** Working default: announce to each peer after a random, exponentially distributed delay with a mean of 2 s for peers the node chose and 5 s for others. All inbound peers hear at the same moments. Otherwise somebody with many connections could take the earliest of many delays, which says more about when the node got the transaction. The order of the IDs in a `txinv` must not show the order of arrival either. Dandelion-style routing hides more, but adds states and failure cases.
+**OPEN-9: hiding where a transaction came from.** Working default: announce to each peer after a random, exponentially distributed delay with a mean of 2 s for peers the node chose and 5 s for others. All inbound peers hear the same at the same moments. Every 10 minutes each peer hears again of the next 1,000 waiting transactions, whoever made them ([mempool](./mempool.md) section 7), so that a lost one is repaired without a sign of its maker. Otherwise somebody with many connections could take the earliest of many delays, which says more about when the node got the transaction. The order of the IDs in a `txinv` must not show the order of arrival either. Dandelion-style routing hides more, but adds states and failure cases.
 
 ## 10. Finding peers
 
@@ -568,14 +568,14 @@ C23 also acts on an honest peer that downloads from one node at more than 2 MiB 
 | G15 | Transactions waiting for checks | 16 MiB, of which 8 MiB only for outbound peers. Each counts 1,024 bytes on top. A peer with 1 MiB waiting is asked for nothing more | Drop the last to arrive from the address, or outbound peer, with the most |
 | G16 | Signatures verified for unconfirmed transactions | 64 burst, then 64 per second, for inbound peers. The same again for outbound peers | Keep the transaction waiting |
 | G17 | Orphan transactions | 100 entries, 4 MiB, 5 min each | Drop the oldest from the address, or outbound peer, with the most: the most entries if there are too many, and otherwise the most bytes. If several have as many, the oldest of theirs. If the oldest of all went, one peer could push out everyone's |
-| G18 | Rejected `wtxid`s remembered, cleared when the best block changes | 16,384 | Forget the oldest |
+| G18 | Rejected `wtxid`s remembered, for one hour or until blocks leave the active chain | 16,384 | Forget the oldest |
 | G19 | Mempool | 256 MiB | Evict the lowest fee rate ([mempool](./mempool.md#5-when-it-is-full)) |
 | G20 | Address table | 81,920 entries and 16 MiB | Replace within the same slot, or drop the new one if the old one is still good (section 10.1) |
 | G21 | Stored headers that are on neither the best chain nor a sync in progress | 100,000 | Forget the branch with the least work |
 | G22 | All memory for peers, without the mempool and the header index | 384 MiB | Refuse new connections, then evict inbound peers |
 | G23 | Bytes of `tx` answers from inbound peers that did not enter the mempool | 16 MiB burst, then 256 KiB per second | Until the budget refills, request transactions only from outbound peers and from inbound address groups that used less than 1 MiB in the last hour |
 | G24 | Header syncs with inbound peers that failed | 6 per hour, of which at most 2 with one address group | Until then, no header sync with that group, or with any inbound peer once all 6 are used |
-| G25 | Answer bytes sent to inbound peers. Not counted: a block among the last 10, once per address, and a transaction announced on that connection, once, unless it was announced only because of its child | 256 GiB per 24 h. For one address group, 32 GiB once all groups together have used 128 GiB, and 1 GiB once they have used 256 GiB | That group gets `notfound` for blocks that count, and is disconnected if it asks for anything else that counts |
+| G25 | Answer bytes sent to inbound peers. Not counted: a block among the last 10, once per address, and a transaction announced on that connection, once, unless it was announced only because of its child or again with all that waits | 256 GiB per 24 h. For one address group, 32 GiB once all groups together have used 128 GiB, and 1 GiB once they have used 256 GiB | That group gets `notfound` for blocks that count, and is disconnected if it asks for anything else that counts |
 | G26 | Recent blocks kept in memory for compact relay | 10 blocks and 40 MiB | Drop the oldest, and answer `getblocktxn` for it with `notfound` |
 | G27 | Addresses remembered as passed on, for 20 h | 100,000, of which at most 1,000 in one address group | Forget the oldest, first within a group that is over its share |
 | G28 | Block bodies on disk that wait for their parent | 1,023 blocks and 2 GiB. They use no memory | Do not request more. G7 already implies it |

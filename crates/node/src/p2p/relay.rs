@@ -39,8 +39,9 @@ pub const ENOUGH_WAITING: usize = 1 << 20;
 pub const MAX_ORPHANS: usize = 100;
 pub const ORPHAN_BYTES: usize = 4 << 20;
 pub const ORPHAN_FOR: Duration = Duration::from_secs(300);
-/// Refused transactions that are remembered until the best block changes (G18).
+/// Refused transactions that are remembered, and how long (G18).
 pub const MAX_REFUSED: usize = 16_384;
+pub const REFUSED_FOR: Duration = Duration::from_secs(3_600);
 /// How long the node waits for an outbound peer to announce a transaction too.
 pub const WAIT_FOR_OUTBOUND: Duration = Duration::from_secs(2);
 /// How long a peer may take before the node also asks another one.
@@ -48,8 +49,11 @@ pub const ASK_AGAIN: Duration = Duration::from_secs(60);
 /// The mean delay before an announcement (OPEN-9).
 pub const DELAY_OUTBOUND: Duration = Duration::from_secs(2);
 pub const DELAY_INBOUND: Duration = Duration::from_secs(5);
-/// The shortest time between two `feefilter`, unless the rate has risen by a third. A lower filter
-/// of a peer is also looked at no more often than this.
+/// How often a peer hears again of what waits, up to [`MAX_TXINV_IDS`] at a time.
+pub const AGAIN: Duration = Duration::from_secs(600);
+/// A new peer has this long to send its `feefilter` before its first round.
+pub const FIRST_ROUND: Duration = Duration::from_secs(5);
+/// The shortest time between two `feefilter`, unless the rate has risen by a third.
 pub const FILTER_AGAIN: Duration = Duration::from_secs(600);
 /// What an inbound address group may use of G23 in an hour once G23 is used up.
 pub const GROUP_BYTES: u64 = 1 << 20;
@@ -195,13 +199,23 @@ impl<T> Ids<T> {
     }
 
     fn remove(&mut self, ids: &[Hash32]) {
-        let before = self.notes.len();
         for id in ids {
             self.notes.remove(id);
         }
-        if self.notes.len() < before {
-            self.order.retain(|id| self.notes.contains_key(id));
+        self.order.retain(|id| self.notes.contains_key(id));
+    }
+
+    /// Forgets the oldest one if its note says so.
+    fn expires(&mut self, is_over: impl Fn(&T) -> bool) -> bool {
+        let oldest = self.order.front();
+        let note = oldest.and_then(|id| self.notes.get(id));
+        if !note.is_some_and(is_over) {
+            return false;
         }
+        if let Some(oldest) = self.order.pop_front() {
+            self.notes.remove(&oldest);
+        }
+        true
     }
 
     fn clear(&mut self) {
@@ -219,8 +233,8 @@ enum Known {
     Delivered,
     /// This node announced it, and has not sent it yet.
     Announced,
-    /// This node has sent it, or announced it a second time because of a child. It may go to the peer
-    /// again and again in that way, so only the child is free (G25).
+    /// This node has sent it, or announced it because of a child or with all that waits. It may go to
+    /// the peer again and again in these ways, so it is not free (G25).
     Sent,
 }
 
@@ -239,13 +253,21 @@ struct Peer {
     queue: VecDeque<Hash32>,
     /// Its `feefilter`.
     filter: u64,
-    /// The filter was this high when its queue was filled, and has fallen since.
-    held_above: Option<u64>,
-    look_again_at: Duration,
     /// When to announce next. Inbound peers have one time for all.
     announce_at: Duration,
+    /// When it hears again of what waits. Inbound peers have one time for all.
+    round: Round,
     /// The last `feefilter` that it got, and when.
     told: Option<(u64, Duration)>,
+}
+
+/// Goes through all that waits, from the newest to the oldest and then from the beginning, one message
+/// each time.
+#[derive(Debug, Clone, Copy)]
+struct Round {
+    at: Duration,
+    /// The next one begins before this arrival in the mempool, or with the newest.
+    before: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -291,15 +313,16 @@ pub struct Relay {
     orphans: VecDeque<Orphan>,
     /// What the caller is checking.
     checking: Option<Hash32>,
-    refused: Ids<()>,
-    /// Waiting transactions that perhaps no other node has. Some may have left the mempool since.
-    unheard: Ids<()>,
+    refused: Ids<Duration>,
+    /// What the mempool has got since the inbound peers were told last.
+    untold: Ids<()>,
     /// G16, for inbound and for outbound peers.
     signatures: [Bucket; 2],
     /// G23, and what each address group has used since when.
     useless: Bucket,
     groups: HashMap<Group, (u64, Duration)>,
     announce_inbound_at: Duration,
+    inbound_round: Round,
     /// What to request with the next [`Relay::take_out`].
     requests: BTreeMap<PeerId, Vec<Hash32>>,
     out: Vec<Action>,
@@ -345,11 +368,12 @@ impl Relay {
             orphans: VecDeque::new(),
             checking: None,
             refused: Ids::new(MAX_REFUSED),
-            unheard: Ids::new(MAX_KNOWN),
+            untold: Ids::new(MAX_KNOWN),
             signatures: [signatures(), signatures()],
             useless: Bucket::new(16 << 20, 2_621_440, now),
             groups: HashMap::new(),
             announce_inbound_at: now,
+            inbound_round: Round::new(now),
             requests: BTreeMap::new(),
             out: Vec::new(),
         }
@@ -390,7 +414,7 @@ impl Relay {
             true => Owner::Outbound(new.id),
             false => Owner::Inbound(Payer::of(new.ip), Group::of(new.ip)),
         };
-        let mut peer = Peer {
+        let peer = Peer {
             sender: Sender {
                 peer: new.id,
                 owner,
@@ -402,16 +426,17 @@ impl Relay {
             offers: BTreeMap::new(),
             asked: HashMap::new(),
             known: Ids::new(MAX_KNOWN),
-            queue: VecDeque::new(),
+            // It hears the same as the other inbound ones. Otherwise somebody who opens a connection
+            // every second would see by those that hear of a transaction when it came.
+            queue: match new.outbound || new.is_temporary || !new.takes {
+                true => VecDeque::new(),
+                false => self.untold.order.clone(),
+            },
             filter: 0,
-            held_above: None,
-            look_again_at: now + FILTER_AGAIN,
             announce_at: now + random_delay(&mut self.rng, DELAY_OUTBOUND),
+            round: Round::new(now + FIRST_ROUND),
             told: None,
         };
-        if peer.takes {
-            peer.queue.clone_from(&self.unheard.order);
-        }
         self.peers.insert(new.id, peer);
     }
 
@@ -425,9 +450,7 @@ impl Relay {
             return;
         };
         (peer.takes, peer.gives) = (takes, gives);
-        if takes {
-            peer.queue.clone_from(&self.unheard.order);
-        }
+        peer.round = Round::new(now.mono + FIRST_ROUND);
         let wtxids: Vec<_> = peer.known.order.iter().copied().collect();
         self.announced(id, &wtxids, pool, now);
     }
@@ -479,9 +502,16 @@ impl Relay {
                 }
             }
             Message::TxInv(wtxids) => {
-                peer.known.remove(wtxids);
+                let notes = &peer.known.notes;
+                let is_new = |id: &&Hash32| notes.get(*id) == Some(&Known::Announced);
+                let news: Vec<_> = wtxids.iter().filter(is_new).copied().collect();
+                if news.len() < wtxids.len() {
+                    // The others come again with all that waits.
+                    peer.round = Round::new(now.mono);
+                }
+                peer.known.remove(&news);
                 let room = MAX_KNOWN.saturating_sub(peer.queue.len());
-                for wtxid in wtxids.iter().rev().take(room) {
+                for wtxid in news.iter().rev().take(room) {
                     peer.queue.push_front(*wtxid);
                 }
             }
@@ -500,7 +530,6 @@ impl Relay {
         for wtxid in wtxids {
             peer.known.insert(*wtxid, Known::Theirs);
         }
-        self.unheard.remove(wtxids);
         if !self.is_ready || !peer.gives {
             return;
         }
@@ -835,9 +864,9 @@ impl Relay {
                 });
                 self.drop_orphans(mono);
             }
-            Outcome::Refused => self.refused.insert(check.wtxid, ()),
+            Outcome::Refused => self.refused.insert(check.wtxid, mono),
             Outcome::Broken => {
-                self.refused.insert(check.wtxid, ());
+                self.refused.insert(check.wtxid, mono);
                 self.out.push(Action::Disconnect(id));
             }
             Outcome::Failed => {
@@ -882,13 +911,15 @@ impl Relay {
         }
     }
 
-    /// The best block has changed. `mined` are the transactions of the blocks that joined.
+    /// The best block has changed. `mined` are the transactions of the blocks that joined, or nothing
+    /// if others have left. Then what was refused can be good.
     pub fn new_tip(&mut self, mined: &[Hash32], now: Now) {
-        self.refused.clear();
-        self.unheard.remove(mined);
+        if mined.is_empty() {
+            self.refused.clear();
+        }
         for wtxid in mined {
             // Others may still announce it.
-            self.refused.insert(*wtxid, ());
+            self.refused.insert(*wtxid, now.mono);
             self.unwanted(wtxid);
         }
         while let Some(place) = self
@@ -913,9 +944,11 @@ impl Relay {
     // ------------------------------------------------------------ announcements
 
     /// The mempool has a new transaction, from a peer or from the node's own user. It is announced to
-    /// every peer that does not know it.
+    /// every peer that does not know it. This must be all that happens, whoever it is from, or a peer
+    /// could see which ones this node has made.
     pub fn accepted(&mut self, wtxid: &Hash32, txid: &Hash32) {
         self.unwanted(wtxid);
+        self.untold.insert(*wtxid, ());
         for orphan in &mut self.orphans {
             orphan.is_ready |= orphan.check.parents.contains(txid);
         }
@@ -926,37 +959,9 @@ impl Relay {
         }
     }
 
-    /// Perhaps no other node has this one: it is from the node's own user, or from a block that the
-    /// chain has lost. It is announced to every peer that does not know it, also to those that come
-    /// later, until one of them asks for it or announces it.
-    pub fn nobody_has(&mut self, wtxid: &Hash32) {
-        self.unheard.insert(*wtxid, ());
-        for peer in self.peers.values_mut() {
-            if peer.takes && !peer.known.contains(wtxid) {
-                peer.add_to_queue(*wtxid);
-            }
-        }
-    }
-
-    /// The node's own user has sent a waiting transaction again.
-    pub fn announce_again(&mut self, wtxid: &Hash32) {
-        if !self.peers.values().any(|peer| peer.takes) {
-            self.unheard.insert(*wtxid, ());
-        }
-        for peer in self.peers.values_mut().filter(|peer| peer.takes) {
-            peer.known.remove(&[*wtxid]);
-            if !peer.queue.contains(wtxid) {
-                peer.add_to_queue(*wtxid);
-            }
-        }
-    }
-
     /// A `feefilter` has come.
     pub fn filter(&mut self, id: PeerId, rate: u64) {
         if let Some(peer) = self.peers.get_mut(&id) {
-            if rate < peer.filter {
-                peer.held_above = Some(peer.held_above.map_or(peer.filter, |h| h.max(peer.filter)));
-            }
             peer.filter = rate;
         }
     }
@@ -965,14 +970,14 @@ impl Relay {
     /// time. `None` if the node has not announced it on this connection, or has forgotten that.
     pub fn serve(&mut self, id: PeerId, wtxid: &Hash32) -> Option<bool> {
         let known = self.peers.get_mut(&id)?.known.notes.get_mut(wtxid)?;
-        let is_first = match *known {
-            Known::Announced => true,
-            Known::Sent => false,
-            Known::Theirs | Known::Delivered => return None,
-        };
-        *known = Known::Sent;
-        self.unheard.remove(&[*wtxid]);
-        Some(is_first)
+        match *known {
+            Known::Announced => {
+                *known = Known::Sent;
+                Some(true)
+            }
+            Known::Sent => Some(false),
+            Known::Theirs | Known::Delivered => None,
+        }
     }
 
     /// Takes the steps that are due.
@@ -984,18 +989,16 @@ impl Relay {
             self.ask_from(id, pool, mono);
         }
         let wanted = step_from(pool.wanted(now.unix));
+        while self.refused.expires(|since| mono >= *since + REFUSED_FOR) {}
         let inbound_is_due = mono >= self.announce_inbound_at;
         if inbound_is_due {
             self.announce_inbound_at = mono + random_delay(&mut self.rng, DELAY_INBOUND);
+            self.untold.clear();
         }
-        // One peer in each step, because it takes tens of milliseconds with a full mempool, and the
-        // filters of all peers fall at about the same time.
-        let mut peers = self.peers.values_mut();
-        let next = peers.find(|peer| peer.held_above.is_some() && mono >= peer.look_again_at);
-        if let Some(peer) = next {
-            peer.look_again(pool);
-            peer.look_again_at = mono + FILTER_AGAIN;
-        }
+        let mut inbound_window = match inbound_is_due && mono >= self.inbound_round.at {
+            true => self.inbound_round.next(pool, mono),
+            false => Window::default(),
+        };
         for (id, peer) in &mut self.peers {
             if peer.gives && self.is_ready && peer.has_to_hear(wanted, mono) {
                 peer.told = Some((wanted, mono));
@@ -1009,9 +1012,20 @@ impl Relay {
                 continue;
             }
             peer.announce_at = mono + random_delay(&mut self.rng, DELAY_OUTBOUND);
-            let wtxids = peer.take_announcements(pool);
-            if !wtxids.is_empty() {
-                self.out.push(Action::Send(*id, Message::TxInv(wtxids)));
+            let news = peer.take_announcements(pool);
+            let is_outbound = peer.sender.is_outbound();
+            let again = if is_outbound && peer.takes && mono >= peer.round.at {
+                let mut window = peer.round.next(pool, mono);
+                peer.take_again(&mut window, pool, &news)
+            } else if !is_outbound && peer.takes {
+                peer.take_again(&mut inbound_window, pool, &news)
+            } else {
+                Vec::new()
+            };
+            for wtxids in [news, again] {
+                if !wtxids.is_empty() {
+                    self.out.push(Action::Send(*id, Message::TxInv(wtxids)));
+                }
             }
         }
     }
@@ -1082,29 +1096,113 @@ impl Peer {
         true
     }
 
-    /// Puts what a higher filter has held back into the queue, and what depends on it. That can
-    /// include something from before the peer came, which does no harm.
-    fn look_again(&mut self, pool: &Pool) {
-        let Some(before) = self.held_above.take() else {
-            return;
-        };
-        let mut queue: HashSet<_> = self.queue.iter().copied().collect();
-        let mut in_order = VecDeque::new();
-        for (_, payment) in pool.arrivals(None) {
-            let is_new = !self.known.contains(&payment.wtxid);
-            let was_held = || {
-                waiting_parents(pool, payment).any(|id| queue.contains(&id))
-                    || pool.reaches(&payment.txid, self.filter)
-                        && !pool.reaches(&payment.txid, before)
-            };
-            if queue.contains(&payment.wtxid) || is_new && was_held() {
-                queue.insert(payment.wtxid);
-                in_order.push_back(payment.wtxid);
+    /// Which of these the peer hears of again: all except `news` and what its filter holds back. That
+    /// it has announced one itself does not show that it still has it.
+    fn take_again(&mut self, window: &mut Window, pool: &Pool, news: &[Hash32]) -> Vec<Hash32> {
+        let news: HashSet<_> = news.iter().collect();
+        let mut chosen = Vec::new();
+        let mut held = HashSet::new();
+        for (wtxid, reaches) in window.for_filter(pool, self.filter) {
+            if news.contains(wtxid) {
+                continue;
+            }
+            // Parents come first here, and without one of them the peer cannot use the child.
+            let payment = pool.by_wtxid(wtxid).filter(|_| *reaches);
+            let is_held = |payment| waiting_parents(pool, payment).any(|id| held.contains(&id));
+            if payment.is_none_or(is_held) {
+                held.insert(*wtxid);
+            } else {
+                chosen.push(*wtxid);
             }
         }
-        // The peer is more likely to have the old ones, from before the filter was so high.
-        in_order.drain(..in_order.len().saturating_sub(MAX_KNOWN));
-        self.queue = in_order;
+        for wtxid in &chosen {
+            match self.known.notes.get_mut(wtxid) {
+                Some(Known::Announced) => {}
+                Some(note) => *note = Known::Sent,
+                None => self.known.insert(*wtxid, Known::Sent),
+            }
+        }
+        chosen
+    }
+}
+
+impl Round {
+    fn new(at: Duration) -> Self {
+        Round { at, before: None }
+    }
+
+    /// The next part of what waits, with all parents.
+    fn next(&mut self, pool: &Pool, now: Duration) -> Window {
+        self.at = now + AGAIN;
+        let waiting = pool.arrivals(None);
+        // The mempool has numbered them anew after a reorganization, or the old ones have gone.
+        if waiting
+            .first()
+            .is_none_or(|(first, _)| self.before <= Some(*first))
+        {
+            self.before = None;
+        }
+        let mut found = HashSet::new();
+        let mut last = None;
+        for (number, payment) in waiting.into_iter().rev() {
+            if self.before.is_some_and(|before| number >= before) {
+                continue;
+            }
+            let mut family = Vec::new();
+            add_family(pool, payment, &found, &mut family);
+            if found.len() + family.len() > MAX_TXINV_IDS {
+                self.before = last;
+                return Window::new(found, pool);
+            }
+            found.extend(family);
+            last = Some(number);
+        }
+        self.before = None;
+        Window::new(found, pool)
+    }
+}
+
+/// What peers hear of again, parents first. Otherwise the order says nothing.
+#[derive(Default)]
+struct Window {
+    wtxids: Vec<Hash32>,
+    /// Whether each of them reaches a filter. Most peers have the same, and it takes a while to find
+    /// out.
+    reaches: HashMap<u64, Vec<(Hash32, bool)>>,
+}
+
+impl Window {
+    fn new(found: HashSet<Hash32>, pool: &Pool) -> Self {
+        let mut wtxids: Vec<_> = found.into_iter().collect();
+        wtxids.sort_by_cached_key(|wtxid| (generation(pool, wtxid), *wtxid));
+        Window {
+            wtxids,
+            ..Window::default()
+        }
+    }
+
+    fn for_filter(&mut self, pool: &Pool, filter: u64) -> &[(Hash32, bool)] {
+        self.reaches.entry(filter).or_insert_with(|| {
+            let ids = self.wtxids.iter();
+            let reaches = |id| {
+                pool.by_wtxid(id)
+                    .is_some_and(|tx| pool.reaches(&tx.txid, filter))
+            };
+            ids.map(|id| (*id, reaches(id))).collect()
+        })
+    }
+}
+
+/// Adds a transaction and all that it depends on, unless they are in `found`.
+fn add_family(pool: &Pool, payment: &Payment, found: &HashSet<Hash32>, family: &mut Vec<Hash32>) {
+    if found.contains(&payment.wtxid) || family.contains(&payment.wtxid) {
+        return;
+    }
+    family.push(payment.wtxid);
+    for parent in waiting_parents(pool, payment) {
+        if let Some(parent) = pool.by_wtxid(&parent) {
+            add_family(pool, parent, found, family);
+        }
     }
 }
 
