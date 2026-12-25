@@ -34,7 +34,7 @@ The blocks appear on both. The wallet and `pqr-devnet mine` work with this node 
 
 A node without seeds and without known nodes takes itself for the first one of its network and starts with the chain it has. A node that names a seed looks for the best chain first. If two nodes name each other, the one that starts first tries again about once a minute, so the first contact can take that long.
 
-If a node loses the only other node it knows soon after the first contact, for example because that one restarts, it can take 16 to 32 minutes to connect again, and sometimes hours `[simulated]`. Restart the node to connect at once.
+If a node loses the only other node it knows, for example because that one restarts, it tries again after about a minute on the local test network and with `--private`. On a public network this takes 16 to 32 minutes. Restart the node to connect at once.
 
 ## 2. Stopping and restarting
 
@@ -63,5 +63,6 @@ Only one program can use the directory at a time.
 ## 4. Limits of this draft
 
 - The interface for programs answers only on 127.0.0.1 and has no password. Any program on the computer can use it.
+- Without `--launch` the network counts as private, so the node accepts private addresses and tries a lost node again sooner. A rehearsed launch counts as public unless `--private` is there. Before a public testnet, no start may take a network for private without being told.
 - Seeds are IP addresses, not names. There is no list of public seeds, because there is no public network.
 - A serving node reads at most 50 requests a second from one peer after the first 1,000 ([C7](./p2p-wire.md)). While syncing, a node mostly asks for one block at a time, so a chain of very small blocks arrives at about 50 blocks a second from each peer `[measured]`. Large blocks are limited by the line first.
