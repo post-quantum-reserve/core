@@ -6,4 +6,5 @@
 #![forbid(unsafe_code)]
 
 pub mod genesis;
+pub mod launch;
 pub mod rules;
