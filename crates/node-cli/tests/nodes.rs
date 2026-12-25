@@ -231,6 +231,24 @@ fn nodes_agree_after_a_split() {
     assert_eq!(short.height(), 8);
 }
 
+/// Here the node that connects has the chain with more work. The other one does not ask it, and no
+/// new block comes that would tell.
+#[test]
+fn a_node_that_connects_shows_its_chain() {
+    let dirs = Dir::new();
+    let short = Node::start(&dirs.of("short"), &LISTEN);
+    let long = Node::start(&dirs.of("long"), &[]);
+    short.mine(5, &[1; 32]);
+    long.mine(8, &[2; 32]);
+    assert!(long.stop().success());
+
+    let seed = short.address.unwrap().to_string();
+    let long = Node::start(&dirs.of("long"), &["--seed", &seed]);
+    assert_eq!(long.height(), 8);
+    agree(&[&long, &short]);
+    assert_eq!(short.height(), 8);
+}
+
 /// The third node is told of the second one only by the first one, which then leaves.
 #[test]
 fn nodes_find_each_other_through_a_seed() {
