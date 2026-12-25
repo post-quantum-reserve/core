@@ -565,7 +565,7 @@ def extractCollisionOfNe (hlen : ∀ t data, (H t data).length = 32)
 function as `extractCollisionOfNe` — takes the explicit committed leaf
 count `n` and `bytes ≠ leaves[i]`, and returns the colliding pair
 directly. Computable: it reduces to the concrete witness computed by
-`extractD` (see the `#eval` non-vacuity checks in the PR verification). -/
+`extractD` (see the non-vacuity checks in the PR verification). -/
 def extractCollision (hlen : ∀ t data, (H t data).length = 32)
     (leaves : List (List UInt8)) (bytes : List UInt8) (i n : Nat) (π : List Digest)
     (hn : n = leaves.length)

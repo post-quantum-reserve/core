@@ -88,6 +88,15 @@ class SkipStep(unittest.TestCase):
                 self.git("commit", "-q", "-m", link)
                 self.assertTrue(self.proofs_run())
 
+    def test_a_submodule_with_a_cargo_config_runs_the_proofs(self) -> None:
+        # With ignore = all, git diff does not show a submodule unless asked to.
+        for path in [".cargo", "crates/.cargo"]:
+            with self.subTest(path=path):
+                self.commit(".gitmodules", f'[submodule "c"]\n\tpath = {path}\n\turl = x\n\tignore = all\n')
+                self.git("update-index", "--add", "--cacheinfo", f"160000,{'1' * 40},{path}")
+                self.git("commit", "-q", "-m", path)
+                self.assertTrue(self.proofs_run())
+
     def test_other_changes_skip_unless_started_by_hand(self) -> None:
         self.commit("docs/x.md", "changed")
         self.assertFalse(self.proofs_run())

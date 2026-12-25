@@ -61,9 +61,9 @@ if extra:
     refuse(f"core-types may have only its library, with no build script, dependencies or metadata: {extra}")
 
 # Code that runs while a proof file is built could change the compiled statements or the tools. No
-# proof needs it, so refuse the usual words for it, also in comments, to keep this simple. Only an
-# #eval in backquotes is allowed: an older comment has it, and it is not valid code.
-runs_code = re.compile(r"(?<!`)#eval|\[\s*(?:builtin_)?init\b|\b(?:Lean|IO|unsafe|extern|implemented_by"
+# proof needs it, so refuse the usual words for it, also in comments, to keep this simple. A word can
+# start right after another token, as in `0run_cmd`, so do not ask for a word boundary before it.
+runs_code = re.compile(r"#eval|\[\s*(?:builtin_)?init\b|(?:Lean|IO|unsafe|extern|implemented_by"
                        r"|native_decide|(?:builtin_)?initialize|d?simproc\w*|elab|elab_rules|\w+_elab"
                        r"|run_(?:cmd|elab|meta|tac|conv))\b")
 folders = [here, *filter(Path.is_dir, (root / "lean").iterdir())]
@@ -157,6 +157,13 @@ for name in sorted(files):
                  f" {found[0]} can give users other code than the code that is proved")
 PY
 aeneas -backend lean "$tmp/generated.llbc" -dest "$tmp/out"
+# Aeneas does not escape a double quote, so a string in the Rust could end early and go on as Lean code.
+# The rules need no strings. Names from the Rust can mislead Lean too, but they cannot run code, so
+# Axioms.lean checks them after the build.
+if grep '"' "$tmp/out/Generated.lean" | grep -vxE '@\[reducible, rust_trait_impl "[][A-Za-z0-9_:<>@, ]+"\]'; then
+  echo "error: the translated Rust may not use a string" >&2
+  exit 1
+fi
 
 if $bless; then
   cp "$tmp/out/Generated.lean" "$here/RulesAeneas/Generated.lean"

@@ -125,6 +125,13 @@ class Check(unittest.TestCase):
     def test_a_drift_of_the_translation_is_refused(self) -> None:
         self.refused(f"{PACKAGE}/RulesAeneas/Generated.lean", "\n-- edited\n", "out of date", append=True)
 
+    def test_the_rust_may_not_use_a_string(self) -> None:
+        # Aeneas does not escape the quotes, so the rest of this string is Lean code.
+        generated = f"{PACKAGE}/RulesAeneas/Generated.lean"
+        self.env["GENERATED"] = str(self.repo / generated)
+        for code in ['def emission.f := toStr "" #eval 1 --"\n', '@[reducible, rust_trait_impl "" ] #eval 1 --"]\n']:
+            self.refused(generated, code, "may not use a string", append=True)
+
     def test_users_must_build_the_code_that_is_translated(self) -> None:
         for path in [f"{CRATE}/.cargo/config.toml", "crates/.cargo/config.toml", ".cargo/config",
                      "rust-toolchain.toml", f"{CRATE}/rust-toolchain"]:
@@ -186,7 +193,8 @@ class Check(unittest.TestCase):
         proofs = f"{PACKAGE}/RulesAeneas/Proofs.lean"
         for code in ["run_cmd x\n", "#eval 1\n", "initialize x\n", "@[init] def x := y\n",
                      'elab "x" : tactic => y\n', "example : 1 = 1 := by run_tac x\n",
-                     "open Lean Elab in\ndef x := 1\n", "unsafe def x := 1\n"]:
+                     "open Lean Elab in\ndef x := 1\n", "unsafe def x := 1\n",
+                     'notation "z`" => 0\ndef x := z`#eval 1\n', "def x := 0run_cmd y\n"]:
             self.refused(proofs, code, "may not run code", append=True)
         # Also in a file that nobody imports yet, and in the files of other packages.
         self.refused(f"{PACKAGE}/RulesAeneas/New.lean", "#eval 1\n", "may not run code")
@@ -224,6 +232,60 @@ class Check(unittest.TestCase):
         self.refused_at_the_top(spec, "import RulesAeneas.Bytes\n", "is locked, but it imports")
         self.refused_at_the_top("lean/wire-codec/WireCodec/CodecSpec.lean", "import WireCodec.CodecProofs\n",
                                 "is locked, but it imports")
+
+
+# Aeneas would write each of these for some Rust. Lean then takes a name for something else.
+HIDING = """module
+public import Aeneas
+@[expose] public section
+open Aeneas Aeneas.Std Result ControlFlow Error
+namespace core_types
+def emission.ok (x : Std.U64) : Std.U64 := x
+def emission.Array.index_usize : Std.U64 := 0#u64
+def Slice.len : Std.U64 := 0#u64
+def emission.read_discriminant : Std.U64 := 0#u64
+def merkle.root : Std.U64 := 0#u64
+def emission.merkle.root : Std.U64 := 0#u64
+structure emission.A where
+  vec : Std.U64
+  root : Std.U64
+def emission.f (alloc : emission.A) : Result Std.U64 := Result.ok alloc.vec
+def emission.g (x : Std.U64) : Result Std.U64 := do
+  let none ← Result.ok x
+  Result.ok none
+def emission.h (merkle : emission.A) : Std.U64 := merkle.root
+"""
+HIDDEN = """core_types.emission.ok hides ok
+core_types.emission.Array.index_usize hides Array.index_usize
+core_types.Slice.len hides Slice.len
+core_types.emission.read_discriminant hides read_discriminant
+core_types.emission.merkle.root hides merkle.root
+the variable alloc of core_types.emission.f hides alloc
+the variable none of core_types.emission.g hides none
+the variable merkle of core_types.emission.h hides merkle.root
+"""
+
+
+@unittest.skipUnless((REPO_ROOT / PACKAGE / ".lake/build/bin/axioms").exists() and REAL_LEAN,
+                     "needs the proofs, built by check.sh")
+class Names(unittest.TestCase):
+    def test_no_name_of_the_rust_hides_another(self) -> None:
+        # check.sh passes on the real translation, so here is one with nothing but such names.
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, text in [("RulesAeneas/Generated", HIDING), ("RulesAeneas", "import RulesAeneas.Generated\n")]:
+                file = Path(tmp) / f"{name}.lean"
+                file.parent.mkdir(exist_ok=True)
+                file.write_text(text, encoding="utf-8")
+                self.lake_env(tmp, "lean", "-R", tmp, "-o", str(file.with_suffix(".olean")), str(file))
+            found = self.lake_env(tmp, "lean", "--run", "Axioms.lean", status=1)
+        self.assertEqual(set(re.findall(r"^error: (.* hides .*)$", found, re.M)), set(HIDDEN.splitlines()))
+
+    def lake_env(self, first: str, *command: str, status: int = 0) -> str:
+        script = f'LEAN_PATH="{first}:$LEAN_PATH" exec "$@"'
+        result = subprocess.run(["lake", "env", "bash", "-c", script, "bash", *command], text=True,
+                                cwd=REPO_ROOT / PACKAGE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        self.assertEqual(result.returncode, status, result.stdout)
+        return result.stdout
 
 
 if __name__ == "__main__":
