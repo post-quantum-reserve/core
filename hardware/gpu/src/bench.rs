@@ -94,7 +94,7 @@ pub fn bench(
 
 /// Whether `hits` lies within six standard deviations of what `hashes` random hashes give, plus
 /// a margin of 20 for the long upper tail when few hits are expected.
-fn plausible(hits: u64, hashes: u64, target: &[u8; 32]) -> bool {
+pub fn plausible(hits: u64, hashes: u64, target: &[u8; 32]) -> bool {
     let share = target
         .iter()
         .rev()

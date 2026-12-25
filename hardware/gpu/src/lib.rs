@@ -9,12 +9,27 @@ mod bench;
 mod check;
 mod device;
 
-pub use bench::{bench, BenchReport, BENCH_TARGET};
+pub use bench::{bench, plausible, BenchReport, BENCH_TARGET};
 pub use check::{self_check, CheckReport};
 pub use device::{list_devices, DeviceInfo, Miner, HIT_CAPACITY};
 
 /// Errors from the OpenCL driver, or a wrong answer from a device.
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+/// Set by hosted machines on which `AGENTS.md` section 3, item 5 rules out long hashing.
+const HOSTED: [&str; 3] = ["CI", "GITHUB_ACTIONS", "CODESPACES"];
+
+/// An error if this looks like a hosted machine, where nothing may mine or measure for long.
+pub fn refuse_hosted_machine() -> Result<()> {
+    match HOSTED.iter().find(|name| std::env::var_os(name).is_some()) {
+        Some(name) => Err(format!(
+            "{name} is set, so this looks like a hosted machine. Run this on hardware you own or \
+             control (AGENTS.md section 3, item 5)."
+        )
+        .into()),
+        None => Ok(()),
+    }
+}
 
 /// Header length of wave 2.
 pub const HEADER_BYTES: usize = 144;

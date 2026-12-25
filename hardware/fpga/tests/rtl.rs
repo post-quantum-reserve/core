@@ -6,9 +6,12 @@
 //! It hashes a fixed, small number of headers and is safe on a hosted machine.
 
 use core_types::asert::expand;
+use pow_fpga::{check, Link, Port};
 use pow_gpu::{pow_context, pow_hash_at, HEADER_BYTES};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::time::Duration;
 
 /// The rows exported from `lean/consensus-rules/ConsensusRules/ChainSpec.lean`.
 const CHAIN_VECTORS: &str = include_str!("../../../vectors/chain_vectors.json");
@@ -60,6 +63,12 @@ fn rtl_files() -> Vec<PathBuf> {
     files
 }
 
+/// The AXKU5 wrapper, and stand-ins for the cells of the chip that it uses.
+fn board_files() -> [PathBuf; 2] {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    ["boards/axku5/axku5.v", "sim/xilinx_cells.v"].map(|f| root.join(f))
+}
+
 /// `name` keeps the build directories of tests that run at the same time apart.
 fn build(simulator: Simulator, top: &str, parameters: &[(&str, u64)], name: &str) -> Bench {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}-{simulator:?}"));
@@ -75,7 +84,7 @@ fn build(simulator: Simulator, top: &str, parameters: &[(&str, u64)], name: &str
             for (key, value) in parameters {
                 command.arg(format!("-P{top}.{key}={value}"));
             }
-            run(command.args(rtl_files()).arg(bench));
+            run(command.args(rtl_files()).args(board_files()).arg(bench));
         }
         Verilator => {
             let mut command = Command::new("verilator");
@@ -92,7 +101,7 @@ fn build(simulator: Simulator, top: &str, parameters: &[(&str, u64)], name: &str
             for (key, value) in parameters {
                 command.arg(format!("-G{key}={value}"));
             }
-            run(command.args(rtl_files()).arg(bench));
+            run(command.args(rtl_files()).args(board_files()).arg(bench));
         }
     }
     Bench {
@@ -537,16 +546,125 @@ fn serial_link_forgets_everything_at_a_reset() {
     }
 }
 
+/// A running simulation as a serial port. It stands still while the host thinks, so the result does
+/// not depend on the speed of the computer.
+struct Simulated {
+    program: std::process::Child,
+    unread: std::collections::VecDeque<u8>,
+}
+
+impl Simulated {
+    fn start(bench: &Bench) -> Self {
+        let mut command = Command::new(&bench.program);
+        command.args(["+in=/dev/stdin", "+out=/dev/stdout"]);
+        command.stdin(Stdio::piped()).stdout(Stdio::piped());
+        Simulated {
+            program: command.spawn().expect("the simulation starts"),
+            unread: Default::default(),
+        }
+    }
+
+    /// Runs the actions and reads what the card sent until they are done.
+    fn act(&mut self, actions: &str) -> io::Result<()> {
+        let pipe = self.program.stdin.as_mut().expect("piped");
+        pipe.write_all(format!("{actions}5 0\n").as_bytes())?;
+        pipe.flush()?;
+        // One byte at a time: a buffer would keep what comes after the mark.
+        let pipe = self.program.stdout.as_mut().expect("piped");
+        let mut line = String::new();
+        loop {
+            let mut byte = [0];
+            pipe.read_exact(&mut byte)?;
+            if byte[0] != b'\n' {
+                line.push(byte[0].into());
+                continue;
+            }
+            if line == "mark" {
+                return Ok(());
+            }
+            let sent = u8::from_str_radix(&line, 16).map_err(|_| io::Error::other(line.clone()))?;
+            self.unread.push_back(sent);
+            line.clear();
+        }
+    }
+}
+
+impl Drop for Simulated {
+    fn drop(&mut self) {
+        let _ = self.program.kill();
+        let _ = self.program.wait();
+    }
+}
+
+impl Port for Simulated {
+    fn send(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.act(
+            &bytes
+                .iter()
+                .map(|b| format!("0 {b:x}\n"))
+                .collect::<String>(),
+        )
+    }
+
+    /// `wait` is 1,000 bit times here, time for about 10 messages.
+    fn receive(&mut self, buffer: &mut [u8], _wait: Duration) -> io::Result<usize> {
+        for _ in 0..10 {
+            if !self.unread.is_empty() {
+                break;
+            }
+            self.act("1 64\n")?;
+        }
+        let count = self.unread.len().min(buffer.len());
+        for (slot, byte) in buffer.iter_mut().zip(self.unread.drain(..count)) {
+            *slot = byte;
+        }
+        Ok(count)
+    }
+
+    /// 115,200 bit times are a second, as on the real line.
+    fn quiet(&mut self, time: Duration) -> io::Result<()> {
+        self.act(&format!("1 {:x}\n", time.as_millis() * 1152 / 10))
+    }
+}
+
+/// The host program runs the design, alone with two pipelines and in the wrapper for the AXKU5.
+#[test]
+#[ignore = "needs Verilator"]
+fn the_host_program_runs_the_design() {
+    std::thread::scope(|scope| {
+        for (name, parameter) in [("host", ("CORES", 2)), ("host-axku5", ("BOARD", 1))] {
+            scope.spawn(move || {
+                let bench = build(Verilator, "tb_uart", &[parameter], name);
+                let mut card = Simulated::start(&bench);
+                // The card waits for the rest of a job that the host of before did not finish.
+                card.send(&[0x4a; 100]).expect("sent");
+                let mut link = Link::new(card);
+                assert_eq!(check(&mut link, 2048).expect(name), 4);
+            });
+        }
+    });
+}
+
+/// Yosys knows the ports and parameters of the chip's real cells.
+#[test]
+#[ignore = "needs Yosys"]
+fn the_wrapper_fits_the_cells_of_the_chip() {
+    let mut files = rtl_files();
+    files.push(board_files()[0].clone());
+    let files: Vec<String> = files.iter().map(|f| f.display().to_string()).collect();
+    run(Command::new("yosys").args(["-q", "-p"]).arg(format!(
+        "read_verilog {}; read_verilog -lib +/xilinx/cells_sim.v +/xilinx/cells_xtra.v; \
+         hierarchy -check -top axku5; proc; check -assert",
+        files.join(" ")
+    )));
+}
+
 #[test]
 #[ignore = "needs Verilator"]
 fn lint_is_clean() {
-    let mut command = Command::new("verilator");
-    command.args([
-        "--lint-only",
-        "-Wall",
-        "--top-module",
-        "pow_uart",
-        "-GCORES=3",
-    ]);
-    run(command.args(rtl_files()));
+    for (top, parameter) in [("pow_uart", "-GCORES=3"), ("axku5", "-GCLOCK_DIVIDE=6")] {
+        let mut command = Command::new("verilator");
+        command.args(["--lint-only", "-Wall", "--top-module", top, parameter]);
+        run(command.args(rtl_files()).args(board_files()));
+    }
 }

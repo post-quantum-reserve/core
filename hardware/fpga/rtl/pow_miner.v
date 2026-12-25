@@ -56,7 +56,7 @@ module pow_miner #(
 
     wire room = !hit_valid || hit_ready;
     reg [63:0] offered;
-    integer k;
+    integer k, n;  // one for each block, or synthesis sees two drivers
 
     always @* begin
         offered = 64'd0;
@@ -78,8 +78,8 @@ module pow_miner #(
             if (|(found & waiting & ~(turn & {CORES{room}}))) hits_lost <= 1'b1;
         end
         if (room) hit_counter <= offered;
-        for (k = 0; k < CORES; k = k + 1)
-            if (found[k]) waiting_counter[64*k+:64] <= found_counter[64*k+:64];
+        for (n = 0; n < CORES; n = n + 1)
+            if (found[n]) waiting_counter[64*n+:64] <= found_counter[64*n+:64];
     end
 endmodule
 
