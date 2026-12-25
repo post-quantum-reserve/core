@@ -1,5 +1,4 @@
-//! What the stand-in rules must refuse and the other tests do not show. The real spending rules
-//! will bring their own test vectors.
+//! Wrong payments and coinbases, sent to a node as a wallet and a miner would.
 
 mod common;
 
