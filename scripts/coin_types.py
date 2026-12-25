@@ -336,6 +336,8 @@ def max_open_inputs_per_block() -> int:
 ATTACK_WORK = 4_320  # RFC §6.2: 3 times the usual hashrate for two days, in normal blocks
 FUNDING_DEPTH = ATTACK_WORK  # rule 3: work on top of the funding
 REFUND_BLOCKS = 6_000  # rule 4: blocks left when the secret is first shown
+SLOW = 0.4  # a swap still has to work if hashrate falls to this share of normal
+SWAP_BLOCKS = 15_000  # rule 4: from the funding to `refund_height`
 
 
 def private_blocks(work: float) -> int:
@@ -349,14 +351,25 @@ def private_blocks(work: float) -> int:
     return round(1440 * math.log2(1 + math.log(2) * w * 2**w))
 
 
+def blocks_in_days(days: float, speed: float) -> float:
+    """Blocks mined after hashrate changes to `speed` times normal (smooth ASERT)."""
+    t = 720 * days
+    return t + 1440 * math.log2(speed + (1 - speed) * 2 ** (-t / 1440))
+
+
+def days_for_work(work: float, speed: float) -> float:
+    """Wall time for `work` normal blocks of work. Unlike the time for a number of
+    blocks, it does not depend on difficulty."""
+    return work / speed / 720
+
+
 def days_for_blocks(blocks: int, speed: float) -> float:
-    """Wall time for `blocks` after hashrate changes to `speed` times normal."""
-    lo, hi = 0.0, 1e7
+    """The inverse of `blocks_in_days`."""
+    lo, hi = 0.0, 1e5
     for _ in range(200):
         t = (lo + hi) / 2
-        y = speed + (1 - speed) * 2 ** (-t / 1440)
-        lo, hi = (t, hi) if t + 1440 * math.log2(y) < blocks else (lo, t)
-    return lo / 720
+        lo, hi = (t, hi) if blocks_in_days(t, speed) < blocks else (lo, t)
+    return lo
 
 
 # --- wallet rules, not consensus ---------------------------------------------
@@ -414,7 +427,8 @@ def quotes() -> list[str]:
     preimage = 2 + 32 + 2 + 33 * MAX_KEYS + 6 * MAX_BRANCHES
     swap_params = len(EX_SWAP.params())
     checks = max_signatures_per_block()
-    lock_days = days_for_blocks(FUNDING_DEPTH + REFUND_BLOCKS, 0.4)
+    slow_days = days_for_work(FUNDING_DEPTH, SLOW)
+    slow_blocks = blocks_in_days(slow_days, SLOW)
     return [
         f"| `key_count` = `n` | 1 | `1..={MAX_KEYS}` |",
         f"| `branch_count` = `m` | 1 | `1..={MAX_BRANCHES}` |",
@@ -437,6 +451,7 @@ def quotes() -> list[str]:
         f"a block can hold at most {checks} signature checks",
         f"Weight. At most {checks} checks",
         f"Raise the limit from 264 to {checks} signature checks",
+        f"whose limit becomes {checks} and needs a statement of its own",
         f"`locking_digest = {EX_CUSTODY.digest().hex()}`",
         f"`hash_lock = {EX_SWAP.hash_lock.hex()}`",
         f"`locking_digest = {EX_SWAP.digest().hex()}`",
@@ -450,9 +465,17 @@ def quotes() -> list[str]:
             for speed in (1, 2, 3, 10)
         ),
         f"The limit is rounded up to {n(REFUND_BLOCKS)}",
-        f"limits** of {n(FUNDING_DEPTH)} blocks of work on the funding "
-        f"and {n(REFUND_BLOCKS)} blocks before the refund",
-        f"these {n(FUNDING_DEPTH + REFUND_BLOCKS)} blocks take about {lock_days:.0f} days",
+        f"limits** of {n(FUNDING_DEPTH)} blocks of work on the funding, "
+        f"{n(REFUND_BLOCKS)} blocks before the refund and {n(SWAP_BLOCKS)} blocks in all",
+        f"At least **{n(SWAP_BLOCKS)} blocks** lie between the funding and `refund_height`",
+        f"hashrate falls to {SLOW * 100:.0f} %, the {n(FUNDING_DEPTH)} blocks of work take "
+        f"{slow_days:.0f} days. Difficulty falls in that time, so about {round(slow_blocks, -2):,.0f} "
+        "blocks are mined",
+        f"about {round(slow_blocks, -2) + REFUND_BLOCKS:,.0f} blocks in all, "
+        f"rounded up to {n(SWAP_BLOCKS)}",
+        f"At the normal rate, {n(SWAP_BLOCKS)} blocks take about "
+        f"{days_for_blocks(SWAP_BLOCKS, 1):.0f} days. At {SLOW * 100:.0f} % they take "
+        f"about {days_for_blocks(SWAP_BLOCKS, SLOW):.1f} days",
         f"`params` is {32 + 33 + 8} bytes",
         f"sweep_height(8)`, which is {UNFOLD_WITNESS} bytes",
         f"The digest of the empty list is `{outputs_digest([]).hex()}`",

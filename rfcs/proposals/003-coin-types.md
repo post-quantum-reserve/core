@@ -257,7 +257,7 @@ The digests are computed. The keys are filler bytes, not real public keys.
 1. **Use a new secret and new keys for every swap.**
 2. **Check the secret's length on the Bitcoin side** with `OP_SIZE 32 OP_EQUALVERIFY`. Otherwise a 33-byte secret could claim the bitcoins while our side rejects it, and one party could take both.
 3. **Wait until the funding is buried.** Whoever funds second first waits until the other funding is buried. Whoever made the secret waits until the second funding is buried before showing it. On our chain, "buried" means under the work of at least **4,320 normal blocks**, about six days. A normal block is one at the difficulty that fits the usual hashrate. A wallet may accept less only if it names the weaker assumption, such as "nobody will rent more hashrate than the network has for one hour to take this amount".
-4. **Require a long refund time.** At least **6,000 blocks** are left before `refund_height` when the secret is first shown. If fewer are left, do not show it.
+4. **Require a long refund time.** At least **6,000 blocks** are left before `refund_height` when the secret is first shown. If fewer are left, do not show it. At least **15,000 blocks** lie between the funding and `refund_height`, so that both waits fit even when hashrate falls.
 5. **Claim as soon as rules 3 and 4 allow it,** and treat `refund_height` as a hard stop.
 6. **A joint signature counts as used once you hand it over.** Nothing on the chain shows that the other side holds it.
    - Give up the claim only if you made the secret, nobody else knows it and you will never show it, or after your own coin on the other chain is back and buried.
@@ -267,7 +267,7 @@ The digests are computed. The keys are filler bytes, not real public keys.
 9. **Do not use swaps for savings** (§8.2).
 10. **No swap in which our coin has the longer lock** until hashrate is steady. A large jump in hashrate makes our blocks arrive too fast, and the longer lock runs out early.
 
-**Where the two numbers come from.** Someone with most of the hashrate has two attacks. Cost gives no safe number against either, since the attacker also earns the block rewards. So both rules rest on time. The longest documented case we use is Ethereum Classic on 29 August 2020: a reorganization of over 7,000 blocks, [about two days of mining](https://www.theblock.co/linked/76431/). The proposal is to withstand 3 times the hashrate that the difficulty was set for, during two days. 3 times the hashrate for two days is the work of 4,320 normal blocks. Both limits follow from that one amount of work.
+**Where 4,320 and 6,000 come from.** Someone with most of the hashrate has two attacks. Cost gives no safe number against either, since the attacker also earns the block rewards. So both rules rest on time. The longest documented case we use is Ethereum Classic on 29 August 2020: a reorganization of over 7,000 blocks, [about two days of mining](https://www.theblock.co/linked/76431/). The proposal is to withstand 3 times the hashrate that the difficulty was set for, during two days. 3 times the hashrate for two days is the work of 4,320 normal blocks. Both limits follow from that one amount of work.
 
 *Removing the funding (rule 3).* The funder mines a private branch that starts before the funding and spends the same money elsewhere. They publish it once the secret is shown. The claim is then worthless, and the secret still opens the other coin. This needs a majority only for as long as it takes to outwork the blocks on top of the funding. With 3 times the hashrate and a funding 30 blocks deep, that is about 20 minutes. So the funding needs all 4,320 blocks of work on top.
 
@@ -284,7 +284,9 @@ The limit is rounded up to 6,000. At the normal rate that takes a little over ei
 
 `[estimate]`: one historical case and a smooth model of difficulty do not bound what an attacker could do. The model also assumes that the public chain keeps its usual hashrate. If that falls, a held branch wins for longer. An attacker with 10 times the hashrate, or one who lasts longer than two days, defeats both limits.
 
-**The lock on the other chain must be longer still.** It has to cover both waits on our chain. If our hashrate falls to 40 %, these 10,320 blocks take about 17 days. Added to that come a Bitcoin chain that runs fast, the time until our funding is mined and the time to claim there.
+**Where 15,000 comes from.** Rule 3 counts work and rule 4 counts blocks, so the two numbers cannot simply be added. If our hashrate falls to 40 %, the 4,320 blocks of work take 15 days. Difficulty falls in that time, so about 8,900 blocks are mined. With the 6,000 blocks of rule 4 that makes about 14,900 blocks in all, rounded up to 15,000. With a shorter lock the swap is not unsafe, but a fall in hashrate stops it: too few blocks are left, and rule 4 forbids showing the secret.
+
+**The lock on the other chain must be longer still.** If it ends before `refund_height`, the side that made the secret can take back its coin there and still claim here. At the normal rate, 15,000 blocks take about 21 days. At 40 % they take about 23.5 days. Added to that come a Bitcoin chain that runs fast, the time until our funding is mined and the time to claim there. If our hashrate falls below 40 % for long, this margin can run out. The maker of the secret can cause part of such a fall by switching off their own miners. `[estimate]`: 40 % is an assumption.
 
 **Where rule 6 comes from.** [`scripts/coin_swap_search.py`](../../scripts/coin_swap_search.py) tries every order of moves in a small model of both chains. An earlier form of the rule only forbade joint signatures once the secret was known. It loses both coins in all four cases (each side honest, each side as maker of the secret). With the rule above, the search finds no loss. The model leaves out reorganizations, blocked claims and fees.
 
@@ -300,7 +302,7 @@ A payout-list coin can be spent without a signature, but only into the outputs t
 
 ### 7.2 Rules
 
-`params` is 73 bytes: `outputs_digest(32) ‖ sweep_key(33) ‖ sweep_height(8)`. `outputs_digest` is the existing `0x25` digest (wave 2 §4.4.1) of a list of outputs. A `sweep_height` of `2⁶⁴ − 1` means never.
+`params` is 73 bytes: `outputs_digest(32) ‖ sweep_key(33) ‖ sweep_height(8)`. `outputs_digest` is the existing `0x25` digest (wave 2 §4.4.1) of a list of outputs. A `sweep_height` of `2⁶⁴ − 1` is never reached in practice, so it switches the sweep off. It needs no rule of its own.
 
 The witness starts with `0x04 ‖ path(1) ‖ sweep_key(33) ‖ sweep_height(8)`, which is 43 bytes. Only the sweep adds more. The node rebuilds `params` with the digest in the last column and compares the hash with the coin.
 
@@ -404,11 +406,11 @@ This RFC makes none of these changes. They come in one re-lock. The whole-block 
 ## 10. Verification Artifacts
 
 - [`scripts/coin_types.py`](../../scripts/coin_types.py) is a small reference model of the layouts and conditions, with signature checks left abstract. It computes the digests, the sizes and weights, and the limits of §6.2.
-- [`scripts/test_coin_types.py`](../../scripts/test_coin_types.py) runs in CI. It requires the table rows and sentences that hold those values to be in this text word for word. It builds the three address digests from bytes written out by hand, tests the reject cases that need no real signature, and tries every 1- and 2-branch policy over three keys. It also runs the attack of §6.2 rule 4 block by block with the exact difficulty rule, for eight publication times. Other numbers here, such as the branch counts in §4.2 and §5, are not checked by CI.
+- [`scripts/test_coin_types.py`](../../scripts/test_coin_types.py) runs in CI. It requires the table rows and sentences that hold those values to be in this text word for word. It builds the three address digests from bytes written out by hand, tests the reject cases that need no real signature, and tries every 1- and 2-branch policy over three keys. It also runs the attack of §6.2 rule 4 block by block with the exact difficulty rule, for eight publication times, and the length of a swap at four hashrates. Other numbers here, such as the branch counts in §4.2 and §5, are not checked by CI.
 - [`scripts/coin_swap_search.py`](../../scripts/coin_swap_search.py) is the search behind §6.2 rule 6. The same tests run it.
 
 **These are tests, not proofs.** The draft Lean model mentioned in §5 covered an earlier form that listed exact groups of signers and had no joint path. It does not cover this version. There is no Rust code yet.
 
 ## 11. Open Question
 
-**The two swap limits** of 4,320 blocks of work on the funding and 6,000 blocks before the refund (§6.2). They are advice, so they can be changed at any time, also after launch.
+**The three swap limits** of 4,320 blocks of work on the funding, 6,000 blocks before the refund and 15,000 blocks in all (§6.2). They are advice, so they can be changed at any time, also after launch.

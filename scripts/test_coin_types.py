@@ -68,30 +68,57 @@ class Figures(unittest.TestCase):
         self.assertEqual(ct.spend_weight([ct.SINGLE_WITNESS]), 8458)
         self.assertEqual(ct.spend_weight([ct.SINGLE_WITNESS], 2), 8970)
 
+    ANCHOR = 1 << 200
+
+    def asert(self, height_delta, time_delta):
+        """The integer rule of wave 2 §3.3.1, written out."""
+        q, r = divmod(time_delta - 120 * height_delta, 172_800)
+        f = (r << 16) // 172_800
+        cubic = 195_766_423_245_049 * f + 971_821_376 * f**2 + 5_127 * f**3
+        scaled = self.ANCHOR * ((1 << 16) + ((cubic + (1 << 47)) >> 48)) >> 16
+        return scaled << q if q >= 0 else scaled >> -q
+
+    def test_swap_length_against_integer_asert(self):
+        """Block by block after hashrate changes on an on-schedule chain. The
+        funding needs an amount of work, the refund limit a number of blocks."""
+        for speed in (0.4, 0.7, 1, 2):
+            seconds = work = blocks = 0
+            buried = None
+            while blocks < ct.SWAP_BLOCKS:
+                target = self.asert(10_000 + blocks, 1_200_000 + int(seconds))
+                work += self.ANCHOR / target
+                seconds += 120 * self.ANCHOR / target / speed
+                blocks += 1
+                if buried is None and work >= 4_320:
+                    buried = blocks
+                    self.assertAlmostEqual(
+                        seconds / 86_400, ct.days_for_work(4_320, speed), delta=0.02
+                    )
+                    self.assertAlmostEqual(
+                        blocks, ct.blocks_in_days(seconds / 86_400, speed), delta=0.01 * blocks
+                    )
+            self.assertGreaterEqual(blocks - buried, ct.REFUND_BLOCKS)
+            self.assertAlmostEqual(
+                seconds / 86_400, ct.days_for_blocks(ct.SWAP_BLOCKS, speed), delta=0.1
+            )
+
     def test_refund_limit_against_integer_asert(self):
         """Block by block with the exact rule of wave 2 §3.3.1. The attacker
         leaves an on-schedule chain, spends a fixed amount of work and stamps
         every block with the time of publication, which they are free to choose."""
-        anchor, fork = 1 << 200, 10_000
-
-        def target(height_delta, time_delta):
-            q, r = divmod(time_delta - 120 * height_delta, 172_800)
-            f = (r << 16) // 172_800
-            cubic = 195_766_423_245_049 * f + 971_821_376 * f**2 + 5_127 * f**3
-            scaled = anchor * ((1 << 16) + ((cubic + (1 << 47)) >> 48)) >> 16
-            return scaled << q if q >= 0 else scaled >> -q
+        fork = 10_000
 
         def branch(work, published):  # `published`: seconds after the fork
             spent = blocks = 0
             parent_time = 120 * fork
             while True:
-                spent += anchor / target(fork + blocks, parent_time)
+                spent += self.ANCHOR / self.asert(fork + blocks, parent_time)
                 if spent > work:
                     return blocks
                 blocks += 1
                 parent_time = 120 * fork + published
 
-        self.assertEqual(target(5, 600 + 3 * 172_800), 1 << 203)
+        self.assertEqual(self.asert(5, 600 + 3 * 172_800), 1 << 203)
         for work in (1_440, 2_880, 4_320):
             # The branch wins until the public chain has done the same work.
             counts = [branch(work, 120 * work * k // 8) for k in range(1, 9)]
