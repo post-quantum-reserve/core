@@ -2,8 +2,8 @@
 """Estimate full-node disk, P2P traffic, and first-sync time after 1, 5, and 10 years.
 
 Sources:
-- rfcs/specs/wave2-tier1-consensus.md (v5.5), sections 2, 3, 4, 5, and 8
-- crates/node/src/{archive.rs,index.rs,redb_index.rs,chain.rs}
+- rfcs/specs/wave2-tier1-consensus.md (v5.7), sections 2, 3, 4, 5, and 8
+- crates/node/src/{archive.rs,index.rs,redb_index.rs,chain.rs,spending.rs}
 - crates/node/examples/storage_bench.rs (measured on 300 full payment blocks)
 - crates/crypto-diff/examples/block_verify.rs (measured real SLH-DSA-SHA2-128s on 1 core)
 
@@ -78,7 +78,8 @@ REDB_BLOCK_ROW_BYTES = REDB_POSITION_KEY_BYTES + REDB_BLOCK_VALUE_BYTES  # 136 B
 # - Spent pre-existing coin (before == Some(coin)): 36B outpoint + 1B tag(1) + 8B u64le len + len(coin)
 REDB_UNDO_CREATED_BYTES = REDB_OUTPOINT_BYTES + 1  # 37 B
 REDB_UNDO_SPENT_FIXED_BYTES = REDB_OUTPOINT_BYTES + 1 + 8  # 45 B (+ coin_bytes)
-DEFAULT_COIN_BYTES = SPENDABLE_OUT_BYTES  # 41 B (storage_bench.rs: COIN_BYTES = 41)
+# spending.rs encode_coin: 8B amount + 32B locking_digest + 8B create_height + 1B coinbase flag
+DEFAULT_COIN_BYTES = 8 + 32 + 8 + 1  # 49 B
 
 # ---------------------------------------------------------------------------
 # Machine benchmarks [measured]
@@ -164,7 +165,7 @@ def parse_strict_int(raw: Any, name: str, *, minimum: int = 0, maximum: int | No
         if len(text) > MAX_NUMERIC_TOKEN_LEN:
             raise InputError(f"{name} is too long ({len(text)} chars, max {MAX_NUMERIC_TOKEN_LEN})")
         digits = text[1:] if text[0] in "+-" else text
-        if not digits or not digits.isdigit():
+        if not (digits.isascii() and digits.isdigit()):
             raise InputError(f"{name} must be a base-10 integer, got {raw!r}")
         value = int(text, 10)
     else:
@@ -208,7 +209,7 @@ def parse_positive_rational(
     if "e" in lower:
         _, _, exp_part = lower.partition("e")
         exp_digits = exp_part[1:] if exp_part[:1] in "+-" else exp_part
-        if not exp_digits.isdigit() or len(exp_digits) > 4:
+        if not (exp_digits.isascii() and exp_digits.isdigit()) or len(exp_digits) > 4:
             raise InputError(f"{name} has an invalid or out-of-range exponent: {raw!r}")
         if abs(int(exp_part, 10)) > MAX_DECIMAL_EXPONENT:
             raise InputError(f"{name} exponent must be within +/-{MAX_DECIMAL_EXPONENT}: {raw!r}")
@@ -279,6 +280,13 @@ def is_option_like(token: str) -> bool:
     return True
 
 
+def refuse_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    out = dict(pairs)
+    if len(out) != len(pairs):
+        raise InputError("config file repeats a key")
+    return out
+
+
 def read_untrusted_json_file(path_str: str) -> dict[str, Any]:
     """Safely read and validate an untrusted JSON file without tracebacks or hangs."""
     if not path_str or "\x00" in path_str:
@@ -319,11 +327,16 @@ def read_untrusted_json_file(path_str: str) -> dict[str, Any]:
         raise InputError(f"config file {path_str!r} is not valid UTF-8") from exc
 
     try:
-        data = json.loads(text)
+        data = json.loads(text, object_pairs_hook=refuse_duplicate_keys)
     except json.JSONDecodeError as exc:
         raise InputError(
             f"config file {path_str!r} contains invalid JSON at line {exc.lineno}, col {exc.colno}"
         ) from exc
+    except InputError:
+        raise
+    except (ValueError, RecursionError) as exc:
+        # Python refuses integers of more than 4,300 digits and very deep nesting (#547).
+        raise InputError(f"config file {path_str!r} has a number or nesting beyond any use") from exc
 
     if not isinstance(data, dict):
         raise InputError(f"config file {path_str!r} must contain a JSON object at top level")
@@ -1405,7 +1418,7 @@ def print_usage() -> None:
         "  --bandwidths MBPS [MBPS ...]  Sync goodput in Mbit/s (default: 20 100 1000)\n"
         "  --checks-per-sec RATE         SLH-DSA signature checks/s (default: 6982 [measured])\n"
         "  --peers N [N ...]             Connected peer counts (default: 8 32)\n"
-        "  --coin-bytes N                Stored coin value bytes in UtxoIndex (default: 41)\n"
+        "  --coin-bytes N                Stored coin value bytes in UtxoIndex (default: 49)\n"
         "  --coinbase-tag-bytes N        Coinbase miner_tag length 0..100 (default: 0)\n"
         "  --genesis-tag-bytes N         Genesis miner_tag length 0..100 (default: 0)\n"
         "  --redb-compacted-factor R     redb compacted file/data ratio (default: 1.54 [measured])\n"
@@ -1535,8 +1548,8 @@ def build_report(cfg: CalcConfig) -> dict[str, Any]:
                     "value": cfg.coin_bytes,
                     "source": coin_source,
                     "note": (
-                        "41 B TxOut::Spendable wire bytes as in storage_bench.rs "
-                        "(+9 B = 50 B if u64 creation height + u8 coinbase flag are stored inline)"
+                        "crates/node/src/spending.rs encode_coin: 8 B amount + 32 B locking_digest "
+                        "+ 8 B create_height + 1 B coinbase flag (storage_bench.rs writes 41 B coins)"
                     ),
                 },
                 "coinbase_tag_bytes": cfg.coinbase_tag_bytes,
@@ -1683,7 +1696,8 @@ def render_text_report(report: dict[str, Any]) -> str:
     lines.append("## 2. Cumulative Disk Footprint (Block Files, Coin Index, Undo Data)")
     lines.append(
         f"`Block files` and `Raw` columns `[computed]` exact integers (including genesis `h = 0`); "
-        f"`redb` columns apply `{redb_comp}x` compacted / `{redb_raw}x` uncompacted `[{redb_tag}]`."
+        f"`redb` columns apply `{redb_comp}x` compacted / `{redb_raw}x` uncompacted `[{redb_tag}]`. "
+        "The node never compacts its index, so plan with the uncompacted (second) figure."
     )
     lines.append("")
     t2_headers = [

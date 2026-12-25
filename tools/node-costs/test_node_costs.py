@@ -1,9 +1,9 @@
 """Deterministic unit tests for tools/node-costs/node_costs.py.
 
 Every expected value is derived independently from:
-- rfcs/specs/wave2-tier1-consensus.md (v5.5) sections 2, 3, 4, 5, and 8
+- rfcs/specs/wave2-tier1-consensus.md (v5.7) sections 2, 3, 4, 5, and 8
 - ARCHITECTURE.md section 4.3
-- crates/node/src/{archive.rs,index.rs,redb_index.rs,chain.rs}
+- crates/node/src/{archive.rs,index.rs,redb_index.rs,chain.rs,spending.rs}
 - crates/node/examples/storage_bench.rs
 - Explicit hand arithmetic documented beside each assertion.
 """
@@ -277,13 +277,14 @@ class TestNodeStorageAndSyncFormulas(unittest.TestCase):
         #   301 * (466 * 37 + 233 * 86) = 37,000,000 + 301 * 37,280 = 48,221,280 B ("48.2 undo").
         # - Blocks table: 1 + 300 + 11 = 312 archived blocks * 136 B = 42,432 B.
         # - Total raw data = 82,400,241 + 48,221,280 + 42,432 = 130,663,953 B ("130.7 MB of data").
-        per_coin = nc.REDB_OUTPOINT_BYTES + nc.DEFAULT_COIN_BYTES
+        bench_coin = 41  # storage_bench.rs: COIN_BYTES
+        per_coin = nc.REDB_OUTPOINT_BYTES + bench_coin
         self.assertEqual(per_coin, 77)
         coins_bytes = (1_000_000 + 301 * 233) * per_coin
         self.assertEqual(coins_bytes, 82_400_241)
 
         undo_per_bench_block = 466 * nc.REDB_UNDO_CREATED_BYTES + 233 * (
-            nc.REDB_UNDO_SPENT_FIXED_BYTES + nc.DEFAULT_COIN_BYTES
+            nc.REDB_UNDO_SPENT_FIXED_BYTES + bench_coin
         )
         self.assertEqual(undo_per_bench_block, 37_280)
         undo_bytes = 1_000_000 * nc.REDB_UNDO_CREATED_BYTES + 301 * undo_per_bench_block
@@ -421,6 +422,12 @@ class TestCliJsonAndUntrustedInputSafety(unittest.TestCase):
         self.assertIn("190,012 B", out_txt)
         self.assertIn("[measured]", out_txt)
 
+        # The tables in the README are a copy of this output.
+        readme = (THIS_DIR / "README.md").read_text(encoding="utf-8")
+        for line in out_txt.splitlines():
+            if line.startswith("|"):
+                self.assertTrue(line in readme, line)
+
         code_js, out_js, err_js = self.run_cli(["--json"])
         self.assertEqual(code_js, 0)
         self.assertEqual(err_js, "")
@@ -433,6 +440,60 @@ class TestCliJsonAndUntrustedInputSafety(unittest.TestCase):
         self.assertEqual(len(parsed["storage"]), 18)
         self.assertEqual(len(parsed["initial_sync"]), 18)
         self.assertEqual(len(parsed["monthly_traffic"]), 12)
+
+    def rows(self, out: str, table: int, shape: str) -> list[list[str]]:
+        section = out.split("\n## ")[table + 1]
+        lines = [line for line in section.splitlines() if line.startswith(f"| {shape}")]
+        return [[cell.strip() for cell in line.strip("|").split("|")] for line in lines]
+
+    def test_default_rows_by_hand(self) -> None:
+        # Coin value: amount 8 + digest 32 + height 8 + coinbase flag 1 = 49 B (spending.rs).
+        _, out, _ = self.run_cli([])
+        # Full payment blocks, year 1 (262,980 blocks of 1,870,722 B, 71 per segment file):
+        #   files = 3,704 * 60 + 177 + 262,980 * 1,870,742 = 491,967,953,577 B
+        #   coins = 61,537,320 * (36 + 49) = 5,230,672,200 B
+        #   undo  = 262,980 * (467 * 37 + 233 * 94) + 262,981 * 12 = 10,306,975,152 B
+        #   index = coins + undo + 262,981 * 136 + 92 = 15,573,412,860 B
+        #   * 1.54 = 23,983,055,805 B and * 2.18 = 33,950,040,035 B, rounded up
+        #   total = 515,951,009,382 B or 525,917,993,612 B
+        self.assertEqual(
+            self.rows(out, 2, "1-in / 2-out")[6],
+            ["1-in / 2-out", "100%", "1", "491.97 GB (3,704)", "61,537,320", "5.23 GB (8.06 GB)",
+             "10.31 GB (15.87 GB)", "23.98 GB / 33.95 GB", "515.95 GB / 525.92 GB"],
+        )
+        # 10% full, year 1: 157 + 262,980 * 184,842 = 48,609,749,317 B = 388.88 s at 1,000 Mbit/s;
+        # 6,048,540 signatures / 6,982 = 866.3 s.
+        self.assertEqual(
+            self.rows(out, 3, "1-in / 2-out")[0][3:],
+            ["48.61 GB", "5.40 h", "1.08 h", "6.5 min", "6,048,540", "14.4 min"],
+        )
+        # 100% full, year 10: 39,356,997,726,056 bits; 612,743,400 / 6,982 = 87,760 s.
+        self.assertEqual(
+            self.rows(out, 3, "1-in / 2-out")[8][3:],
+            ["4.92 TB", "22.78 d", "4.56 d", "10.93 h", "612,743,400", "1.02 d"],
+        )
+        # 8 peers, full payment blocks. To the hand sum for 100% overlap below, 98% adds in each
+        # direction, with 2% of 5,106,195 spends = 102,124 and of 40,992,533,460 B = 819,850,670 B:
+        #   getblocktxn = 21,915 * 59 + 102,124 * 2 = 1,497,233 B
+        #   blocktxn    = 21,915 * 59 + 819,850,670 = 821,143,655 B
+        # download = 43,553,187,253 B, upload = 43,556,890,888 B, over 21,915 * 120 s = 265.0 kbit/s
+        self.assertEqual(
+            self.rows(out, 4, "1-in / 2-out")[4][4:],
+            ["43.55 GB", "43.56 GB", "87.11 GB", "87,110,078,141 B", "265.0 kbit/s"],
+        )
+
+    def test_cli_values_reach_the_report(self) -> None:
+        code, out, err = self.run_cli(
+            ["--peers", "8", "16", "--years=2", "--fullness", "25,100", "--bandwidths", "50",
+             "--coin-bytes", "60", "--mempool-overlap-pct=90", "--outbound-degree", "4", "--json"]
+        )
+        self.assertEqual((code, err), (0, ""))
+        used = json.loads(out)["parameters"]["assumptions"]
+        self.assertEqual(
+            [used["peers"], used["years"], used["fullness_pcts"], used["bandwidths_mbps_goodput"],
+             used["coin_value_bytes"]["value"], used["mempool_overlap_pct"], used["outbound_degree"]],
+            [[8, 16], [2], [25, 100], [50], 60, 90, 4],
+        )
 
     def test_override_flips_provenance_from_measured_to_assumed(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -489,6 +550,8 @@ class TestCliJsonAndUntrustedInputSafety(unittest.TestCase):
             ["--checks-per-sec", "1e5000"],
             ["--checks-per-sec", "1e-5000"],
             ["--checks-per-sec", "9" * 100],
+            ["--checks-per-sec", "1e\u00b2"],
+            ["--years", "\u00b2"],  # superscript two: str.isdigit() accepts it, int() does not
             ["--checks-per-sec", "nan"],
             ["--checks-per-sec", "inf"],
             ["--coinbase-tag-bytes", "101"],
@@ -527,6 +590,9 @@ class TestCliJsonAndUntrustedInputSafety(unittest.TestCase):
                 b'{"checks_per_sec": "1e999999"}',
                 b'{"extra_unknown": 1}',
                 b'{"years": []}',
+                b'{"years": [' + b"9" * 5_000 + b"]}",  # past Python's 4,300-digit limit
+                b'{"years": ' + b"[" * 200_000 + b"]" * 200_000 + b"}",
+                b'{"years": [1], "years": [10]}',
                 b"{" + b" " * (nc.MAX_CONFIG_FILE_BYTES + 10) + b"}",
             ]
             for idx, raw in enumerate(bad_payloads):
