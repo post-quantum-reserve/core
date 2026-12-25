@@ -114,7 +114,7 @@ pub fn open_store(dir: &std::path::Path) -> Store {
 /// The blocks of the active chain, from genesis on.
 pub fn chain(store: &Store) -> impl Iterator<Item = Vec<u8>> + '_ {
     (0..=store.height()).map(|height| {
-        let id = store.active_block(height).unwrap().id;
+        let id = store.active_block(height).unwrap().unwrap().id;
         store.block(&id).unwrap().unwrap()
     })
 }
@@ -194,7 +194,8 @@ impl Host {
             wants_transactions: true,
         };
         let mempool = Arc::new(Mutex::new(Mempool::new(store.tip())));
-        let is_recent = now.unix < store.active_block(store.height()).unwrap().timestamp + RECENT;
+        let last = store.active_block(store.height()).unwrap().unwrap();
+        let is_recent = now.unix < last.timestamp + RECENT;
         let store = Arc::new(Mutex::new(store));
         let storage = Storage {
             blocks: store.clone(),

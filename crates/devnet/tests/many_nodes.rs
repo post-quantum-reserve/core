@@ -490,7 +490,7 @@ impl Sim {
             let store = &self.hosts[id].running.as_ref().unwrap().store;
             let store = store.lock().unwrap();
             let height = store.height();
-            let time = store.active_block(height).unwrap().timestamp;
+            let time = store.active_block(height).unwrap().unwrap().timestamp;
             (store.tip(), height + 1, time + 1)
         };
         let subsidy = core_types::emission::subsidy_at_height(height);
@@ -548,7 +548,7 @@ impl Sim {
         };
         let (height, mut id) = self.hosts[0].tip().unwrap();
         let store = self.hosts[0].running.as_ref().unwrap().store.clone();
-        let tip = store.lock().unwrap().active_block(height).cloned();
+        let tip = store.lock().unwrap().active_block(height).unwrap();
         let time = tip.unwrap().timestamp;
         let mut shown = Vec::new();
         for n in 1..=PHANTOMS {
@@ -640,7 +640,7 @@ impl Sim {
         let of = self.hosts.iter().find(|h| h.tip() == Some(*best))?;
         let store = of.running.as_ref()?.store.lock().unwrap();
         let is_near = |(height, id): &(u64, Hash32)| {
-            store.active_height(id) == Some(*height) && height + behind >= best.0
+            store.active_height(id).unwrap() == Some(*height) && height + behind >= best.0
         };
         tips.iter().all(is_near).then_some(best.1)
     }
@@ -671,7 +671,8 @@ impl Sim {
             let chain_bytes = {
                 let store = node.store.lock().unwrap();
                 let ledger = ledgers.entry(store.tip()).or_insert_with(|| {
-                    let ids = (0..=store.height()).map(|h| store.active_block(h).unwrap().id);
+                    let ids =
+                        (0..=store.height()).map(|h| store.active_block(h).unwrap().unwrap().id);
                     ids.for_each(|id| assert!(!self.forged.contains_key(&id), "a forged block"));
                     Ledger::new(chain(&store))
                 });
