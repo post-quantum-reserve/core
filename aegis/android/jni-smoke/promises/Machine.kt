@@ -251,6 +251,7 @@ class Machine(private val open: Set<Break>, private val log: (String) -> Unit = 
 
     /** The app's ChainSync, waited for. Without [look], the state after it is not compared. */
     fun sync(startOver: Boolean = false, look: Boolean = true): Boolean {
+        val before = Aegis.chainJson()
         val q = LinkedBlockingQueue<ChainSync.Result>()
         ChainSync.start(-1, here, startOver) { q.put(it) }
         var r: ChainSync.Result? = null
@@ -262,7 +263,7 @@ class Machine(private val open: Set<Break>, private val log: (String) -> Unit = 
         saw(if (r.ok) (if (w.lies.honest) "sync" else "sync with lies") else "sync refused")
         val hurt = calm()
         // Also when only a step after storing the new data failed.
-        if (r.ok || Aegis.chainUptime() == 0L) noted()
+        if (r.ok || (Aegis.chainUptime() == 0L && Aegis.chainJson() != before)) noted()
         if (look) agree(listOf(model), "after a sync")
         return r.ok && !hurt
     }
@@ -619,9 +620,16 @@ class Machine(private val open: Set<Break>, private val log: (String) -> Unit = 
 
     private fun release(r: Random) {
         val held = model.payments.filterValues { it.at == At.HELD }.keys
-        if (r.nextInt(8) == 0) (ever - held).randomOrNull(r)?.let { id ->
-            val x = ask("release", model, { Aegis.release(id, Aegis.generation()) }) { false }
-            must(7, x.optString("result") != "show") { "a payment that is ${model.payments[id]?.at ?: "cancelled"} is released" }
+        if (r.nextInt(8) == 0) {
+            (ever - held).randomOrNull(r)?.let { id ->
+                val x = ask("release", model, { Aegis.release(id, Aegis.generation()) }) { false }
+                must(7, x.optString("result") != "show") { "a payment that is ${model.payments[id]?.at ?: "cancelled"} is released" }
+            }
+            // The records changed after the owner unlocked the phone.
+            held.firstOrNull()?.let { id ->
+                val x = ask("release", model, { Aegis.release(id, Aegis.generation() - 1) }) { false }
+                must(7, x.optString("result") != "show") { "a payment is released with an unlock for an earlier state" }
+            }
         }
         val one = held.randomOrNull(r) ?: return
         // An impatient owner, or someone in a hurry.
@@ -639,14 +647,14 @@ class Machine(private val open: Set<Break>, private val log: (String) -> Unit = 
     }
 
     private fun show(r: Random) {
-        if (Break.F24 in open && Clock.skew < 0) return
+        if (Break.F24 in open && Clock.skew < 0 || Break.AHEAD_OLD in open && ahead) return
         // Also one that still waits, is settled or was cancelled.
         if (r.nextInt(3) == 0) (ever - model.payments.filterValues { it.at == At.RELEASED }.keys).randomOrNull(r)?.let { id ->
             val was = model.payments[id]?.at
             val x = ask("show again", model, { Aegis.ledger { h, s -> Native.appRedisplay(h, s, id, Aegis.chainJson() ?: "", Aegis.now()) } }) { it.optString("result") == "show" }
             must(if (was == At.HELD) 2 else 7, x.optString("result") != "show") { "a payment that is ${was ?: "cancelled"} is shown to the signer" }
         }
-        if (r.nextInt(4) == 0 && !(ahead && Break.F24 in open)) { hurried = true; w.pass(r.nextLong(DAY + 1, 3 * DAY)) }
+        if (r.nextInt(4) == 0) { hurried = true; w.pass(r.nextLong(DAY + 1, 3 * DAY)) }
         show(model.payments.filterValues { it.at == At.RELEASED }.keys.randomOrNull(r) ?: return)
     }
 

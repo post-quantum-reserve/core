@@ -177,6 +177,19 @@ enum class Break(val promise: Int, val says: String?, val history: Machine.() ->
         show(id)
     }),
 
+    /** The same after a sync with the clock a few hours ahead: its date lies in the future once the clock is right. */
+    AHEAD_OLD(8, "relies on a sync from", {
+        payee()
+        val id = build("Alice", hex(ALICE), 40_000)!!.getString("txid")
+        w.pass(27 * HOUR)
+        Clock.skew = 3 * HOUR
+        sync()
+        Clock.skew = 0
+        w.pass(26 * HOUR)
+        w.lies = Lies(hangUp = 2)
+        show(id)
+    }),
+
     /** A cancelled payment that is already on chain stops counting. */
     F37(3, "a payment over a limit is shown", {
         add("Alice", Address.of(ALICE), ALICE)
