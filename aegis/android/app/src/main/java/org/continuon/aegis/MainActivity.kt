@@ -254,6 +254,15 @@ class MainActivity : Activity() {
         else -> fallback
     }
 
+    /** Why a record was not saved. A refusal over the date (§3.1) says what to
+     * do about it, which is too long for a toast. */
+    private fun notSaved(r: JSONObject, fallback: String = "Refused.") =
+        if (r.optString("error") == "ClockBehind") (shown ?: this).dialog(
+            "Check the date and the server",
+            errorText(r) + "\n\nThe recorded time in this phone's time zone: " + Ui.date(r.getLong("latest_seen")) + ".",
+        )
+        else toast(errorText(r, fallback))
+
     private fun fatal(msg: String): Unit = page {
         title("Aegis cannot start")
         text(msg, color = Ui.RED)
@@ -762,7 +771,7 @@ class MainActivity : Activity() {
                 if (intended.isNotEmpty()) r.put("intended", JSONObject(intended))
                 refused(r, psbt)
             }
-            else -> toast(errorText(r, "Not confirmed."))
+            else -> notSaved(r, "Not confirmed.")
         }
     }
 
@@ -1044,7 +1053,7 @@ class MainActivity : Activity() {
             val n = name.text.toString()
             val a = addr.text.toString()
             unlocked("Add payee $n", { s -> Aegis.addPayee(s, n, a, method, h * 3600) }) { r ->
-                if (r.optString("result") == "ok") reset { payees() } else toast(errorText(r))
+                if (r.optString("result") == "ok") reset { payees() } else notSaved(r)
             }
         }
     }
@@ -1095,7 +1104,7 @@ class MainActivity : Activity() {
                 toast(if (at > Aegis.now()) "Takes effect ${Ui.time(at)}." else "Applied.")
                 show { back() }
             } else {
-                toast(errorText(r))
+                notSaved(r)
             }
         }
     }

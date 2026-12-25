@@ -28,20 +28,29 @@ die() {
   exit 2
 }
 
+# Start again with none of the caller's settings except those that find programs and reach the
+# network. `unset` is not enough: it leaves exported shell functions, which can stand in for cargo,
+# and names such as CFLAGS_x86_64-unknown-linux-musl. exec keeps the process number.
+if [ "${REPRO_BUILD_CLEAN:-}" != "$$" ]; then
+  keep=("REPRO_BUILD_CLEAN=$$")
+  for name in $(compgen -e); do
+    case "$name" in
+    PATH | HOME | TMPDIR | RUSTUP_HOME | *_proxy | *_PROXY | SSL_CERT_FILE | SSL_CERT_DIR | CARGO_HTTP_* | CARGO_NET_*)
+      keep+=("$name=${!name}") ;;
+    esac
+  done
+  exec env -i "${keep[@]}" bash "$0" "$@"
+fi
+unset REPRO_BUILD_CLEAN
+
+# Read the files that the commit names, not stand-ins set with `git replace`.
+export GIT_NO_REPLACE_OBJECTS=1
 # The copy comes from HEAD's tracked files, so a dirty tree would not match the commit it is labelled with.
 dirty="$(git -C "$root" status --porcelain --untracked-files=no)" || die "git cannot read $root"
 [ -z "$dirty" ] || die "commit or stash local changes first: the build copies tracked files at HEAD"
+tree="$(git -C "$root" rev-parse 'HEAD^{tree}')" || die "no commit to build"
 . "$root/scripts/release-toolchain.env"
 RUST_VERSION="$RUST_VERSION-$RUST_HOST"
-
-# Settings of the caller that would change the binary (as in aegis/android/build.sh).
-for name in $(compgen -e); do
-  case "$name" in
-  CARGO_BUILD_* | CARGO_PROFILE_* | CARGO_TARGET_* | CARGO_ENCODED_RUSTFLAGS | CARGO_INCREMENTAL | RUSTFLAGS | RUSTC* | RUSTUP_TOOLCHAIN | CFLAGS* | LDFLAGS*)
-    unset "$name"
-    ;;
-  esac
-done
 
 # Fixed epoch: the commit's timestamp, so build scripts that read it agree.
 SOURCE_DATE_EPOCH="$(git -C "$root" log -1 --format=%ct)" || die "no commit to build"
@@ -50,16 +59,16 @@ export SOURCE_DATE_EPOCH LC_ALL=C TZ=UTC
 rustup toolchain install "$RUST_VERSION" --profile minimal --no-self-update --target "$RUST_TARGET" >&2 \
   || die "cannot install Rust $RUST_VERSION for $RUST_TARGET"
 
-sysroot="$(rustc "+$RUST_VERSION" --print sysroot)"
-commit="$(rustc "+$RUST_VERSION" -vV | sed -n 's/^commit-hash: //p')"
+sysroot="$(rustc "+$RUST_VERSION" --print sysroot)" || die "rustc does not run"
+commit="$(rustc "+$RUST_VERSION" -vV | sed -n 's/^commit-hash: //p')" || die "rustc does not run"
 
-work="$(mktemp -d)"
+work="$(mktemp -d)" || die "cannot create a temporary folder"
 trap 'rm -rf "$work"' EXIT
-work="$(cd "$work" && pwd -P)"
+work="$(cd "$work" && pwd -P)" || die "cannot open the temporary folder"
 # A cargo home of its own: cargo checks a crate against Cargo.lock only when it
 # downloads it, so an edited copy in the caller's home would enter both builds.
 export CARGO_HOME="$work/cargo"
-mkdir "$CARGO_HOME"
+mkdir "$CARGO_HOME" || die "cannot create $CARGO_HOME"
 
 # cargo also reads settings from every folder above the source, such as /tmp, where others may write.
 dir="$work"
@@ -74,10 +83,20 @@ done
 # build <folder>: prints the digest. Every step ends in die, because bash does
 # not apply `set -e` inside $(...).
 build() {
-  local src="$work/$1/src" out="$work/$1/target" sum
+  local src="$work/$1/src" out="$work/$1/target" copied sum
   mkdir -p "$src" || die "cannot create $src"
   # Tracked files at HEAD only, so untracked local files cannot change the result.
-  git -C "$root" archive HEAD | tar -xf - -C "$src" || die "cannot copy the source"
+  git -C "$root" -c core.autocrlf=false archive HEAD | tar -xf - -C "$src" >&2 || die "cannot copy the source"
+  # git archive leaves out or rewrites files as attributes and filters say, also those in the machine's
+  # own git settings. So hash the copy with a git that has none: it must be the commit's own tree. Its
+  # info/attributes outranks every other attributes file, so that git add hashes the bytes as they are.
+  copied="$(
+    export GIT_DIR="$work/$1/git" GIT_WORK_TREE="$src" GIT_CONFIG_NOSYSTEM=1 HOME="$work"
+    cd "$src" && git init -q --template= >&2 && mkdir -p "$GIT_DIR/info" \
+      && echo '* -text -eol -ident -filter -working-tree-encoding' >"$GIT_DIR/info/attributes" && git add -A -f . >&2 && git write-tree
+  )" || die "cannot check the copied source"
+  [ "$copied" = "$tree" ] \
+    || die "git changed the source while copying it: look in .gitattributes, .git/info/attributes and your git settings"
   # Panic messages carry source paths; map the three that depend on the machine to fixed names.
   local flags=(
     "--remap-path-prefix=$src=/pqr"

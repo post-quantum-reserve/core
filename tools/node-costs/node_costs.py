@@ -71,8 +71,10 @@ MAX_SEGMENT_U32_BYTES = (1 << 32) - 1  # archive.rs: u32 length cap in next segm
 REDB_OUTPOINT_BYTES = 36  # redb_index.rs: 32B txid + 4B vout
 REDB_POSITION_KEY_BYTES = 12  # redb_index.rs: (u32 segment, u64 offset)
 REDB_STATE_ROW_BYTES = 92  # redb_index.rs: STATE_BYTES = 92
-REDB_BLOCK_VALUE_BYTES = 124  # redb_index.rs: BLOCK_BYTES = 124
-REDB_BLOCK_ROW_BYTES = REDB_POSITION_KEY_BYTES + REDB_BLOCK_VALUE_BYTES  # 136 B (storage_bench.rs)
+REDB_BLOCK_VALUE_BYTES = 152  # redb_index.rs: BLOCK_BYTES = 152 (index format 4)
+# One row per block in each of three tables: BLOCKS (u64 number -> value), NUMBERS (32B block ID ->
+# u64 number) and ACTIVE (u64 height -> u64 number).
+REDB_BLOCK_ROW_BYTES = (8 + REDB_BLOCK_VALUE_BYTES) + (32 + 8) + (8 + 8)  # 216 B
 # redb_index.rs encode_changes:
 # - Newly created coin (before == None): 36B outpoint + 1B tag(0) = 37 B
 # - Spent pre-existing coin (before == Some(coin)): 36B outpoint + 1B tag(1) + 8B u64le len + len(coin)
@@ -816,7 +818,7 @@ def compute_storage_horizon(
     undo_keys_raw_bytes = archived_blocks_total * REDB_POSITION_KEY_BYTES
     undo_total_raw_bytes = undo_value_raw_bytes + undo_keys_raw_bytes
 
-    # BLOCKS and STATE tables in index.redb:
+    # BLOCKS, NUMBERS, ACTIVE and STATE tables in index.redb:
     blocks_table_raw_bytes = archived_blocks_total * REDB_BLOCK_ROW_BYTES
     state_table_raw_bytes = REDB_STATE_ROW_BYTES
 
@@ -1631,7 +1633,7 @@ def render_text_report(report: dict[str, Any]) -> str:
         f"- Archive & index record widths `[computed]`: `BlockArchive` = `+20 B`/record + "
         f"`60 B` per `128 MiB` segment; `RedbIndex` = `36 B` outpoint + `{coin_val} B` coin "
         f"(`[{coin_tag}]`, `{36 + coin_val} B`/UTXO), `UNDO` = `37 B`/created + "
-        f"`{45 + coin_val} B`/spent + `12 B`/block key, `BLOCKS` = `136 B`/block, `STATE` = `92 B`."
+        f"`{45 + coin_val} B`/spent + `12 B`/block key, `BLOCKS`, `NUMBERS` and `ACTIVE` = `{REDB_BLOCK_ROW_BYTES} B`/block, `STATE` = `92 B`."
     )
     lines.append(
         f"- `redb` B-tree file amplification `[{redb_tag}]`: `{redb_comp}x` compacted, "
@@ -1752,6 +1754,10 @@ def render_text_report(report: dict[str, Any]) -> str:
     lines.append(
         f"Wire bytes & signature counts `[computed]`; link goodputs `[assumed]` (`1 Mbit/s = 10^6 bit/s`); "
         f"1-core verify speed = `{checks_val}` checks/s `[{checks_tag}]`."
+    )
+    lines.append(
+        "The link is the only limit here. Ten peers that each send at most 2 MiB/s (docs/p2p-wire.md, C23) "
+        "give 168 Mbit/s, so a faster link does not shorten the first sync."
     )
     lines.append("")
     t3_headers = [

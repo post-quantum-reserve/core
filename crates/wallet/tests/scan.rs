@@ -790,6 +790,64 @@ fn a_coin_before_the_saved_height_is_found_when_its_key_comes_into_reach() {
     assert_eq!(found.coins.len(), 3);
 }
 
+/// All blocks whose IDs are kept have been replaced, and with them a payment and the coin that it
+/// spent.
+#[test]
+fn nothing_of_a_replaced_chain_stays() {
+    let start = Chain::new();
+    let to = [0, 1].map(|index| owner(&path(Shake128s, Receive, index)));
+    let mut old = start.clone();
+    let mined = old.add(&[(5, to[0])], &[]);
+    old.add(&[(6, to[1])], &[spend(&[(mined, 0)], &[(5, STRANGER)])]);
+    let mut new = start;
+    new.add(&[(5, to[0])], &[]);
+    for chain in [&mut old, &mut new] {
+        while chain.0.len() <= 150 {
+            let atoms = chain.0.len() as u64;
+            chain.add(&[(atoms, STRANGER)], &[]);
+        }
+    }
+    new.add(&[], &[]);
+    // The first block is the same in both, but too far back.
+    assert_eq!(old.0[1], new.0[1]);
+    let (found, saved, _) = go_on(&old, GAP, None, &[]);
+    assert_eq!(found.coins.len(), 1);
+    let (found, _, _) = go_on(&new, GAP, Some(saved.clone()), &[]);
+    assert_eq!(found, model(&new, GAP, &[]));
+
+    // The same if they are replaced after the first call.
+    let mut calls = 0;
+    let source = |height| {
+        calls += 1;
+        Ok::<_, ()>(if calls == 1 { &old } else { &new }.at(height))
+    };
+    let found = resume(old.genesis_id(), GAP, Some(saved), owner, source, &[]);
+    assert_eq!(found.unwrap().0, model(&new, GAP, &[]));
+}
+
+/// The chain changes just after a block brought a key into reach that owns a coin further back.
+#[test]
+fn a_change_does_not_hide_that_a_key_is_new() {
+    let mut chain = Chain::new();
+    let paths = [45, 25, 6].map(|index| path(Shake128s, Change, index));
+    chain.add(&[(1, owner(&paths[0]))], &[]);
+    let (_, saved, _) = go_on(&chain, GAP, None, &[]);
+    chain.add(&[(2, owner(&paths[1])), (3, owner(&paths[2]))], &[]);
+    let mut old = chain.clone();
+    old.add(&[(4, STRANGER)], &[]);
+    chain.add(&[(5, STRANGER)], &[]);
+    chain.add(&[(6, STRANGER)], &[]);
+    let mut calls = 0;
+    let source = |height| {
+        calls += 1;
+        // Blocks 1, 2 and 3 are read before the change.
+        Ok::<_, ()>(if calls <= 3 { &old } else { &chain }.at(height))
+    };
+    let (found, _) = resume(chain.genesis_id(), GAP, Some(saved), owner, source, &[]).unwrap();
+    assert_eq!(found, model(&chain, GAP, &[]));
+    assert_eq!(found.coins.len(), 3);
+}
+
 #[test]
 fn a_saved_scan_does_not_hide_another_chain_or_a_changing_one() {
     let chain = long_chain(5);

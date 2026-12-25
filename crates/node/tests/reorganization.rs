@@ -285,7 +285,7 @@ impl Model {
         let newest = inputs.iter().map(|(_, coin)| coin.height).max()?;
         let age = (height - newest) as u32;
         let min_input_age_blocks = [0, 0, 0, age, age + 1][next(random, 5)];
-        let min_spend_height = [0, 0, 0, height, height + 2][next(random, 5)];
+        let min_spend_height = [0, 0, 0, height, height + 1][next(random, 5)];
         // The fee, or one atom too much.
         let paid = match next(random, 12) {
             0 => total + 1,
@@ -444,7 +444,7 @@ impl Model {
 
 #[test]
 fn a_reorganized_store_has_the_coins_of_its_branch_alone() {
-    let mut random = 13;
+    let mut random = 64;
     let mut model = Model::new();
     let (disk_a, disk_b) = (SimDisk::new(Fault::Never), SimDisk::new(Fault::Never));
     let mut memory = model.open(&disk_a, MemoryIndex::default());
@@ -483,6 +483,8 @@ fn a_reorganized_store_has_the_coins_of_its_branch_alone() {
         let added = memory.add_block(&block).unwrap();
         assert_eq!(redb.add_block(&block).unwrap(), added, "{what}");
         assert_eq!(added == Added::Active, new == known, "{what}");
+        let is_valid = |i: usize| model.blocks[i].coins.is_some();
+        assert!(added != Added::Invalid || !is_valid(known), "{what}");
         let contents = memory.index().contents().unwrap();
         model.check(memory.tip(), &contents, &what);
         assert_eq!(redb.tip(), memory.tip(), "{what}");
@@ -495,9 +497,12 @@ fn a_reorganized_store_has_the_coins_of_its_branch_alone() {
         switches += usize::from(undone > 0);
         shorter += usize::from(model.blocks[new].height < model.blocks[old].height);
         deepest = deepest.max(undone);
-        failed_switches +=
-            usize::from(added == Added::Invalid && model.blocks[known].parent != old);
+        // The store refuses a block after an invalid one at once, without a switch.
+        let on = model.blocks[known].parent;
+        failed_switches += usize::from(added == Added::Invalid && on != old && is_valid(on));
         if n % 50 == 0 {
+            // Both forget which blocks were refused. The first is also built again from its archive.
+            memory = model.open(&disk_a, MemoryIndex::default());
             drop(redb);
             redb = model.open(&disk_b, open_index(&disk_b, CACHE_BYTES).unwrap());
         }
