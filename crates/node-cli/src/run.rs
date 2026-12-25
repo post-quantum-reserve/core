@@ -1,9 +1,9 @@
 //! Puts the parts of a node together, and takes them apart again.
 //!
 //! In the directory: the block archive with its lock, `index.redb` (unspent coins), `headers.redb`,
-//! `bodies/` (blocks that wait for their parent, emptied at every start), `waiting` (transactions)
-//! and `peers.dat` (addresses of other nodes). The archive is the only file that cannot be made
-//! again.
+//! `bodies/` (blocks that wait for their parent, emptied at every start), `waiting` (transactions),
+//! `peers.dat` (addresses of other nodes) and `synced` (empty, there once a first sync has ended).
+//! The archive is the only file that cannot be made again.
 
 use crate::args::Options;
 use crate::link::{Link, Methods, Shared, Store};
@@ -43,7 +43,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 const INDEX_CACHE_BYTES: usize = 64 << 20;
-/// A node whose last block is not older than this needs no first sync, in seconds.
+/// A node whose last block is not older than this, in seconds, needs no other first sync after the
+/// one that has ended.
 const RECENT: u64 = 2 * 3_600;
 /// How often the addresses of other nodes are written to disk. A crash loses the news since then.
 const SAVE_PEERS_EVERY: Duration = Duration::from_secs(600);
@@ -55,6 +56,8 @@ const STEP: Duration = Duration::from_millis(100);
 const BLOCKS_THREAD: &str = "blocks";
 
 const PEERS_FILE: &str = "peers.dat";
+/// Without it a restart could end a first sync for which the seeds have not answered.
+const SYNCED_FILE: &str = "synced";
 
 /// Tells the operator something. Nothing happens if nobody can read it.
 fn say(text: impl std::fmt::Display) {
@@ -108,7 +111,7 @@ pub fn run(options: &Options) -> Result<()> {
         .spawn(move || rpc.serve(methods))?;
 
     let file = options.dir.join(PEERS_FILE);
-    let failure = watch(&link, &chain, &file, &stop, &is_broken);
+    let failure = watch(&link, &chain, &options.dir, &stop, &is_broken);
     // A second signal still works while this waits for the block that is being checked.
     save_peers(&link, &file);
     link.stop();
@@ -178,7 +181,8 @@ impl Parts {
         let path = dir.join("waiting");
         mempool.keep_in(&path).map_err(at(path.display()))?;
         let tip = headers.tree().header(&store.tip());
-        let is_recent = tip.is_some_and(|tip| now.unix < tip.timestamp.get() + RECENT);
+        let is_recent = tip.is_some_and(|tip| now.unix < tip.timestamp.get() + RECENT)
+            && dir.join(SYNCED_FILE).exists();
         say(format_args!("Starting at height {}.", store.height()));
 
         let chain = Arc::new(StoreAndPool {
@@ -281,10 +285,11 @@ fn save_peers(link: &Link, path: &Path) {
 fn watch(
     link: &Link,
     chain: &StoreAndPool<Store>,
-    peers: &Path,
+    dir: &Path,
     stop: &AtomicBool,
     is_broken: &AtomicBool,
 ) -> Option<String> {
+    let (peers, synced) = (dir.join(PEERS_FILE), dir.join(SYNCED_FILE));
     let mut saved = Instant::now();
     let mut told = (None, None);
     loop {
@@ -293,6 +298,10 @@ fn watch(
         }
         if let Err(e) = check(chain) {
             return Some(e);
+        }
+        // After a failure, the next look tries again.
+        if link.with(|service| service.with_headers(|h| !h.is_first_sync()))? && !synced.exists() {
+            let _ = File::create(&synced);
         }
         let (tip, failure, headers) = link.with(|service| {
             let (height, best, failure) = service.with_headers(|headers| {
@@ -321,7 +330,7 @@ fn watch(
             told.1 = failure;
         }
         if saved.elapsed() >= SAVE_PEERS_EVERY {
-            save_peers(link, peers);
+            save_peers(link, &peers);
             saved = Instant::now();
         }
         let next = Instant::now() + LOOK_EVERY;

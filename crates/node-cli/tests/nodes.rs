@@ -249,6 +249,40 @@ fn a_node_that_connects_shows_its_chain() {
     assert_eq!(short.height(), 8);
 }
 
+/// The first sync ends when the seeds of all operators have answered (`docs/p2p-wire.md` §8). A
+/// restart with a recent chain does not take their place, and once is enough.
+#[test]
+fn a_restart_does_not_end_the_first_sync() {
+    let dirs = Dir::new();
+    let one = Node::start(&dirs.of("one"), &LISTEN);
+    one.mine(10, &[1; 32]);
+    // It accepts connections and says nothing.
+    let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+    let seeds = [
+        format!("{}=one", one.address.unwrap()),
+        format!("{}=two", silent.local_addr().unwrap()),
+    ];
+    let options = ["--seed", &seeds[0], "--seed", &seeds[1]];
+    let dir = dirs.of("node");
+    let is_done = |node: &Node| node.call("getnetworkinfo", json!({}))["first_sync_done"] == true;
+    let node = Node::start(&dir, &options);
+    agree(&[&one, &node]);
+    assert!(!is_done(&node));
+    node.kill();
+    let node = Node::start(&dir, &options);
+    assert_eq!(node.height(), 10);
+    assert!(!is_done(&node));
+    assert!(node.stop().success());
+
+    // With an answer of every operator it ends, and the next start needs none.
+    let node = Node::start(&dir, &options[..2]);
+    until("the node remembers it", || dir.join("synced").exists());
+    assert!(is_done(&node));
+    assert!(node.stop().success());
+    let node = Node::start(&dir, &options[2..]);
+    assert!(is_done(&node));
+}
+
 /// The third node is told of the second one only by the first one, which then leaves.
 #[test]
 fn nodes_find_each_other_through_a_seed() {

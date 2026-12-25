@@ -50,6 +50,7 @@ While the disk is full, the node keeps its last good state and refuses new block
 | `bodies/` | Blocks that wait for the one before them | Emptied at every start anyway |
 | `waiting` | Transactions that wait for a block | They are gone, unless another node or the wallet sends them again |
 | `peers.dat` | Addresses of other nodes, saved every 10 minutes and at the end | The seeds name others |
+| `synced` | Nothing. It is there once the node has caught up with all its seeds | The next start waits for the seeds again |
 
 Only one program can use the directory at a time.
 
