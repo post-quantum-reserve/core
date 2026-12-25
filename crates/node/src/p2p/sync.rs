@@ -398,10 +398,21 @@ impl<R: HeaderRules> HeaderSync<R> {
         self.first_sync
     }
 
-    /// The first sync has ended: every block of the chosen chain is connected.
+    /// The first sync has ended: every block of the chosen chain is connected. Announces the last one,
+    /// because this node may have made it or got it since it caught up.
     pub fn first_sync_done(&mut self) {
         self.first_sync = false;
-        self.serving = true;
+        if !std::mem::replace(&mut self.serving, true) {
+            let tip = self.tree.active();
+            if let Some(header) = self
+                .tree
+                .header(&tip)
+                .filter(|_| tip != self.tree.genesis().id)
+            {
+                self.announced = header.prev_hash;
+                self.announce();
+            }
+        }
         // A node that starts with a recent chain asks all its outbound peers at once.
         if self.phase == Phase::First && self.syncs.is_empty() {
             self.phase = Phase::Done;

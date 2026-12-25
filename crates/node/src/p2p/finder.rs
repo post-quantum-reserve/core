@@ -266,6 +266,11 @@ impl Finder {
         self.first_sync = false;
     }
 
+    /// Whether the first sync goes on.
+    pub fn is_first_sync(&self) -> bool {
+        self.first_sync
+    }
+
     /// The peer has answered `getheaders`, and has no more headers to show.
     pub fn heard(&mut self, id: PeerId, now: Now) {
         let conn = self.conns.get(&id).filter(|c| c.kind.is_some());

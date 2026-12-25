@@ -291,9 +291,7 @@ impl<R: HeaderRules> Service<R> {
     /// The first sync has ended: every block of the chosen chain is connected. The node needs its
     /// connections to seeds no longer, and answers `getheaders` with its headers.
     pub fn first_sync_done(&self) {
-        let joined = self.network.handler();
-        joined.finder().first_sync_done();
-        joined.chains().headers.first_sync_done();
+        self.network.handler().first_sync_done(&self.network);
     }
 
     /// Gives access to the headers. No message can be handled meanwhile.
@@ -401,24 +399,30 @@ impl<R: HeaderRules> Joined<R> {
                 }
             }
             Action::AtTip(at_tip) => network.set_at_tip(at_tip),
-            Action::MayEndFirstSync => self.end_first_sync(),
+            Action::MayEndFirstSync => self.end_first_sync(network),
         }
     }
 
     /// Every block of the best known chain is connected.
-    fn end_first_sync(&self) {
-        if !self.finder().has_heard_enough(self.now()) {
-            return;
-        }
-        {
-            let headers = &mut self.chains().headers;
+    fn end_first_sync(&self, network: &Network<Self>) {
+        let has_all = || {
             // A seed may have shown more just now.
-            if headers.tree().active() != headers.tree().best() {
-                return;
-            }
-            headers.first_sync_done();
+            let headers = &self.chains().headers;
+            headers.tree().active() == headers.tree().best()
+        };
+        if self.finder().has_heard_enough(self.now()) && has_all() {
+            self.first_sync_done(network);
         }
+    }
+
+    fn first_sync_done(&self, network: &Network<Self>) {
         self.finder().first_sync_done();
+        let out = {
+            let headers = &mut self.chains().headers;
+            headers.first_sync_done();
+            headers.take_out()
+        };
+        self.send(network, out);
     }
 
     /// Gives a block to the store. Runs on a thread of its own.
@@ -892,6 +896,30 @@ mod tests {
         // A block that is not on the validated chain is missing for everybody.
         let other = joined.answer(id, &Wanted::Block([9; 32]));
         assert!(matches!(other, Answer::Missing));
+    }
+
+    /// Otherwise the finder would keep places for seeds and never look for hidden blocks.
+    #[test]
+    fn the_first_sync_ends_for_the_finder_too() {
+        let Some(joined) = Arc::into_inner(joined()) else {
+            panic!()
+        };
+        let config = Config {
+            genesis_id: [0; 32],
+            services: 0,
+            agent: String::new(),
+            wants_transactions: false,
+        };
+        let clock = Clock::Manual(Arc::default());
+        let network = Network::new(config, joined, |_, _| [0; 32], clock).unwrap();
+        let joined = network.handler();
+        let is_first = || {
+            let finder = joined.finder().is_first_sync();
+            (finder, joined.chains().headers.is_first_sync())
+        };
+        assert_eq!(is_first(), (true, true));
+        joined.act(&network, Action::MayEndFirstSync);
+        assert_eq!(is_first(), (false, false));
     }
 
     /// G25 counts what was sent of each kind of answer, and nothing else.
