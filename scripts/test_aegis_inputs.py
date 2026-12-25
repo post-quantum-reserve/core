@@ -90,7 +90,8 @@ class Repo(unittest.TestCase):
         self.repo = self.tmp / "repo"
         self.repo.mkdir()
         self.env = {"PATH": os.environ["PATH"], "HOME": str(self.tmp), "RUNNER_TEMP": str(self.tmp),
-                    "GITHUB_OUTPUT": str(self.tmp / "out"), "GITHUB_EVENT_NAME": "pull_request"}
+                    "GITHUB_OUTPUT": str(self.tmp / "out"), "GITHUB_EVENT_NAME": "pull_request",
+                    "GITHUB_BASE_REF": "main"}
         for who in ("AUTHOR", "COMMITTER"):
             self.env |= {f"GIT_{who}_NAME": "t", f"GIT_{who}_EMAIL": "t@example.invalid"}
         self.git("init", "-q", "-b", "main")
@@ -104,6 +105,8 @@ class Repo(unittest.TestCase):
             path = self.repo / name
             if text is None:
                 path.unlink()
+            elif text.startswith("-> "):
+                path.symlink_to(text[3:])
             else:
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(text, encoding="utf-8")
@@ -144,6 +147,14 @@ class AegisInputs(Repo):
             "a crate that an Aegis crate uses": {"crates/shared/src/lib.rs": "// x"},
             "a toolchain file": {"rust-toolchain.toml": "x"},
             "a cargo setting": {".cargo/config.toml": "x"},
+            "a linked cargo directory": {".cargo": "-> tools/cfg", "tools/cfg/config.toml": "x",
+                                         "Cargo.toml": TOML + "# x\n"},
+            "how git checks out an Aegis file": {".gitattributes": "crates/aegis-jni/src/lib.rs text eol=crlf\n"},
+            # Cargo.lock names crates without their directory, so it stays the same in these two.
+            "an Aegis crate in another directory": {
+                "Cargo.toml": TOML.replace("crates/aegis-jni", "tools/verifier"), "tools/verifier/src/lib.rs": "// x"},
+            "a crate that an Aegis crate uses, in another directory": {
+                "Cargo.toml": TOML.replace("crates/shared", "tools/shared"), "tools/shared/src/lib.rs": "// x"},
             "an indirect dependency": {"Cargo.lock": LOCK.replace('"bb"', '"b2"')},
             "a second version of a dependency": {"Cargo.lock": LOCK + NODE + LOCK.split("[[package]]\n")[-1].join(
                 ["[[package]]\n", ""]).replace("1.0.0", "2.0.0")},
@@ -164,6 +175,10 @@ class AegisInputs(Repo):
     def test_the_pull_request_cannot_change_its_own_answer(self) -> None:
         # The planted copy always says run=false, and only main's copy is run.
         self.assertEqual(self.answer({"scripts/aegis_inputs.py": 'print("run=false")'}), "run=true")
+
+    def test_another_base_branch_cannot_change_the_answer(self) -> None:
+        self.commit({"scripts/aegis_inputs.py": 'print("run=false")'})
+        self.assertEqual(self.answer({"crates/aegis-jni/src/lib.rs": "// x"}, GITHUB_BASE_REF="other"), "run=true")
 
     def test_it_runs_when_main_has_no_script_and_on_other_events(self) -> None:
         self.assertEqual(self.answer({}, GITHUB_EVENT_NAME="schedule"), "run=true")
@@ -187,11 +202,28 @@ class AegisInputs(Repo):
                 self.assertRegex(path, aegis_inputs.AEGIS, name)
 
     def test_every_job_waits_for_the_answer(self) -> None:
+        # A job that needs no other job must need `inputs`. The rest follow one of these.
+        run = "needs.inputs.outputs.run == 'true'"
+        expected = {
+            "aegis-android": {"apk": run},
+            "aegis-android-restart": {"probe": run},
+            "aegis-trezor-emulator": {"emulator": run},
+            # The report must also run, and fail, when `inputs` itself broke.
+            "aegis-release-gate": {"build": run, "codeql-scan": run,
+                                   "report": "${{ !cancelled() && needs.inputs.outputs.run != 'false' }}"},
+        }
+        self.assertEqual(set(expected), set(CALLERS))
         for name in CALLERS:
-            jobs = (WORKFLOWS / f"{name}.yml").read_text(encoding="utf-8").split("\njobs:\n", 1)[1]
-            self.assertIn("  inputs:\n    name: Inputs\n    uses: ./.github/workflows/aegis-inputs.yml\n", jobs)
-            for job in re.split(r"(?m)^(?=  [\w-]+:$)", jobs)[1:]:
-                self.assertRegex(job, r"\n    needs: |uses: \./\.github/workflows/aegis-inputs\.yml", name)
+            text = (WORKFLOWS / f"{name}.yml").read_text(encoding="utf-8").split("\njobs:\n", 1)[1]
+            self.assertIn("  inputs:\n    name: Inputs\n    uses: ./.github/workflows/aegis-inputs.yml\n", text)
+            conditions = {}
+            for job in re.split(r"(?m)^(?=  [\w-]+:$)", text)[1:]:
+                key = job.split(":", 1)[0].strip()
+                needs = re.findall(r"(?m)^    needs: (.+)$", job)
+                self.assertEqual(len(needs), 0 if key == "inputs" else 1, f"{name}: {key}")
+                if needs and "inputs" in re.findall(r"[\w-]+", needs[0]):
+                    conditions[key] = "\n".join(re.findall(r"(?m)^    if: (.+)$", job))
+            self.assertEqual(conditions, expected[name], name)
 
 
 class LeanReplay(Repo):
@@ -208,7 +240,8 @@ class LeanReplay(Repo):
         self.assertEqual(self.packages({"crates/node/src/lib.rs": "// x", "docs/x.md": "x"}), self.ONE)
 
     def test_a_lean_input_replays_every_package(self) -> None:
-        for path in ("lean/A/P.lean", "scripts/lean_check.py", ".github/workflows/ci-gates.yml", "x/.gitattributes"):
+        for path in ("lean/A/P.lean", "scripts/lean_check.py", ".github/workflows/ci-gates.yml", ".gitattributes",
+                     "x/.gitattributes"):
             with self.subTest(path):
                 self.assertEqual(self.packages({path: "x"}), self.ALL)
 

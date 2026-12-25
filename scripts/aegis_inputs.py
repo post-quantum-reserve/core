@@ -19,8 +19,8 @@ import tomllib
 
 MANIFESTS = {"Cargo.toml", "Cargo.lock"}
 # At least the path filters of the Aegis workflows; scripts/test_aegis_inputs.py compares them.
-AEGIS = re.compile(r"aegis/|crates/aegis-|\.cargo/|rust-toolchain|deny\.toml$|\.github/workflows/aegis-"
-                   r"|scripts/(aegis_|verify_aegis|check_gradle)")
+AEGIS = re.compile(r"aegis/|crates/aegis-|\.cargo(/|$)|rust-toolchain|deny\.toml$|(.*/)?\.gitattributes$"
+                   r"|\.github/workflows/aegis-|scripts/(aegis_|verify_aegis|check_gradle)")
 
 
 def git(*args: str) -> str:
@@ -48,7 +48,7 @@ def aegis_packages(lock: dict) -> list[dict]:
 
 def aegis_manifest(manifest: dict, names: set[str]) -> dict:
     """The root Cargo.toml without the member list and the build settings of other crates."""
-    # An Aegis crate that joins or leaves the workspace shows in Cargo.lock.
+    # An Aegis crate that joins or leaves shows in Cargo.lock; one that moves, in reason_to_run.
     manifest["workspace"].pop("members")
     for profile in manifest.get("profile", {}).values():
         if "package" in profile:
@@ -67,14 +67,19 @@ def reason_to_run(base: str, head: str) -> str:
     locks = [tomllib.loads(git("show", f"{rev}:Cargo.lock")) for rev in (base, head)]
     packages = [aegis_packages(lock) for lock in locks]
     # The checksum covers a registry crate. A crate of this repository has none: look at its files.
-    for local in {p["name"] for side in packages for p in side if "source" not in p}:
+    ours = {p["name"] for side in packages for p in side if "source" not in p}
+    for local in ours:
         for path in changed:
             if path.startswith(f"crates/{local}/"):
                 return f"{path} changed, and an Aegis crate uses it"
     if locks[0].get("version") != locks[1].get("version") or packages[0] != packages[1]:
         return "Cargo.lock changed for an Aegis crate"
     names = {p["name"] for side in packages for p in side}
-    manifests = [aegis_manifest(tomllib.loads(git("show", f"{rev}:Cargo.toml")), names) for rev in (base, head)]
+    manifests = [tomllib.loads(git("show", f"{rev}:Cargo.toml")) for rev in (base, head)]
+    # Cargo builds the member of that name wherever it lives, and refuses two of one name.
+    if not {f"crates/{name}" for name in ours} <= set(manifests[1]["workspace"]["members"]):
+        return "an Aegis crate, or one it uses, is not the member crates/<name>"
+    manifests = [aegis_manifest(manifest, names) for manifest in manifests]
     if manifests[0] != manifests[1]:
         return "Cargo.toml changed for an Aegis crate"
     return ""

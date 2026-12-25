@@ -34,7 +34,7 @@ jobs:
         run: |
           set -euo pipefail
           run=run=true
-          if [ "$GITHUB_EVENT_NAME" = pull_request ] && git cat-file -e HEAD^1:scripts/aegis_inputs.py 2>/dev/null; then
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] && [ "$GITHUB_BASE_REF" = main ] && git cat-file -e HEAD^1:scripts/aegis_inputs.py 2>/dev/null; then
             git show HEAD^1:scripts/aegis_inputs.py > "$RUNNER_TEMP/aegis_inputs.py"
             run=$(python3 -I "$RUNNER_TEMP/aegis_inputs.py" HEAD^1 HEAD)
           fi
