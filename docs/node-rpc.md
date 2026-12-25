@@ -87,7 +87,7 @@ Adds a signed transaction to the ones that wait for a block and gives its `txid`
 
 The node keeps 256 MiB of transactions, mines those first that pay most, and refuses with code `-32002` what its [policy](./mempool.md) does not keep. If the fee is too low, the message names the least one that is enough. A payment that spends a coin of a waiting one replaces it if it [pays enough more](./mempool.md#4-raising-a-fee). Two things follow for wallets:
 
-- A waiting payment is lost when `pqr-devnet` stops (`pqr-node` keeps it in a file), when better ones push it out, or after 14 days. One in a block that another chain replaces waits again, unless more than 30 blocks are replaced. A wallet should keep its payments and send them again until they are deep enough.
+- A waiting payment is lost when better ones push it out, or after 14 days. One in a block that another chain replaces waits again, unless more than 30 blocks are replaced. A wallet should keep its payments and send them again until they are deep enough.
 - A payment that is already in a block of the active chain is refused like one whose coins are gone (`-32002`, "it is not valid in the next block"). Look for its `txid` in the blocks. If it is in none, it can still go through later, because a signed payment never expires. A new payment must then spend all of its coins, or both can go through. The test wallet does this with [`send --instead-of`](./wallet-format.md).
 
 ### `getpending {after}`

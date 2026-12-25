@@ -273,6 +273,7 @@ fn watch(
     let (peers, synced) = (dir.join(PEERS_FILE), dir.join(SYNCED_FILE));
     let mut saved = Instant::now();
     let mut told = (None, None);
+    let mut told_of_waiting = None;
     loop {
         // A panic on another thread ends one connection or call, and a stranger must not be able to
         // stop the node with one.
@@ -311,6 +312,15 @@ fn watch(
                 ));
             }
             told.1 = failure;
+        }
+        let failure = chain.mempool.lock().ok();
+        let failure = failure.and_then(|m| m.save_failure().map(str::to_owned));
+        if told_of_waiting != failure {
+            say(match &failure {
+                Some(why) => format!("Waiting payments cannot be saved for a restart: {why}"),
+                None => "Waiting payments are saved again.".into(),
+            });
+            told_of_waiting = failure;
         }
         if saved.elapsed() >= SAVE_PEERS_EVERY {
             save_peers(link, &peers);
