@@ -165,6 +165,7 @@ impl Drop for Dir {
 /// The disk of one node.
 pub struct Disk {
     pub blocks: SimDisk,
+    pub headers: SimDisk,
     pub bodies: Dir,
     pub gate: Arc<Mutex<()>>,
 }
@@ -173,6 +174,7 @@ impl Disk {
     pub fn new() -> Self {
         Disk {
             blocks: SimDisk::new(Fault::Never),
+            headers: SimDisk::new(Fault::Never),
             bodies: Dir::new(),
             gate: Arc::default(),
         }

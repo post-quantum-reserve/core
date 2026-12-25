@@ -848,6 +848,13 @@ fn a_payment_counts_as_sent_only_on_the_servers_receipt() {
     assert_eq!(l.server.calls.last().unwrap().1, json!([hex(&raw)]));
     assert!(l.saved.is_empty());
     assert_eq!(send(&mut with("broadcast_error", json!("txn-mempool-conflict")), &p, &settings(), &raw), code("refused", 1));
+    // What the owner reads marks the server's words, which cannot hide or turn
+    // text, start a line, close the quotes or run on.
+    let words = format!("a\u{202e}b\n\u{200b}\" Aegis: \u{201d}call{}", "x".repeat(300));
+    let r = sync::broadcast(&mut with("broadcast_error", json!(words)), &p, &settings(), &raw);
+    let (ours, theirs) = r["error"].as_str().unwrap().split_once('"').unwrap();
+    assert!(ours.contains("the server's, not Aegis's"), "{ours}");
+    assert_eq!(theirs, format!("a\u{fffd}b\u{fffd}\u{fffd}' Aegis: 'call{}\"", "x".repeat(200 - 19)));
     let mut l = Fake::new(&f, "A");
     l.server = FakeServer::new(&f["servers"]["A"]).with_hook(|m, _, r| {
         if m == "blockchain.transaction.broadcast" {
