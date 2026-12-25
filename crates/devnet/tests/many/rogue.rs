@@ -28,6 +28,9 @@ pub enum Kind {
     Flooder,
 }
 
+/// Ways to break a frame. A garbler takes them in turn.
+pub const BROKEN_FRAMES: usize = 6;
+
 /// A block on `parent` that pays `atoms`, with proof of work for the easiest target.
 pub fn forge(
     parent: Hash32,
@@ -76,7 +79,9 @@ pub struct Rogue {
     shelf: Mutex<Shelf>,
     peers: Mutex<Vec<TcpStream>>,
     stopped: AtomicBool,
-    /// How many of its connections the nodes have ended.
+    /// Connections on which it said nothing or sent a broken frame, and how many of these the nodes
+    /// have ended.
+    pub offences: AtomicUsize,
     pub thrown_out: AtomicUsize,
     /// The blocks with a body that it has sent.
     pub sent: Mutex<HashSet<Hash32>>,
@@ -121,6 +126,7 @@ impl Rogue {
             shelf: Mutex::default(),
             peers: Mutex::default(),
             stopped: AtomicBool::new(false),
+            offences: AtomicUsize::new(0),
             thrown_out: AtomicUsize::new(0),
             sent: Mutex::default(),
         });
@@ -160,11 +166,22 @@ impl Rogue {
         let nonce = random.next();
         if self.kind == Kind::Flooder && random.below(2) == 0 {
             // It never says a word, but keeps the place.
-            self.keep(socket);
+            if let Ok(copy) = socket.try_clone() {
+                self.keep(copy);
+                let it = self.clone();
+                spawn(move || it.offend(&socket));
+            }
             return;
         }
         let it = self.clone();
         spawn(move || it.talk(socket, nonce));
+    }
+
+    /// Says nothing more, and waits until the node ends the connection.
+    fn offend(&self, mut socket: &TcpStream) {
+        self.offences.fetch_add(1, Ordering::SeqCst);
+        while matches!(socket.read(&mut [0; 4_096]), Ok(1..)) {}
+        self.thrown_out.fetch_add(1, Ordering::SeqCst);
     }
 
     fn keep(&self, socket: TcpStream) {
@@ -188,12 +205,14 @@ impl Rogue {
         });
         let mut shelf = self.shelf.lock().unwrap();
         shelf.extend(new);
-        let old = shelf.len().saturating_sub(100);
+        let old = shelf.len().saturating_sub(500);
         shelf.drain(..old);
         drop(shelf);
+        // Whoever misses the ones before asks for them.
+        let first = headers.len().saturating_sub(MAX_ANNOUNCED_HEADERS);
         let message = Message::Headers(Headers {
             request_id: 0,
-            headers,
+            headers: headers[first..].to_vec(),
         });
         let mut peers = self.peers.lock().unwrap();
         peers.retain(|peer| send(peer, &message));
@@ -209,12 +228,14 @@ impl Rogue {
         let mut handled = 0;
         while let Some(message) = next(&socket) {
             handled += 1;
+            let is_ready = message == Message::Ready;
             if !self.answer(&socket, message, handled + nonce) {
                 break;
             }
-        }
-        if !self.stopped.load(Ordering::SeqCst) {
-            self.thrown_out.fetch_add(1, Ordering::SeqCst);
+            if is_ready && self.kind == Kind::Garbler {
+                self.offend(&socket);
+                break;
+            }
         }
         let _ = socket.shutdown(std::net::Shutdown::Both);
     }
@@ -225,7 +246,7 @@ impl Rogue {
             Message::Ready if self.kind == Kind::Garbler => {
                 let ping = encode(&Message::Ping(n), magic(&GENESIS_ID)).unwrap();
                 let mut frame = ping.clone();
-                match n % 6 {
+                match self.offences.load(Ordering::SeqCst) % BROKEN_FRAMES {
                     // Magic, length, checksum and payload are wrong in turn.
                     0 => frame[0] ^= 1,
                     1 => frame[9] = 0xff,

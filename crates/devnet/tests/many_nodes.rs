@@ -11,7 +11,8 @@
 //! - Each node has exactly the coins that its blocks give, worked out by [`many::ledger`] without the
 //!   node's rules, and all coins and burns together are what the emission schedule allows.
 //! - Connections, memory, threads and disk stay within bounds.
-//! - No invalid block is on any chain, and no node reports a failure of its disk.
+//! - No invalid block is on any chain, no node reports a failure of its disk, and no thread panics.
+//! - Nodes end each connection on which somebody says nothing, sends a broken frame or falls silent.
 //! - Each payment is in the chain once, and of two that spend the same coin exactly one is.
 //! - After a restart from disk, each node has the same chain and the same coins.
 //!
@@ -33,7 +34,7 @@ use core_types::codec::{txid, Block, Transaction, Wire};
 use core_types::Hash32;
 use many::host::{chain, coins, open_store, Host, RELAYS_PAYMENTS, START};
 use many::ledger::Ledger;
-use many::rogue::{forge, Kind, Rogue};
+use many::rogue::{forge, Kind, Rogue, BROKEN_FRAMES};
 use many::wire::{Cut, Id, Line, Wires, PERFECT};
 use many::Random;
 use node::p2p::network::MAX_INBOUND_LIVE;
@@ -42,8 +43,8 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Once};
 use std::time::{Duration, Instant};
 
 work_harness::count_all_threads!();
@@ -64,9 +65,31 @@ const KINDS: usize = 6;
 /// Memory of one node, its connections and its lines, measured at 9 MiB. The document allows a node 384
 /// MiB in all (G22), but none of these gets near one of its limits.
 const MEMORY_EACH: i64 = 16 << 20;
+/// Threads of one node, its connections and its lines, measured at 90.
+const THREADS_EACH: usize = 150;
 /// What the disk of a node may hold beyond three times the blocks of its chain. The other two parts
 /// are for side branches and for old pages of the index.
 const DISK_LEAST: u64 = 8 << 20;
+
+/// Real headers with another body that nodes have to get at least.
+const WRONG_BODIES: usize = 3;
+/// Blocks that a hostile peer shows in the end and never sends. More than the test still mines.
+const PHANTOMS: u64 = 150;
+
+/// Threads that have panicked. A node survives a panic while it handles a message, and only ends the
+/// connection, so nothing else would show it.
+static PANICS: AtomicUsize = AtomicUsize::new(0);
+
+fn count_panics() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        let print = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            PANICS.fetch_add(1, Ordering::SeqCst);
+            print(info);
+        }));
+    });
+}
 
 struct Plan {
     nodes: usize,
@@ -215,6 +238,7 @@ fn history(dir: &Path) -> Vec<Vec<u8>> {
 
 impl Sim {
     fn new(plan: Plan) -> Self {
+        count_panics();
         let before = (threads(), work_harness::held_by_all());
         static COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let count = COUNT.fetch_add(1, Ordering::SeqCst);
@@ -515,6 +539,40 @@ impl Sim {
         rogue.show(shown.collect());
     }
 
+    /// A long chain on the tip of a node, whose blocks never come. It has more work than any other, and
+    /// must not keep the nodes from the best chain that somebody has.
+    fn show_phantoms(&mut self) {
+        let forger = self.rogues.iter().find(|r| r.kind == Kind::Forger);
+        let Some(forger) = forger.cloned() else {
+            return;
+        };
+        let (height, mut id) = self.hosts[0].tip().unwrap();
+        let store = self.hosts[0].running.as_ref().unwrap().store.clone();
+        let tip = store.lock().unwrap().active_block(height).unwrap();
+        let time = tip.timestamp;
+        let mut shown = Vec::new();
+        for n in 1..=PHANTOMS {
+            let block = forge(id, height + n, time + n, 1, vec![]);
+            id = core_types::codec::block_id(&sha3, &block.header);
+            shown.push((block.header, None));
+        }
+        // Most nodes have ended their connections to it by now.
+        for host in &self.hosts {
+            forger.attack(host.address, &mut self.random);
+        }
+        self.run(5);
+        forger.show(shown);
+        let saw = |host: &Host| {
+            let node = host.running.as_ref().unwrap();
+            node.service.with_headers(|h| h.tree().contains(&id))
+        };
+        // It is enough if some nodes hear of them.
+        self.run(MINUTE);
+        let count = self.hosts.iter().filter(|h| saw(h)).count();
+        self.log(format!("{count} nodes know headers without blocks"));
+        assert!(count > 0, "nobody heard of the headers without blocks");
+    }
+
     /// Cuts the network in two. Some of the lines go silent, and some connections end.
     fn split(&mut self) {
         let n = self.plan.nodes;
@@ -601,6 +659,7 @@ impl Sim {
 
     /// Compares the coins of each node with those that its chain gives, and looks at the limits.
     fn check(&self) {
+        assert_eq!(PANICS.load(Ordering::SeqCst), 0, "a thread has panicked");
         let mut ledgers: BTreeMap<Hash32, Ledger> = BTreeMap::new();
         let mut most = [0; 3];
         for host in &self.hosts {
@@ -632,6 +691,9 @@ impl Sim {
         let memory = work_harness::held_by_all();
         let most_memory = MEMORY_EACH * self.plan.nodes as i64;
         assert!(memory <= most_memory, "{memory} bytes of memory in use");
+        let threads = threads();
+        let most_threads = THREADS_EACH * self.plan.nodes;
+        assert!(threads <= most_threads, "{threads} threads");
         self.log(format!(
             "coins are right on {} chain(s); at most {} connections, {} waiting blocks and {} KiB \
              on disk in a node; {} MiB of memory and {} threads in all",
@@ -640,7 +702,7 @@ impl Sim {
             most[1],
             most[2] >> 10,
             memory >> 20,
-            threads(),
+            threads,
         ));
     }
 
@@ -669,6 +731,7 @@ impl Sim {
             self.start(late);
         }
         self.run(2 * MINUTE);
+        let split_at = self.now;
         self.split();
         self.run(self.plan.split / 2);
         // A node that stops during a split may come back with peers of the other side only.
@@ -685,6 +748,7 @@ impl Sim {
         self.seen.chains_given_up += usize::from(a.1 != b.1);
         self.log(format!("the split ends at heights {} and {}", a.0, b.0));
         self.check();
+        let side = self.side.clone();
         self.heal();
         self.change_lines();
         // Nodes that start look for new peers, and may join the two sides again. In every other round
@@ -700,6 +764,14 @@ impl Sim {
             self.restart(one, 5);
         }
         self.agree(1);
+        // The silent lines were silent for longer than a ping and its answer may take. So both ends
+        // must have given up the connection, which shows once the rest of it has arrived.
+        let is_cut = |a: Id, b: Id| a.max(b) < side.len() && side[a] != side[b];
+        let began = self.now;
+        while self.wires.open_since(split_at, is_cut) > 0 {
+            assert!(self.now < began + MINUTE, "a node keeps a silent peer");
+            self.step();
+        }
         self.check();
     }
 
@@ -710,13 +782,12 @@ impl Sim {
                 self.start(id);
             }
         }
-        // Each kind of invalid block has to reach a node.
-        let has_forger = self.rogues.iter().any(|r| r.kind == Kind::Forger);
+        // Each kind of invalid block and of broken frame has to reach a node.
         let began = self.now;
-        while has_forger && self.forged_sent().contains(&0) {
+        while !self.has_seen_enough() {
             assert!(
                 self.now < began + 60 * MINUTE,
-                "nobody asks for forged blocks"
+                "nobody asks for forged blocks, or gets broken frames"
             );
             self.step();
         }
@@ -725,6 +796,13 @@ impl Sim {
         self.attacks = false;
         self.pays = false;
         self.hand_on();
+        self.show_phantoms();
+        for rogue in &self.rogues {
+            let [offences, ended] =
+                [&rogue.offences, &rogue.thrown_out].map(|n| n.load(Ordering::SeqCst));
+            self.log(format!("{:?}: {ended} of {offences} ended", rogue.kind));
+            assert_eq!(ended, offences, "a node keeps a peer that breaks the rules");
+        }
         self.rogues.iter().for_each(|r| r.stop(&self.wires));
         self.agree(1);
         // Two blocks of the same height can stay the tips of different nodes until the next block, and
@@ -796,6 +874,18 @@ impl Sim {
         self.paid.iter().all(is_paid)
     }
 
+    /// Whether nodes have got everything that hostile peers can send them.
+    fn has_seen_enough(&self) -> bool {
+        let forged = self.forged_sent();
+        self.rogues.iter().all(|rogue| match rogue.kind {
+            // A real block that follows a wrong body may lose to another one by chance, and then
+            // nothing shows whether the node still takes it.
+            Kind::Forger => !forged.contains(&0) && forged[KINDS - 1] >= WRONG_BODIES,
+            Kind::Garbler => rogue.offences.load(Ordering::SeqCst) >= BROKEN_FRAMES,
+            Kind::Flooder => rogue.offences.load(Ordering::SeqCst) > 0,
+        })
+    }
+
     /// How many bad blocks of each kind nodes have asked for and got.
     fn forged_sent(&self) -> [usize; KINDS] {
         let mut sent = [0; KINDS];
@@ -861,5 +951,6 @@ fn a_large_network() {
     for round in 0..sim.plan.rounds {
         sim.round(round);
     }
-    sim.finish();
+    let seen = sim.finish();
+    assert_eq!(seen.chains_given_up, seen.splits);
 }

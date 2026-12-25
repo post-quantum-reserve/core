@@ -12,7 +12,7 @@ use node::rules::sha3;
 use socket2::{Domain, Socket, Type};
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
-use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
@@ -51,7 +51,21 @@ struct State {
     lines: HashMap<(Id, Id), Line>,
     /// Where the hosts really listen. One that is off is missing.
     hosts: HashMap<Id, SocketAddr>,
-    open: Vec<(Id, Id, [TcpStream; 2])>,
+    open: Vec<Open>,
+}
+
+/// A connection that goes over a line.
+struct Open {
+    from: Id,
+    to: Id,
+    since: u64,
+    sockets: [TcpStream; 2],
+}
+
+impl Open {
+    fn is_open(&self) -> bool {
+        self.sockets.iter().all(|s| s.peer_addr().is_ok())
+    }
 }
 
 pub struct Wires {
@@ -70,6 +84,16 @@ fn pair(a: Id, b: Id) -> (Id, Id) {
 fn ip(host: Id) -> Ipv4Addr {
     let [high, low] = (host as u16 + 1).to_be_bytes();
     Ipv4Addr::new(127, 1 + low, high, 1)
+}
+
+/// The host with this address. Honest nodes connect from 127.0.0.1, so this knows only the others.
+fn host_at(address: SocketAddr) -> Option<Id> {
+    let IpAddr::V4(v4) = address.ip() else {
+        return None;
+    };
+    let [_, low, high, _] = v4.octets();
+    let number = u16::from_be_bytes([high, low.checked_sub(1)?]);
+    usize::from(number).checked_sub(1)
 }
 
 pub fn agent(host: Id) -> String {
@@ -133,9 +157,9 @@ impl Wires {
         let mut state = self.state.lock().unwrap();
         state.lines.insert(pair(a, b), line);
         if line.cut == Cut::Closed {
-            for (x, y, sockets) in &state.open {
-                if pair(*x, *y) == pair(a, b) {
-                    close(sockets);
+            for open in &state.open {
+                if pair(open.from, open.to) == pair(a, b) {
+                    close(&open.sockets);
                 }
             }
         }
@@ -156,16 +180,30 @@ impl Wires {
         {
             let mut state = self.state.lock().unwrap();
             state.stopped = true;
-            state.open.iter().for_each(|(_, _, sockets)| close(sockets));
+            state.open.iter().for_each(|open| close(&open.sockets));
         }
         self.changed.notify_all();
         // Wakes the threads that wait for somebody to connect.
         addresses.for_each(|a| drop(TcpStream::connect(a)));
     }
 
-    /// Joins a new connection to `to`. Its `hello` says who opened it.
+    /// How many connections between two hosts, for which `of` holds, are open since before this time.
+    pub fn open_since(&self, before: u64, of: impl Fn(Id, Id) -> bool) -> usize {
+        let state = self.state.lock().unwrap();
+        let old = state
+            .open
+            .iter()
+            .filter(|o| o.since < before && o.is_open());
+        old.filter(|o| of(o.from, o.to)).count()
+    }
+
+    /// Joins a new connection to `to`. Its address or its `hello` says who opened it.
     fn join(self: &Arc<Self>, mut a: TcpStream, to: Id) -> io::Result<()> {
         a.set_nodelay(true)?;
+        // One that says nothing has to get there too.
+        if let Some(from) = host_at(a.peer_addr()?) {
+            return self.connect(a, from, to, &[]);
+        }
         let mut first = vec![0; HEADER_BYTES];
         a.read_exact(&mut first)?;
         let head = first[..].try_into().map_err(io::Error::other)?;
@@ -181,18 +219,27 @@ impl Wires {
             .and_then(Result::ok)
             .ok_or(io::ErrorKind::InvalidData)?;
         first.extend(payload);
+        self.connect(a, from, to, &first)
+    }
+
+    /// Carries a connection, of which `first` has been read already, until it ends.
+    fn connect(self: &Arc<Self>, a: TcpStream, from: Id, to: Id, first: &[u8]) -> io::Result<()> {
         let address = self.state.lock().unwrap().hosts.get(&to).copied();
         let mut b = dial(from, address.ok_or(io::ErrorKind::ConnectionRefused)?)?;
         let mut free_at = 0;
         let sockets = [a.try_clone()?, b.try_clone()?];
         {
             let state = &mut *self.state.lock().unwrap();
-            let is_open = |s: &TcpStream| s.peer_addr().is_ok();
-            state.open.retain(|(_, _, s)| s.iter().all(is_open));
-            state.open.push((from, to, sockets));
+            state.open.retain(Open::is_open);
+            state.open.push(Open {
+                from,
+                to,
+                since: state.now,
+                sockets,
+            });
         }
         if self.travel(from, to, first.len(), &mut free_at) {
-            b.write_all(&first)?;
+            b.write_all(first)?;
             let (c, d, wires) = (b.try_clone()?, a.try_clone()?, self.clone());
             spawn(move || wires.carry(to, from, c, d, 0));
             self.carry(from, to, a, b, free_at);
