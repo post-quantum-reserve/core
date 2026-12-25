@@ -24,11 +24,22 @@ def claims : List Claim := [
   ⟨`SlhVerifyAeneas.verify_internal_matches, `SlhVerifyAeneas.VerifyInternalMatchesStmt,
     [rust `slh_verify.verify_internal, fips `Fips205.slh_verify_internal]⟩,
   ⟨`SlhVerifyAeneas.verify_matches, `SlhVerifyAeneas.VerifyMatchesStmt,
-    [rust `slh_verify.verify, fips `Fips205.slh_verify]⟩]
+    [rust `slh_verify.verify, fips `Fips205.slh_verify]⟩,
+  ⟨`SlhVerifyAeneas.sha2_implements, `SlhVerifyAeneas.Sha2ImplementsStmt,
+    [rust `slh_verify.hashes.Sha2.Insts.Slh_verifyHashes, fips `Fips205.sha2_128s]⟩,
+  ⟨`SlhVerifyAeneas.shake_implements, `SlhVerifyAeneas.ShakeImplementsStmt,
+    [rust `slh_verify.hashes.Shake.Insts.Slh_verifyHashes, fips `Fips205.shake_128s]⟩,
+  ⟨`SlhVerifyAeneas.verify_sha2_matches, `SlhVerifyAeneas.VerifySha2MatchesStmt,
+    [rust `slh_verify.hashes.verify_sha2_128s, fips `Fips205.slh_verify, fips `Fips205.sha2_128s]⟩,
+  ⟨`SlhVerifyAeneas.verify_shake_matches, `SlhVerifyAeneas.VerifyShakeMatchesStmt,
+    [rust `slh_verify.hashes.verify_shake_128s, fips `Fips205.slh_verify, fips `Fips205.shake_128s]⟩]
 
 /-- The theorems in `NonVacuous.lean`, which show that the statements are not empty. -/
 def required : List Name := [
-  `SlhVerifyAeneas.zeroHashes_implements, `SlhVerifyAeneas.verify_zeros, `SlhVerifyAeneas.not_constant]
+  `SlhVerifyAeneas.zeroHashes_implements, `SlhVerifyAeneas.verify_zeros, `SlhVerifyAeneas.not_constant,
+  `SlhVerifyAeneas.isSha256_exists, `SlhVerifyAeneas.isShake256_exists,
+  `SlhVerifyAeneas.uncompressed_refuted, `SlhVerifyAeneas.not_constant_sha2,
+  `SlhVerifyAeneas.not_constant_shake]
 
 abbrev EnvM := StateM Environment
 
@@ -69,6 +80,9 @@ def main : IO UInt32 := do
     ((moduleOf? env n).map (·.getRoot)) == some `SlhVerifyAeneas
   for (n, info) in names do
     if info matches .axiomInfo _ then errors := s!"{n} is an axiom" :: errors
+    -- check.sh cannot give this file to leanchecker, which would take its name as a prefix.
+    if moduleOf? env n == some `SlhVerifyAeneas then
+      errors := s!"{n} may not be in SlhVerifyAeneas.lean" :: errors
     if info.getUsedConstantsAsSet.contains ``sorryAx then errors := s!"{n} uses sorry" :: errors
     if moduleOf? env n == some `SlhVerifyAeneas.Statements && n.toString.endsWith "Stmt" &&
         !claims.any (·.stmt == n) then

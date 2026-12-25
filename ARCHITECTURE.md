@@ -167,7 +167,7 @@ Every consensus rule wired into `crates/node`—including `CodecSpec` (`228 B` s
 | Domain-separated, depth-checked Merkle binding (`0x00`–`0x04`) | Chain-level supply soundness across reorgs |
 | `CodecSpec`: header, transaction, `n_bits`, 1-D `block_weight` canonicity + canonical `228 B` sighash + global `SHA3-256` prefix-disjointness (`0x00`–`0x4F`) (`#87`, `#65`) | Full fuzzing of all consensus decoders in release mode |
 | `SpendSpec`: `0x00 SingleSig` soundness (`locking_digest` key match **and** signature verification under committed `scheme_id` + key) + Rust ↔ Lean differential vectors for each rule above | Same Rust ↔ Lean differential vectors for all Mainnet extensions |
-| — | The Rust rule code proved to match the locked specs ([below](#proof-of-the-rust-rule-code-before-mainnet)) |
+| `ValidBlockSpec`: one rule for a whole valid block and a valid chain, which joins the specs above and adds the genesis fields and the parent link (#528) | The Rust rule code proved to match the locked specs ([below](#proof-of-the-rust-rule-code-before-mainnet)) |
 
 ### Consensus admission rule
 

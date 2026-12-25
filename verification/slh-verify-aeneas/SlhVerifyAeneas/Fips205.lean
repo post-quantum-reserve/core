@@ -6,8 +6,9 @@ algorithm, and the comments give the step numbers. They were checked against the
 `notes/000014-standards` of anthropics/crypto-notes (commit a9d52cd), not yet against the standard's
 PDF by a person. An address `ADRS` is the 32 bytes of §4.2, passed by value. `X[i : j]` is `slice X i j`.
 
-The hash functions stay arguments (`HashFunctions`), so one text covers `SLH-DSA-SHA2-128s` and
-`SLH-DSA-SHAKE-128s`. Nothing here says what the hash functions compute.
+The hash functions are an argument (`HashFunctions`), so one text covers `SLH-DSA-SHA2-128s` and
+`SLH-DSA-SHAKE-128s`. §11 at the end builds them from SHA-256 and SHAKE256. Nothing here says what
+those two compute.
 -/
 
 namespace Fips205
@@ -23,6 +24,8 @@ abbrev h' := 9
 abbrev a := 12
 abbrev k := 14
 abbrev lg_w := 4
+/-- `m`, the bytes of a message digest. -/
+abbrev m := 30
 abbrev w := 2 ^ lg_w
 abbrev len₁ := 32
 abbrev len₂ := 3
@@ -215,5 +218,36 @@ def slh_verify (M SIG ctx PK : Bytes) : Bool :=
   else slh_verify_internal hash (toByte 0 1 ++ toByte ctx.length 1 ++ ctx ++ M) SIG PK  -- 4, 5
 
 end
+
+/-! ## §11: the hash functions of the two parameter sets -/
+
+/-- §11.1, `SLH-DSA-SHAKE-128s`. `SHAKE256 X l` is the first `l` bits of the output for `X`. -/
+def shake_128s (SHAKE256 : Bytes → Nat → Bytes) : HashFunctions where
+  Hmsg R PK_seed PK_root M := SHAKE256 (R ++ PK_seed ++ PK_root ++ M) (8 * m)
+  F PK_seed ADRS M₁ := SHAKE256 (PK_seed ++ ADRS ++ M₁) (8 * n)
+  H PK_seed ADRS M₂ := SHAKE256 (PK_seed ++ ADRS ++ M₂) (8 * n)
+  Tl PK_seed ADRS M := SHAKE256 (PK_seed ++ ADRS ++ M) (8 * n)
+
+/-- §11.2: the compressed address, `ADRS[3] ∥ ADRS[8 : 16] ∥ ADRS[19] ∥ ADRS[20 : 32]`. -/
+def compress (ADRS : Bytes) : Bytes :=
+  [ADRS[3]!] ++ slice ADRS 8 16 ++ [ADRS[19]!] ++ slice ADRS 20 32
+
+/-- §2.4: the first `l` bytes. -/
+def Trunc (l : Nat) (X : Bytes) : Bytes := X.take l
+
+/-- MGF1 (RFC 8017, B.2.1) for a hash of `hLen` bytes. The counter runs from 0 to
+`⌈maskLen / hLen⌉ - 1`, each time as 4 big-endian bytes. -/
+def MGF1 (Hash : Bytes → Bytes) (hLen : Nat) (mgfSeed : Bytes) (maskLen : Nat) : Bytes :=
+  let T := (List.range ((maskLen + hLen - 1) / hLen)).foldl
+    (fun T counter => T ++ Hash (mgfSeed ++ toByte counter 4)) []
+  T.take maskLen
+
+/-- §11.2.1, `SLH-DSA-SHA2-128s`. -/
+def sha2_128s (SHA256 : Bytes → Bytes) : HashFunctions where
+  Hmsg R PK_seed PK_root M :=
+    MGF1 SHA256 32 (R ++ PK_seed ++ SHA256 (R ++ PK_seed ++ PK_root ++ M)) m
+  F PK_seed ADRS M₁ := Trunc n (SHA256 (PK_seed ++ toByte 0 (64 - n) ++ compress ADRS ++ M₁))
+  H PK_seed ADRS M₂ := Trunc n (SHA256 (PK_seed ++ toByte 0 (64 - n) ++ compress ADRS ++ M₂))
+  Tl PK_seed ADRS M := Trunc n (SHA256 (PK_seed ++ toByte 0 (64 - n) ++ compress ADRS ++ M))
 
 end Fips205

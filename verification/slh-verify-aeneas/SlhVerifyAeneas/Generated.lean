@@ -20,43 +20,114 @@ set_option maxRecDepth 2048
 
 namespace slh_verify
 
-/-- [slh_verify::WOTS_CHAINS]
-    Source: 'crates/slh-verify/src/lib.rs', lines 21:0-21:34
+/-- Trait declaration: [slh_verify::hashes::Sha256]
+    Source: 'crates/slh-verify/src/hashes.rs', lines 8:0-15:1
     Visibility: public -/
-@[global_simps, irreducible] def WOTS_CHAINS : Std.Usize := 35#usize
+structure hashes.Sha256 (Self : Type _) where
+  new : Result Self
+  update : Self → Slice Std.U8 → Result Self
+  copy : Self → Result Self
+  finish : Self → Result (Array Std.U8 32#usize)
 
-/-- [slh_verify::FORS_TREES]
-    Source: 'crates/slh-verify/src/lib.rs', lines 23:0-23:33
+/-- Trait declaration: [slh_verify::hashes::Shake256]
+    Source: 'crates/slh-verify/src/hashes.rs', lines 18:0-26:1
     Visibility: public -/
-@[global_simps, irreducible] def FORS_TREES : Std.Usize := 14#usize
+structure hashes.Shake256 (Self : Type _) where
+  new : Result Self
+  update : Self → Slice Std.U8 → Result Self
+  copy : Self → Result Self
+  finish : Self → Slice Std.U8 → Result (Slice Std.U8)
 
-/-- [slh_verify::FORS_HEIGHT]
-    Source: 'crates/slh-verify/src/lib.rs', lines 25:0-25:30 -/
-@[global_simps, irreducible] def FORS_HEIGHT : Std.Usize := 12#usize
+/-- [slh_verify::hashes::compress]:
+    Source: 'crates/slh-verify/src/hashes.rs', lines 29:0-35:1 -/
+def hashes.compress
+  (adrs : Array Std.U8 32#usize) : Result (Array Std.U8 22#usize) := do
+  let out := Array.repeat 22#usize 0#u8
+  let i ← Array.index_usize adrs 3#usize
+  let out1 ← Array.update out 0#usize i
+  let (s, index_mut_back) ←
+    core.array.Array.index_mut (core.ops.index.IndexMutSlice
+      (core.slice.index.SliceIndexRangeUsizeSlice Std.U8)) out1
+      { start := 1#usize, «end» := 9#usize }
+  let s1 ←
+    core.array.Array.index (core.ops.index.IndexSlice
+      (core.slice.index.SliceIndexRangeUsizeSlice Std.U8)) adrs
+      { start := 8#usize, «end» := 16#usize }
+  let s2 ← core.slice.Slice.copy_from_slice core.marker.CopyU8 s s1
+  let out2 := index_mut_back s2
+  let (s3, index_mut_back1) ←
+    core.array.Array.index_mut (core.ops.index.IndexMutSlice
+      (core.slice.index.SliceIndexRangeUsizeSlice Std.U8)) out2
+      { start := 9#usize, «end» := 22#usize }
+  let s4 ←
+    core.array.Array.index (core.ops.index.IndexSlice
+      (core.slice.index.SliceIndexRangeUsizeSlice Std.U8)) adrs
+      { start := 19#usize, «end» := 32#usize }
+  let s5 ← core.slice.Slice.copy_from_slice core.marker.CopyU8 s3 s4
+  ok (index_mut_back1 s5)
 
-/-- [slh_verify::XMSS_HEIGHT]
-    Source: 'crates/slh-verify/src/lib.rs', lines 27:0-27:29 -/
-@[global_simps, irreducible] def XMSS_HEIGHT : Std.Usize := 9#usize
+/-- [slh_verify::hashes::Sha2]
+    Source: 'crates/slh-verify/src/hashes.rs', lines 38:0-42:1
+    Visibility: public -/
+structure hashes.Sha2 (S : Type _) where
+  seeded : S
+  pk_seed : Array Std.U8 16#usize
 
-/-- [slh_verify::LAYERS]
-    Source: 'crates/slh-verify/src/lib.rs', lines 29:0-29:24 -/
-@[global_simps, irreducible] def LAYERS : Std.Usize := 7#usize
+/-- [slh_verify::hashes::{slh_verify::hashes::Sha2<S>}::hash]: loop body 0:
+    Source: 'crates/slh-verify/src/hashes.rs', lines 49:8-51:9 -/
+@[rust_loop_body]
+def hashes.Sha2.hash_loop.body
+  {S : Type _} (Sha256Inst : hashes.Sha256 S)
+  (iter : core.slice.iter.Iter (Array Std.U8 16#usize)) (state : S) :
+  Result (ControlFlow ((core.slice.iter.Iter (Array Std.U8 16#usize)) × S) S)
+  := do
+  let (o, iter1) ← core.slice.iter.IteratorSliceIter.next iter
+  match o with
+  | none => ok (done state)
+  | some part =>
+    let s ← lift (Array.to_slice part)
+    let state1 ← Sha256Inst.update state s
+    ok (cont (iter1, state1))
 
-/-- [slh_verify::HYPERTREE_START]
-    Source: 'crates/slh-verify/src/lib.rs', lines 32:0-32:66 -/
-@[global_simps, irreducible]
-def HYPERTREE_START : Result Std.Usize := do
-  let i ← 1#usize + FORS_HEIGHT
-  let i1 ← FORS_TREES * i
-  1#usize + i1
+/-- [slh_verify::hashes::{slh_verify::hashes::Sha2<S>}::hash]: loop 0:
+    Source: 'crates/slh-verify/src/hashes.rs', lines 49:8-51:9 -/
+@[rust_loop]
+def hashes.Sha2.hash_loop
+  {S : Type _} (Sha256Inst : hashes.Sha256 S)
+  (iter : core.slice.iter.Iter (Array Std.U8 16#usize)) (state : S) :
+  Result S
+  := do
+  loop
+    (fun (iter1, state1) => hashes.Sha2.hash_loop.body Sha256Inst iter1 state1)
+    (iter, state)
 
-/-- [slh_verify::XMSS_NODES]
-    Source: 'crates/slh-verify/src/lib.rs', lines 34:0-34:52 -/
-@[global_simps, irreducible]
-def XMSS_NODES : Result Std.Usize := WOTS_CHAINS + XMSS_HEIGHT
+/-- [slh_verify::hashes::{slh_verify::hashes::Sha2<S>}::hash]:
+    Source: 'crates/slh-verify/src/hashes.rs', lines 46:4-56:5 -/
+def hashes.Sha2.hash
+  {S : Type _} (Sha256Inst : hashes.Sha256 S) (self : hashes.Sha2 S)
+  (adrs : Array Std.U8 32#usize) (parts : Slice (Array Std.U8 16#usize)) :
+  Result (Array Std.U8 16#usize)
+  := do
+  let state ← Sha256Inst.copy self.seeded
+  let a ← hashes.compress adrs
+  let s ← lift (Array.to_slice a)
+  let state1 ← Sha256Inst.update state s
+  let iter ←
+    SharedSlice.Insts.CoreIterTraitsCollectIntoIteratorSharedIter.into_iter
+      parts
+  let state2 ← hashes.Sha2.hash_loop Sha256Inst iter state1
+  let digest ← Sha256Inst.finish state2
+  let out := Array.repeat 16#usize 0#u8
+  let (s1, to_slice_mut_back) ← lift (Array.to_slice_mut out)
+  let s2 ←
+    core.array.Array.index (core.ops.index.IndexSlice
+      (core.slice.index.SliceIndexRangeUsizeSlice Std.U8)) digest
+      { start := 0#usize, «end» := 16#usize }
+  let s3 ← core.slice.Slice.copy_from_slice core.marker.CopyU8 s1 s2
+  ok (to_slice_mut_back s3)
 
 /-- Trait declaration: [slh_verify::Hashes]
-    Source: 'crates/slh-verify/src/lib.rs', lines 37:0-49:1
+    Source: 'crates/slh-verify/src/lib.rs', lines 40:0-52:1
     Visibility: public -/
 structure Hashes (Self : Type _) where
   new : Array Std.U8 16#usize → Result Self
@@ -71,8 +142,283 @@ structure Hashes (Self : Type _) where
   t_k : Self → Array Std.U8 32#usize → Array (Array Std.U8 16#usize)
     14#usize → Result (Array Std.U8 16#usize)
 
+/-- [slh_verify::hashes::{impl slh_verify::Hashes for slh_verify::hashes::Sha2<S>}::t_k]:
+    Source: 'crates/slh-verify/src/hashes.rs', lines 101:4-103:5
+    Visibility: public -/
+def hashes.Sha2.Insts.Slh_verifyHashes.t_k
+  {S : Type _} (Sha256Inst : hashes.Sha256 S) (self : hashes.Sha2 S)
+  (adrs : Array Std.U8 32#usize) (m : Array (Array Std.U8 16#usize) 14#usize) :
+  Result (Array Std.U8 16#usize)
+  := do
+  let s ← lift (Array.to_slice m)
+  hashes.Sha2.hash Sha256Inst self adrs s
+
+/-- [slh_verify::hashes::{impl slh_verify::Hashes for slh_verify::hashes::Sha2<S>}::t_len]:
+    Source: 'crates/slh-verify/src/hashes.rs', lines 97:4-99:5
+    Visibility: public -/
+def hashes.Sha2.Insts.Slh_verifyHashes.t_len
+  {S : Type _} (Sha256Inst : hashes.Sha256 S) (self : hashes.Sha2 S)
+  (adrs : Array Std.U8 32#usize) (m : Array (Array Std.U8 16#usize) 35#usize) :
+  Result (Array Std.U8 16#usize)
+  := do
+  let s ← lift (Array.to_slice m)
+  hashes.Sha2.hash Sha256Inst self adrs s
+
+/-- [slh_verify::hashes::{impl slh_verify::Hashes for slh_verify::hashes::Sha2<S>}::h]:
+    Source: 'crates/slh-verify/src/hashes.rs', lines 93:4-95:5
+    Visibility: public -/
+def hashes.Sha2.Insts.Slh_verifyHashes.h
+  {S : Type _} (Sha256Inst : hashes.Sha256 S) (self : hashes.Sha2 S)
+  (adrs : Array Std.U8 32#usize) (left : Array Std.U8 16#usize)
+  (right : Array Std.U8 16#usize) :
+  Result (Array Std.U8 16#usize)
+  := do
+  let s ← lift (Array.to_slice (Array.make 2#usize [ left, right ]))
+  hashes.Sha2.hash Sha256Inst self adrs s
+
+/-- [slh_verify::hashes::{impl slh_verify::Hashes for slh_verify::hashes::Sha2<S>}::f]:
+    Source: 'crates/slh-verify/src/hashes.rs', lines 89:4-91:5
+    Visibility: public -/
+def hashes.Sha2.Insts.Slh_verifyHashes.f
+  {S : Type _} (Sha256Inst : hashes.Sha256 S) (self : hashes.Sha2 S)
+  (adrs : Array Std.U8 32#usize) (m : Array Std.U8 16#usize) :
+  Result (Array Std.U8 16#usize)
+  := do
+  let s ← lift (Array.to_slice (Array.make 1#usize [ m ]))
+  hashes.Sha2.hash Sha256Inst self adrs s
+
+/-- [slh_verify::hashes::{impl slh_verify::Hashes for slh_verify::hashes::Sha2<S>}::h_msg]:
+    Source: 'crates/slh-verify/src/hashes.rs', lines 72:4-87:5
+    Visibility: public -/
+def hashes.Sha2.Insts.Slh_verifyHashes.h_msg
+  {S : Type _} (Sha256Inst : hashes.Sha256 S) (self : hashes.Sha2 S)
+  (r : Array Std.U8 16#usize) (pk_root : Array Std.U8 16#usize)
+  (m : Slice Std.U8) :
+  Result (Array Std.U8 30#usize)
+  := do
+  let inner ← Sha256Inst.new
+  let s ← lift (Array.to_slice r)
+  let inner1 ← Sha256Inst.update inner s
+  let s1 ← lift (Array.to_slice self.pk_seed)
+  let inner2 ← Sha256Inst.update inner1 s1
+  let s2 ← lift (Array.to_slice pk_root)
+  let inner3 ← Sha256Inst.update inner2 s2
+  let inner4 ← Sha256Inst.update inner3 m
+  let s3 ← lift (Array.to_slice r)
+  let outer ← Sha256Inst.update inner s3
+  let s4 ← lift (Array.to_slice self.pk_seed)
+  let outer1 ← Sha256Inst.update outer s4
+  let a ← Sha256Inst.finish inner4
+  let s5 ← lift (Array.to_slice a)
+  let outer2 ← Sha256Inst.update outer1 s5
+  let a1 := Array.repeat 4#usize 0#u8
+  let s6 ← lift (Array.to_slice a1)
+  let outer3 ← Sha256Inst.update outer2 s6
+  let mask ← Sha256Inst.finish outer3
+  let out := Array.repeat 30#usize 0#u8
+  let (s7, to_slice_mut_back) ← lift (Array.to_slice_mut out)
+  let s8 ←
+    core.array.Array.index (core.ops.index.IndexSlice
+      (core.slice.index.SliceIndexRangeUsizeSlice Std.U8)) mask
+      { start := 0#usize, «end» := 30#usize }
+  let s9 ← core.slice.Slice.copy_from_slice core.marker.CopyU8 s7 s8
+  ok (to_slice_mut_back s9)
+
+/-- [slh_verify::hashes::{impl slh_verify::Hashes for slh_verify::hashes::Sha2<S>}::new]:
+    Source: 'crates/slh-verify/src/hashes.rs', lines 60:4-68:5
+    Visibility: public -/
+def hashes.Sha2.Insts.Slh_verifyHashes.new
+  {S : Type _} (Sha256Inst : hashes.Sha256 S) (pk_seed : Array Std.U8 16#usize)
+  :
+  Result (hashes.Sha2 S)
+  := do
+  let seeded ← Sha256Inst.new
+  let s ← lift (Array.to_slice pk_seed)
+  let seeded1 ← Sha256Inst.update seeded s
+  let a := Array.repeat 48#usize 0#u8
+  let s1 ← lift (Array.to_slice a)
+  let seeded2 ← Sha256Inst.update seeded1 s1
+  ok { seeded := seeded2, pk_seed }
+
+/-- Trait implementation: [slh_verify::hashes::{impl slh_verify::Hashes for slh_verify::hashes::Sha2<S>}]
+    Source: 'crates/slh-verify/src/hashes.rs', lines 59:0-104:1 -/
+@[reducible]
+def hashes.Sha2.Insts.Slh_verifyHashes {S : Type _} (Sha256Inst : hashes.Sha256
+  S) : Hashes (hashes.Sha2 S) := {
+  new := hashes.Sha2.Insts.Slh_verifyHashes.new Sha256Inst
+  h_msg := hashes.Sha2.Insts.Slh_verifyHashes.h_msg Sha256Inst
+  f := hashes.Sha2.Insts.Slh_verifyHashes.f Sha256Inst
+  h := hashes.Sha2.Insts.Slh_verifyHashes.h Sha256Inst
+  t_len := hashes.Sha2.Insts.Slh_verifyHashes.t_len Sha256Inst
+  t_k := hashes.Sha2.Insts.Slh_verifyHashes.t_k Sha256Inst
+}
+
+/-- [slh_verify::hashes::Shake]
+    Source: 'crates/slh-verify/src/hashes.rs', lines 107:0-111:1
+    Visibility: public -/
+structure hashes.Shake (S : Type _) where
+  seeded : S
+  pk_seed : Array Std.U8 16#usize
+
+/-- [slh_verify::hashes::{slh_verify::hashes::Shake<S>}::hash]: loop body 0:
+    Source: 'crates/slh-verify/src/hashes.rs', lines 118:8-120:9 -/
+@[rust_loop_body]
+def hashes.Shake.hash_loop.body
+  {S : Type _} (Shake256Inst : hashes.Shake256 S)
+  (iter : core.slice.iter.Iter (Array Std.U8 16#usize)) (state : S) :
+  Result (ControlFlow ((core.slice.iter.Iter (Array Std.U8 16#usize)) × S) S)
+  := do
+  let (o, iter1) ← core.slice.iter.IteratorSliceIter.next iter
+  match o with
+  | none => ok (done state)
+  | some part =>
+    let s ← lift (Array.to_slice part)
+    let state1 ← Shake256Inst.update state s
+    ok (cont (iter1, state1))
+
+/-- [slh_verify::hashes::{slh_verify::hashes::Shake<S>}::hash]: loop 0:
+    Source: 'crates/slh-verify/src/hashes.rs', lines 118:8-120:9 -/
+@[rust_loop]
+def hashes.Shake.hash_loop
+  {S : Type _} (Shake256Inst : hashes.Shake256 S)
+  (iter : core.slice.iter.Iter (Array Std.U8 16#usize)) (state : S) :
+  Result S
+  := do
+  loop
+    (fun (iter1, state1) => hashes.Shake.hash_loop.body Shake256Inst iter1
+      state1)
+    (iter, state)
+
+/-- [slh_verify::hashes::{slh_verify::hashes::Shake<S>}::hash]:
+    Source: 'crates/slh-verify/src/hashes.rs', lines 115:4-124:5 -/
+def hashes.Shake.hash
+  {S : Type _} (Shake256Inst : hashes.Shake256 S) (self : hashes.Shake S)
+  (adrs : Array Std.U8 32#usize) (parts : Slice (Array Std.U8 16#usize)) :
+  Result (Array Std.U8 16#usize)
+  := do
+  let state ← Shake256Inst.copy self.seeded
+  let s ← lift (Array.to_slice adrs)
+  let state1 ← Shake256Inst.update state s
+  let iter ←
+    SharedSlice.Insts.CoreIterTraitsCollectIntoIteratorSharedIter.into_iter
+      parts
+  let state2 ← hashes.Shake.hash_loop Shake256Inst iter state1
+  let out := Array.repeat 16#usize 0#u8
+  let (s1, to_slice_mut_back) ← lift (Array.to_slice_mut out)
+  let s2 ← Shake256Inst.finish state2 s1
+  ok (to_slice_mut_back s2)
+
+/-- [slh_verify::hashes::{impl slh_verify::Hashes for slh_verify::hashes::Shake<S>}::t_k]:
+    Source: 'crates/slh-verify/src/hashes.rs', lines 161:4-163:5
+    Visibility: public -/
+def hashes.Shake.Insts.Slh_verifyHashes.t_k
+  {S : Type _} (Shake256Inst : hashes.Shake256 S) (self : hashes.Shake S)
+  (adrs : Array Std.U8 32#usize) (m : Array (Array Std.U8 16#usize) 14#usize) :
+  Result (Array Std.U8 16#usize)
+  := do
+  let s ← lift (Array.to_slice m)
+  hashes.Shake.hash Shake256Inst self adrs s
+
+/-- [slh_verify::hashes::{impl slh_verify::Hashes for slh_verify::hashes::Shake<S>}::t_len]:
+    Source: 'crates/slh-verify/src/hashes.rs', lines 157:4-159:5
+    Visibility: public -/
+def hashes.Shake.Insts.Slh_verifyHashes.t_len
+  {S : Type _} (Shake256Inst : hashes.Shake256 S) (self : hashes.Shake S)
+  (adrs : Array Std.U8 32#usize) (m : Array (Array Std.U8 16#usize) 35#usize) :
+  Result (Array Std.U8 16#usize)
+  := do
+  let s ← lift (Array.to_slice m)
+  hashes.Shake.hash Shake256Inst self adrs s
+
+/-- [slh_verify::hashes::{impl slh_verify::Hashes for slh_verify::hashes::Shake<S>}::h]:
+    Source: 'crates/slh-verify/src/hashes.rs', lines 153:4-155:5
+    Visibility: public -/
+def hashes.Shake.Insts.Slh_verifyHashes.h
+  {S : Type _} (Shake256Inst : hashes.Shake256 S) (self : hashes.Shake S)
+  (adrs : Array Std.U8 32#usize) (left : Array Std.U8 16#usize)
+  (right : Array Std.U8 16#usize) :
+  Result (Array Std.U8 16#usize)
+  := do
+  let s ← lift (Array.to_slice (Array.make 2#usize [ left, right ]))
+  hashes.Shake.hash Shake256Inst self adrs s
+
+/-- [slh_verify::hashes::{impl slh_verify::Hashes for slh_verify::hashes::Shake<S>}::f]:
+    Source: 'crates/slh-verify/src/hashes.rs', lines 149:4-151:5
+    Visibility: public -/
+def hashes.Shake.Insts.Slh_verifyHashes.f
+  {S : Type _} (Shake256Inst : hashes.Shake256 S) (self : hashes.Shake S)
+  (adrs : Array Std.U8 32#usize) (m : Array Std.U8 16#usize) :
+  Result (Array Std.U8 16#usize)
+  := do
+  let s ← lift (Array.to_slice (Array.make 1#usize [ m ]))
+  hashes.Shake.hash Shake256Inst self adrs s
+
+/-- [slh_verify::hashes::{impl slh_verify::Hashes for slh_verify::hashes::Shake<S>}::h_msg]:
+    Source: 'crates/slh-verify/src/hashes.rs', lines 138:4-147:5
+    Visibility: public -/
+def hashes.Shake.Insts.Slh_verifyHashes.h_msg
+  {S : Type _} (Shake256Inst : hashes.Shake256 S) (self : hashes.Shake S)
+  (r : Array Std.U8 16#usize) (pk_root : Array Std.U8 16#usize)
+  (m : Slice Std.U8) :
+  Result (Array Std.U8 30#usize)
+  := do
+  let state ← Shake256Inst.new
+  let s ← lift (Array.to_slice r)
+  let state1 ← Shake256Inst.update state s
+  let s1 ← lift (Array.to_slice self.pk_seed)
+  let state2 ← Shake256Inst.update state1 s1
+  let s2 ← lift (Array.to_slice pk_root)
+  let state3 ← Shake256Inst.update state2 s2
+  let state4 ← Shake256Inst.update state3 m
+  let out := Array.repeat 30#usize 0#u8
+  let (s3, to_slice_mut_back) ← lift (Array.to_slice_mut out)
+  let s4 ← Shake256Inst.finish state4 s3
+  ok (to_slice_mut_back s4)
+
+/-- [slh_verify::hashes::{impl slh_verify::Hashes for slh_verify::hashes::Shake<S>}::new]:
+    Source: 'crates/slh-verify/src/hashes.rs', lines 128:4-135:5
+    Visibility: public -/
+def hashes.Shake.Insts.Slh_verifyHashes.new
+  {S : Type _} (Shake256Inst : hashes.Shake256 S)
+  (pk_seed : Array Std.U8 16#usize) :
+  Result (hashes.Shake S)
+  := do
+  let seeded ← Shake256Inst.new
+  let s ← lift (Array.to_slice pk_seed)
+  let seeded1 ← Shake256Inst.update seeded s
+  ok { seeded := seeded1, pk_seed }
+
+/-- Trait implementation: [slh_verify::hashes::{impl slh_verify::Hashes for slh_verify::hashes::Shake<S>}]
+    Source: 'crates/slh-verify/src/hashes.rs', lines 127:0-164:1 -/
+@[reducible]
+def hashes.Shake.Insts.Slh_verifyHashes {S : Type _} (Shake256Inst :
+  hashes.Shake256 S) : Hashes (hashes.Shake S) := {
+  new := hashes.Shake.Insts.Slh_verifyHashes.new Shake256Inst
+  h_msg := hashes.Shake.Insts.Slh_verifyHashes.h_msg Shake256Inst
+  f := hashes.Shake.Insts.Slh_verifyHashes.f Shake256Inst
+  h := hashes.Shake.Insts.Slh_verifyHashes.h Shake256Inst
+  t_len := hashes.Shake.Insts.Slh_verifyHashes.t_len Shake256Inst
+  t_k := hashes.Shake.Insts.Slh_verifyHashes.t_k Shake256Inst
+}
+
+/-- [slh_verify::node_at]:
+    Source: 'crates/slh-verify/src/lib.rs', lines 85:0-90:1 -/
+def node_at
+  (bytes : Slice Std.U8) (index : Std.Usize) :
+  Result (Array Std.U8 16#usize)
+  := do
+  let start ← 16#usize * index
+  let node := Array.repeat 16#usize 0#u8
+  let (s, to_slice_mut_back) ← lift (Array.to_slice_mut node)
+  let i ← start + 16#usize
+  let s1 ←
+    core.slice.index.Slice.index (core.slice.index.SliceIndexRangeUsizeSlice
+      Std.U8) bytes { start, «end» := i }
+  let s2 ← core.slice.Slice.copy_from_slice core.marker.CopyU8 s s1
+  ok (to_slice_mut_back s2)
+
 /-- [slh_verify::Address]
-    Source: 'crates/slh-verify/src/lib.rs', lines 53:0-60:1 -/
+    Source: 'crates/slh-verify/src/lib.rs', lines 56:0-63:1 -/
 structure Address where
   layer : Std.U32
   tree : Std.U64
@@ -81,28 +427,8 @@ structure Address where
   word2 : Std.U32
   word3 : Std.U32
 
-/-- [slh_verify::WOTS_HASH]
-    Source: 'crates/slh-verify/src/lib.rs', lines 62:0-62:25 -/
-@[global_simps, irreducible] def WOTS_HASH : Std.U32 := 0#u32
-
-/-- [slh_verify::WOTS_PK]
-    Source: 'crates/slh-verify/src/lib.rs', lines 63:0-63:23 -/
-@[global_simps, irreducible] def WOTS_PK : Std.U32 := 1#u32
-
-/-- [slh_verify::TREE]
-    Source: 'crates/slh-verify/src/lib.rs', lines 64:0-64:20 -/
-@[global_simps, irreducible] def TREE : Std.U32 := 2#u32
-
-/-- [slh_verify::FORS_TREE]
-    Source: 'crates/slh-verify/src/lib.rs', lines 65:0-65:25 -/
-@[global_simps, irreducible] def FORS_TREE : Std.U32 := 3#u32
-
-/-- [slh_verify::FORS_ROOTS]
-    Source: 'crates/slh-verify/src/lib.rs', lines 66:0-66:26 -/
-@[global_simps, irreducible] def FORS_ROOTS : Std.U32 := 4#u32
-
 /-- [slh_verify::{slh_verify::Address}::bytes]:
-    Source: 'crates/slh-verify/src/lib.rs', lines 69:4-78:5 -/
+    Source: 'crates/slh-verify/src/lib.rs', lines 72:4-81:5 -/
 def Address.bytes (self : Address) : Result (Array Std.U8 32#usize) := do
   let out := Array.repeat 32#usize 0#u8
   let (s, index_mut_back) ←
@@ -154,249 +480,8 @@ def Address.bytes (self : Address) : Result (Array Std.U8 32#usize) := do
   let s17 ← core.slice.Slice.copy_from_slice core.marker.CopyU8 s15 s16
   ok (index_mut_back5 s17)
 
-/-- [slh_verify::node_at]:
-    Source: 'crates/slh-verify/src/lib.rs', lines 82:0-87:1 -/
-def node_at
-  (bytes : Slice Std.U8) (index : Std.Usize) :
-  Result (Array Std.U8 16#usize)
-  := do
-  let start ← 16#usize * index
-  let node := Array.repeat 16#usize 0#u8
-  let (s, to_slice_mut_back) ← lift (Array.to_slice_mut node)
-  let i ← start + 16#usize
-  let s1 ←
-    core.slice.index.Slice.index (core.slice.index.SliceIndexRangeUsizeSlice
-      Std.U8) bytes { start, «end» := i }
-  let s2 ← core.slice.Slice.copy_from_slice core.marker.CopyU8 s s1
-  ok (to_slice_mut_back s2)
-
-/-- [slh_verify::to_int]: loop body 0:
-    Source: 'crates/slh-verify/src/lib.rs', lines 92:4-94:5 -/
-@[rust_loop_body]
-def to_int_loop.body
-  (bytes : Slice Std.U8) (iter : core.ops.range.Range Std.Usize)
-  (total : Std.U64) :
-  Result (ControlFlow ((core.ops.range.Range Std.Usize) × Std.U64) Std.U64)
-  := do
-  let (o, iter1) ←
-    core.iter.range.IteratorRange.next core.iter.range.StepUsize iter
-  match o with
-  | none => ok (done total)
-  | some i =>
-    let i1 ← total <<< 8#i32
-    let i2 ← Slice.index_usize bytes i
-    let i3 ← lift (UScalar.cast .U64 i2)
-    let total1 ← lift (i1 ||| i3)
-    ok (cont (iter1, total1))
-
-/-- [slh_verify::to_int]: loop 0:
-    Source: 'crates/slh-verify/src/lib.rs', lines 92:4-94:5 -/
-@[rust_loop]
-def to_int_loop
-  (iter : core.ops.range.Range Std.Usize) (bytes : Slice Std.U8)
-  (total : Std.U64) :
-  Result Std.U64
-  := do
-  loop
-    (fun (iter1, total1) => to_int_loop.body bytes iter1 total1)
-    (iter, total)
-
-/-- [slh_verify::to_int]:
-    Source: 'crates/slh-verify/src/lib.rs', lines 90:0-96:1 -/
-@[reducible]
-def to_int
-  (bytes : Slice Std.U8) (start : Std.Usize) («end» : Std.Usize) :
-  Result Std.U64
-  := do
-  to_int_loop { start, «end» } bytes 0#u64
-
-/-- [slh_verify::digit4]:
-    Source: 'crates/slh-verify/src/lib.rs', lines 99:0-106:1 -/
-def digit4 (m : Array Std.U8 16#usize) (i : Std.Usize) : Result Std.U32 := do
-  let i1 ← i / 2#usize
-  let i2 ← Array.index_usize m i1
-  let byte ← lift (UScalar.cast .U32 i2)
-  let i3 ← i % 2#usize
-  if i3 = 0#usize
-  then byte >>> 4#i32
-  else ok (byte &&& 15#u32)
-
-/-- [slh_verify::digit12]:
-    Source: 'crates/slh-verify/src/lib.rs', lines 109:0-117:1 -/
-def digit12
-  (digest : Array Std.U8 30#usize) (i : Std.Usize) : Result Std.U32 := do
-  let i1 ← i / 2#usize
-  let start ← 3#usize * i1
-  let i2 ← start + 1#usize
-  let i3 ← Array.index_usize digest i2
-  let middle ← lift (UScalar.cast .U32 i3)
-  let i4 ← i % 2#usize
-  if i4 = 0#usize
-  then
-    let i5 ← Array.index_usize digest start
-    let i6 ← lift (UScalar.cast .U32 i5)
-    let i7 ← i6 <<< 4#i32
-    let i8 ← middle >>> 4#i32
-    ok (i7 ||| i8)
-  else
-    let i5 ← lift (middle &&& 15#u32)
-    let i6 ← i5 <<< 8#i32
-    let i7 ← start + 2#usize
-    let i8 ← Array.index_usize digest i7
-    let i9 ← lift (UScalar.cast .U32 i8)
-    ok (i6 ||| i9)
-
-/-- [slh_verify::chain_to_end]: loop body 0:
-    Source: 'crates/slh-verify/src/lib.rs', lines 123:4-126:5 -/
-@[rust_loop_body]
-def chain_to_end_loop.body
-  {H : Type _} (HashesInst : Hashes H) (hashes : H)
-  (iter : core.ops.range.Range Std.U32) (adrs : Address)
-  (tmp : Array Std.U8 16#usize) :
-  Result (ControlFlow ((core.ops.range.Range Std.U32) × Address × (Array
-    Std.U8 16#usize)) (Array Std.U8 16#usize))
-  := do
-  let (o, iter1) ←
-    core.iter.range.IteratorRange.next core.iter.range.StepU32 iter
-  match o with
-  | none => ok (done tmp)
-  | some j =>
-    let a ← Address.bytes { adrs with word3 := j }
-    let tmp1 ← HashesInst.f hashes a tmp
-    ok (cont (iter1, { adrs with word3 := j }, tmp1))
-
-/-- [slh_verify::chain_to_end]: loop 0:
-    Source: 'crates/slh-verify/src/lib.rs', lines 123:4-126:5 -/
-@[rust_loop]
-def chain_to_end_loop
-  {H : Type _} (HashesInst : Hashes H) (iter : core.ops.range.Range Std.U32)
-  (hashes : H) (adrs : Address) (tmp : Array Std.U8 16#usize) :
-  Result (Array Std.U8 16#usize)
-  := do
-  loop
-    (fun (iter1, adrs1, tmp1) => chain_to_end_loop.body HashesInst hashes iter1
-      adrs1 tmp1)
-    (iter, adrs, tmp)
-
-/-- [slh_verify::chain_to_end]:
-    Source: 'crates/slh-verify/src/lib.rs', lines 120:0-128:1 -/
-@[reducible]
-def chain_to_end
-  {H : Type _} (HashesInst : Hashes H) (hashes : H) (x : Array Std.U8 16#usize)
-  (start : Std.U32) (adrs : Address) :
-  Result (Array Std.U8 16#usize)
-  := do
-  chain_to_end_loop HashesInst { start, «end» := 15#u32 } hashes adrs x
-
-/-- [slh_verify::wots_digits]: loop body 0:
-    Source: 'crates/slh-verify/src/lib.rs', lines 134:4-138:5 -/
-@[rust_loop_body]
-def wots_digits_loop.body
-  (m : Array Std.U8 16#usize) (iter : core.ops.range.Range Std.Usize)
-  (digits : Array Std.U32 35#usize) (csum : Std.U32) :
-  Result (ControlFlow ((core.ops.range.Range Std.Usize) × (Array Std.U32
-    35#usize) × Std.U32) ((Array Std.U32 35#usize) × Std.U32))
-  := do
-  let (o, iter1) ←
-    core.iter.range.IteratorRange.next core.iter.range.StepUsize iter
-  match o with
-  | none => ok (done (digits, csum))
-  | some i =>
-    let digit ← digit4 m i
-    let i1 ← 15#u32 - digit
-    let csum1 ← csum + i1
-    let a ← Array.update digits i digit
-    ok (cont (iter1, a, csum1))
-
-/-- [slh_verify::wots_digits]: loop 0:
-    Source: 'crates/slh-verify/src/lib.rs', lines 134:4-138:5 -/
-@[rust_loop]
-def wots_digits_loop
-  (iter : core.ops.range.Range Std.Usize) (m : Array Std.U8 16#usize)
-  (digits : Array Std.U32 35#usize) (csum : Std.U32) :
-  Result ((Array Std.U32 35#usize) × Std.U32)
-  := do
-  loop
-    (fun (iter1, digits1, csum1) => wots_digits_loop.body m iter1 digits1
-      csum1)
-    (iter, digits, csum)
-
-/-- [slh_verify::wots_digits]:
-    Source: 'crates/slh-verify/src/lib.rs', lines 131:0-144:1 -/
-def wots_digits
-  (m : Array Std.U8 16#usize) : Result (Array Std.U32 35#usize) := do
-  let digits := Array.repeat 35#usize 0#u32
-  let (digits1, csum) ←
-    wots_digits_loop { start := 0#usize, «end» := 32#usize } m digits 0#u32
-  let i ← csum >>> 8#i32
-  let digits2 ← Array.update digits1 32#usize i
-  let i1 ← csum >>> 4#i32
-  let i2 ← lift (i1 &&& 15#u32)
-  let digits3 ← Array.update digits2 33#usize i2
-  let i3 ← lift (csum &&& 15#u32)
-  Array.update digits3 34#usize i3
-
-/-- [slh_verify::wots_pk_from_sig]: loop body 0:
-    Source: 'crates/slh-verify/src/lib.rs', lines 151:4-154:5 -/
-@[rust_loop_body]
-def wots_pk_from_sig_loop.body
-  {H : Type _} (HashesInst : Hashes H) (hashes : H) (sig : Slice Std.U8)
-  («at» : Std.Usize) (digits : Array Std.U32 35#usize)
-  (iter : core.ops.range.Range Std.Usize) (adrs : Address)
-  (tmp : Array (Array Std.U8 16#usize) 35#usize) :
-  Result (ControlFlow ((core.ops.range.Range Std.Usize) × Address × (Array
-    (Array Std.U8 16#usize) 35#usize)) (Address × (Array (Array Std.U8
-    16#usize) 35#usize)))
-  := do
-  let (o, iter1) ←
-    core.iter.range.IteratorRange.next core.iter.range.StepUsize iter
-  match o with
-  | none => ok (done (adrs, tmp))
-  | some i =>
-    let i1 ← lift (UScalar.cast .U32 i)
-    let i2 ← «at» + i
-    let a ← node_at sig i2
-    let i3 ← Array.index_usize digits i
-    let a1 ← chain_to_end HashesInst hashes a i3 { adrs with word2 := i1 }
-    let a2 ← Array.update tmp i a1
-    ok (cont (iter1, { adrs with word2 := i1 }, a2))
-
-/-- [slh_verify::wots_pk_from_sig]: loop 0:
-    Source: 'crates/slh-verify/src/lib.rs', lines 151:4-154:5 -/
-@[rust_loop]
-def wots_pk_from_sig_loop
-  {H : Type _} (HashesInst : Hashes H) (iter : core.ops.range.Range Std.Usize)
-  (hashes : H) (sig : Slice Std.U8) («at» : Std.Usize)
-  (digits : Array Std.U32 35#usize) (adrs : Address)
-  (tmp : Array (Array Std.U8 16#usize) 35#usize) :
-  Result (Address × (Array (Array Std.U8 16#usize) 35#usize))
-  := do
-  loop
-    (fun (iter1, adrs1, tmp1) => wots_pk_from_sig_loop.body HashesInst hashes
-      sig «at» digits iter1 adrs1 tmp1)
-    (iter, adrs, tmp)
-
-/-- [slh_verify::wots_pk_from_sig]:
-    Source: 'crates/slh-verify/src/lib.rs', lines 147:0-162:1 -/
-def wots_pk_from_sig
-  {H : Type _} (HashesInst : Hashes H) (hashes : H) (sig : Slice Std.U8)
-  («at» : Std.Usize) (m : Array Std.U8 16#usize) (adrs : Address) :
-  Result (Array Std.U8 16#usize)
-  := do
-  let digits ← wots_digits m
-  let a := Array.repeat 16#usize 0#u8
-  let tmp := Array.repeat 35#usize a
-  let (adrs1, tmp1) ←
-    wots_pk_from_sig_loop HashesInst
-      { start := 0#usize, «end» := WOTS_CHAINS } hashes sig «at» digits
-      adrs tmp
-  let a1 ←
-    Address.bytes
-      { adrs1 with kind := WOTS_PK, word2 := 0#u32, word3 := 0#u32 }
-  HashesInst.t_len hashes a1 tmp1
-
 /-- [slh_verify::climb]: loop body 0:
-    Source: 'crates/slh-verify/src/lib.rs', lines 178:4-189:5 -/
+    Source: 'crates/slh-verify/src/lib.rs', lines 181:4-192:5 -/
 @[rust_loop_body]
 def climb_loop.body
   {H : Type _} (HashesInst : Hashes H) (hashes : H) (sig : Slice Std.U8)
@@ -429,7 +514,7 @@ def climb_loop.body
         index1))
 
 /-- [slh_verify::climb]: loop 0:
-    Source: 'crates/slh-verify/src/lib.rs', lines 178:4-189:5 -/
+    Source: 'crates/slh-verify/src/lib.rs', lines 181:4-192:5 -/
 @[rust_loop]
 def climb_loop
   {H : Type _} (HashesInst : Hashes H) (iter : core.ops.range.Range Std.Usize)
@@ -443,7 +528,7 @@ def climb_loop
     (iter, adrs, node, index)
 
 /-- [slh_verify::climb]:
-    Source: 'crates/slh-verify/src/lib.rs', lines 166:0-191:1 -/
+    Source: 'crates/slh-verify/src/lib.rs', lines 169:0-194:1 -/
 @[reducible]
 def climb
   {H : Type _} (HashesInst : Hashes H) (hashes : H) (sig : Slice Std.U8)
@@ -454,83 +539,50 @@ def climb
   climb_loop HashesInst { start := 0#usize, «end» := height } hashes sig
     «at» adrs leaf index
 
-/-- [slh_verify::xmss_pk_from_sig]:
-    Source: 'crates/slh-verify/src/lib.rs', lines 194:0-218:1 -/
-def xmss_pk_from_sig
-  {H : Type _} (HashesInst : Hashes H) (hashes : H) (sig : Slice Std.U8)
-  («at» : Std.Usize) (m : Array Std.U8 16#usize) (layer : Std.U32)
-  (tree : Std.U64) (leaf : Std.U32) :
-  Result (Array Std.U8 16#usize)
-  := do
-  let node ←
-    wots_pk_from_sig HashesInst hashes sig «at» m
-      {
-        layer,
-        tree,
-        kind := WOTS_HASH,
-        word1 := leaf,
-        word2 := 0#u32,
-        word3 := 0#u32
-      }
-  let i ← «at» + WOTS_CHAINS
-  climb HashesInst hashes sig i XMSS_HEIGHT node leaf
-    { layer, tree, kind := TREE, word1 := 0#u32, word2 := 0#u32, word3 := 0#u32
-    }
+/-- [slh_verify::digit12]:
+    Source: 'crates/slh-verify/src/lib.rs', lines 112:0-120:1 -/
+def digit12
+  (digest : Array Std.U8 30#usize) (i : Std.Usize) : Result Std.U32 := do
+  let i1 ← i / 2#usize
+  let start ← 3#usize * i1
+  let i2 ← start + 1#usize
+  let i3 ← Array.index_usize digest i2
+  let middle ← lift (UScalar.cast .U32 i3)
+  let i4 ← i % 2#usize
+  if i4 = 0#usize
+  then
+    let i5 ← Array.index_usize digest start
+    let i6 ← lift (UScalar.cast .U32 i5)
+    let i7 ← i6 <<< 4#i32
+    let i8 ← middle >>> 4#i32
+    ok (i7 ||| i8)
+  else
+    let i5 ← lift (middle &&& 15#u32)
+    let i6 ← i5 <<< 8#i32
+    let i7 ← start + 2#usize
+    let i8 ← Array.index_usize digest i7
+    let i9 ← lift (UScalar.cast .U32 i8)
+    ok (i6 ||| i9)
 
-/-- [slh_verify::hypertree_root]: loop body 0:
-    Source: 'crates/slh-verify/src/lib.rs', lines 225:4-230:5 -/
-@[rust_loop_body]
-def hypertree_root_loop.body
-  {H : Type _} (HashesInst : Hashes H) (hashes : H) (sig : Slice Std.U8)
-  (iter : core.ops.range.Range Std.Usize) (node : Array Std.U8 16#usize)
-  (tree : Std.U64) (leaf : Std.U32) :
-  Result (ControlFlow ((core.ops.range.Range Std.Usize) × (Array Std.U8
-    16#usize) × Std.U64 × Std.U32) (Array Std.U8 16#usize))
-  := do
-  let (o, iter1) ←
-    core.iter.range.IteratorRange.next core.iter.range.StepUsize iter
-  match o with
-  | none => ok (done node)
-  | some j =>
-    let i ← XMSS_NODES
-    let i1 ← j * i
-    let i2 ← HYPERTREE_START
-    let «at» ← i2 + i1
-    let i3 ← lift (UScalar.cast .U32 j)
-    let node1 ←
-      xmss_pk_from_sig HashesInst hashes sig «at» node i3 tree leaf
-    let i4 ← tree % 512#u64
-    let leaf1 ← lift (UScalar.cast .U32 i4)
-    let tree1 ← tree / 512#u64
-    ok (cont (iter1, node1, tree1, leaf1))
+/-- [slh_verify::FORS_ROOTS]
+    Source: 'crates/slh-verify/src/lib.rs', lines 69:0-69:26 -/
+@[global_simps, irreducible] def FORS_ROOTS : Std.U32 := 4#u32
 
-/-- [slh_verify::hypertree_root]: loop 0:
-    Source: 'crates/slh-verify/src/lib.rs', lines 225:4-230:5 -/
-@[rust_loop]
-def hypertree_root_loop
-  {H : Type _} (HashesInst : Hashes H) (iter : core.ops.range.Range Std.Usize)
-  (hashes : H) (sig : Slice Std.U8) (node : Array Std.U8 16#usize)
-  (tree : Std.U64) (leaf : Std.U32) :
-  Result (Array Std.U8 16#usize)
-  := do
-  loop
-    (fun (iter1, node1, tree1, leaf1) => hypertree_root_loop.body HashesInst
-      hashes sig iter1 node1 tree1 leaf1)
-    (iter, node, tree, leaf)
+/-- [slh_verify::FORS_TREE]
+    Source: 'crates/slh-verify/src/lib.rs', lines 68:0-68:25 -/
+@[global_simps, irreducible] def FORS_TREE : Std.U32 := 3#u32
 
-/-- [slh_verify::hypertree_root]:
-    Source: 'crates/slh-verify/src/lib.rs', lines 221:0-232:1 -/
-@[reducible]
-def hypertree_root
-  {H : Type _} (HashesInst : Hashes H) (hashes : H) (sig : Slice Std.U8)
-  (m : Array Std.U8 16#usize) (tree : Std.U64) (leaf : Std.U32) :
-  Result (Array Std.U8 16#usize)
-  := do
-  hypertree_root_loop HashesInst { start := 0#usize, «end» := LAYERS } hashes
-    sig m tree leaf
+/-- [slh_verify::FORS_HEIGHT]
+    Source: 'crates/slh-verify/src/lib.rs', lines 28:0-28:30 -/
+@[global_simps, irreducible] def FORS_HEIGHT : Std.Usize := 12#usize
+
+/-- [slh_verify::FORS_TREES]
+    Source: 'crates/slh-verify/src/lib.rs', lines 26:0-26:33
+    Visibility: public -/
+@[global_simps, irreducible] def FORS_TREES : Std.Usize := 14#usize
 
 /-- [slh_verify::fors_pk_from_sig]: loop body 0:
-    Source: 'crates/slh-verify/src/lib.rs', lines 251:4-260:5 -/
+    Source: 'crates/slh-verify/src/lib.rs', lines 254:4-263:5 -/
 @[rust_loop_body]
 def fors_pk_from_sig_loop.body
   {H : Type _} (HashesInst : Hashes H) (hashes : H) (sig : Slice Std.U8)
@@ -579,7 +631,7 @@ def fors_pk_from_sig_loop.body
     ok (cont (iter1, a3))
 
 /-- [slh_verify::fors_pk_from_sig]: loop 0:
-    Source: 'crates/slh-verify/src/lib.rs', lines 251:4-260:5 -/
+    Source: 'crates/slh-verify/src/lib.rs', lines 254:4-263:5 -/
 @[rust_loop]
 def fors_pk_from_sig_loop
   {H : Type _} (HashesInst : Hashes H) (iter : core.ops.range.Range Std.Usize)
@@ -594,7 +646,7 @@ def fors_pk_from_sig_loop
     (iter, roots)
 
 /-- [slh_verify::fors_pk_from_sig]:
-    Source: 'crates/slh-verify/src/lib.rs', lines 235:0-266:1 -/
+    Source: 'crates/slh-verify/src/lib.rs', lines 238:0-269:1 -/
 def fors_pk_from_sig
   {H : Type _} (HashesInst : Hashes H) (hashes : H) (sig : Slice Std.U8)
   (digest : Array Std.U8 30#usize) (tree : Std.U64) (leaf : Std.U32) :
@@ -618,8 +670,321 @@ def fors_pk_from_sig
       }
   HashesInst.t_k hashes a1 roots1
 
+/-- [slh_verify::digit4]:
+    Source: 'crates/slh-verify/src/lib.rs', lines 102:0-109:1 -/
+def digit4 (m : Array Std.U8 16#usize) (i : Std.Usize) : Result Std.U32 := do
+  let i1 ← i / 2#usize
+  let i2 ← Array.index_usize m i1
+  let byte ← lift (UScalar.cast .U32 i2)
+  let i3 ← i % 2#usize
+  if i3 = 0#usize
+  then byte >>> 4#i32
+  else ok (byte &&& 15#u32)
+
+/-- [slh_verify::wots_digits]: loop body 0:
+    Source: 'crates/slh-verify/src/lib.rs', lines 137:4-141:5 -/
+@[rust_loop_body]
+def wots_digits_loop.body
+  (m : Array Std.U8 16#usize) (iter : core.ops.range.Range Std.Usize)
+  (digits : Array Std.U32 35#usize) (csum : Std.U32) :
+  Result (ControlFlow ((core.ops.range.Range Std.Usize) × (Array Std.U32
+    35#usize) × Std.U32) ((Array Std.U32 35#usize) × Std.U32))
+  := do
+  let (o, iter1) ←
+    core.iter.range.IteratorRange.next core.iter.range.StepUsize iter
+  match o with
+  | none => ok (done (digits, csum))
+  | some i =>
+    let digit ← digit4 m i
+    let i1 ← 15#u32 - digit
+    let csum1 ← csum + i1
+    let a ← Array.update digits i digit
+    ok (cont (iter1, a, csum1))
+
+/-- [slh_verify::wots_digits]: loop 0:
+    Source: 'crates/slh-verify/src/lib.rs', lines 137:4-141:5 -/
+@[rust_loop]
+def wots_digits_loop
+  (iter : core.ops.range.Range Std.Usize) (m : Array Std.U8 16#usize)
+  (digits : Array Std.U32 35#usize) (csum : Std.U32) :
+  Result ((Array Std.U32 35#usize) × Std.U32)
+  := do
+  loop
+    (fun (iter1, digits1, csum1) => wots_digits_loop.body m iter1 digits1
+      csum1)
+    (iter, digits, csum)
+
+/-- [slh_verify::wots_digits]:
+    Source: 'crates/slh-verify/src/lib.rs', lines 134:0-147:1 -/
+def wots_digits
+  (m : Array Std.U8 16#usize) : Result (Array Std.U32 35#usize) := do
+  let digits := Array.repeat 35#usize 0#u32
+  let (digits1, csum) ←
+    wots_digits_loop { start := 0#usize, «end» := 32#usize } m digits 0#u32
+  let i ← csum >>> 8#i32
+  let digits2 ← Array.update digits1 32#usize i
+  let i1 ← csum >>> 4#i32
+  let i2 ← lift (i1 &&& 15#u32)
+  let digits3 ← Array.update digits2 33#usize i2
+  let i3 ← lift (csum &&& 15#u32)
+  Array.update digits3 34#usize i3
+
+/-- [slh_verify::chain_to_end]: loop body 0:
+    Source: 'crates/slh-verify/src/lib.rs', lines 126:4-129:5 -/
+@[rust_loop_body]
+def chain_to_end_loop.body
+  {H : Type _} (HashesInst : Hashes H) (hashes : H)
+  (iter : core.ops.range.Range Std.U32) (adrs : Address)
+  (tmp : Array Std.U8 16#usize) :
+  Result (ControlFlow ((core.ops.range.Range Std.U32) × Address × (Array
+    Std.U8 16#usize)) (Array Std.U8 16#usize))
+  := do
+  let (o, iter1) ←
+    core.iter.range.IteratorRange.next core.iter.range.StepU32 iter
+  match o with
+  | none => ok (done tmp)
+  | some j =>
+    let a ← Address.bytes { adrs with word3 := j }
+    let tmp1 ← HashesInst.f hashes a tmp
+    ok (cont (iter1, { adrs with word3 := j }, tmp1))
+
+/-- [slh_verify::chain_to_end]: loop 0:
+    Source: 'crates/slh-verify/src/lib.rs', lines 126:4-129:5 -/
+@[rust_loop]
+def chain_to_end_loop
+  {H : Type _} (HashesInst : Hashes H) (iter : core.ops.range.Range Std.U32)
+  (hashes : H) (adrs : Address) (tmp : Array Std.U8 16#usize) :
+  Result (Array Std.U8 16#usize)
+  := do
+  loop
+    (fun (iter1, adrs1, tmp1) => chain_to_end_loop.body HashesInst hashes iter1
+      adrs1 tmp1)
+    (iter, adrs, tmp)
+
+/-- [slh_verify::chain_to_end]:
+    Source: 'crates/slh-verify/src/lib.rs', lines 123:0-131:1 -/
+@[reducible]
+def chain_to_end
+  {H : Type _} (HashesInst : Hashes H) (hashes : H) (x : Array Std.U8 16#usize)
+  (start : Std.U32) (adrs : Address) :
+  Result (Array Std.U8 16#usize)
+  := do
+  chain_to_end_loop HashesInst { start, «end» := 15#u32 } hashes adrs x
+
+/-- [slh_verify::WOTS_PK]
+    Source: 'crates/slh-verify/src/lib.rs', lines 66:0-66:23 -/
+@[global_simps, irreducible] def WOTS_PK : Std.U32 := 1#u32
+
+/-- [slh_verify::WOTS_CHAINS]
+    Source: 'crates/slh-verify/src/lib.rs', lines 24:0-24:34
+    Visibility: public -/
+@[global_simps, irreducible] def WOTS_CHAINS : Std.Usize := 35#usize
+
+/-- [slh_verify::wots_pk_from_sig]: loop body 0:
+    Source: 'crates/slh-verify/src/lib.rs', lines 154:4-157:5 -/
+@[rust_loop_body]
+def wots_pk_from_sig_loop.body
+  {H : Type _} (HashesInst : Hashes H) (hashes : H) (sig : Slice Std.U8)
+  («at» : Std.Usize) (digits : Array Std.U32 35#usize)
+  (iter : core.ops.range.Range Std.Usize) (adrs : Address)
+  (tmp : Array (Array Std.U8 16#usize) 35#usize) :
+  Result (ControlFlow ((core.ops.range.Range Std.Usize) × Address × (Array
+    (Array Std.U8 16#usize) 35#usize)) (Address × (Array (Array Std.U8
+    16#usize) 35#usize)))
+  := do
+  let (o, iter1) ←
+    core.iter.range.IteratorRange.next core.iter.range.StepUsize iter
+  match o with
+  | none => ok (done (adrs, tmp))
+  | some i =>
+    let i1 ← lift (UScalar.cast .U32 i)
+    let i2 ← «at» + i
+    let a ← node_at sig i2
+    let i3 ← Array.index_usize digits i
+    let a1 ← chain_to_end HashesInst hashes a i3 { adrs with word2 := i1 }
+    let a2 ← Array.update tmp i a1
+    ok (cont (iter1, { adrs with word2 := i1 }, a2))
+
+/-- [slh_verify::wots_pk_from_sig]: loop 0:
+    Source: 'crates/slh-verify/src/lib.rs', lines 154:4-157:5 -/
+@[rust_loop]
+def wots_pk_from_sig_loop
+  {H : Type _} (HashesInst : Hashes H) (iter : core.ops.range.Range Std.Usize)
+  (hashes : H) (sig : Slice Std.U8) («at» : Std.Usize)
+  (digits : Array Std.U32 35#usize) (adrs : Address)
+  (tmp : Array (Array Std.U8 16#usize) 35#usize) :
+  Result (Address × (Array (Array Std.U8 16#usize) 35#usize))
+  := do
+  loop
+    (fun (iter1, adrs1, tmp1) => wots_pk_from_sig_loop.body HashesInst hashes
+      sig «at» digits iter1 adrs1 tmp1)
+    (iter, adrs, tmp)
+
+/-- [slh_verify::wots_pk_from_sig]:
+    Source: 'crates/slh-verify/src/lib.rs', lines 150:0-165:1 -/
+def wots_pk_from_sig
+  {H : Type _} (HashesInst : Hashes H) (hashes : H) (sig : Slice Std.U8)
+  («at» : Std.Usize) (m : Array Std.U8 16#usize) (adrs : Address) :
+  Result (Array Std.U8 16#usize)
+  := do
+  let digits ← wots_digits m
+  let a := Array.repeat 16#usize 0#u8
+  let tmp := Array.repeat 35#usize a
+  let (adrs1, tmp1) ←
+    wots_pk_from_sig_loop HashesInst
+      { start := 0#usize, «end» := WOTS_CHAINS } hashes sig «at» digits
+      adrs tmp
+  let a1 ←
+    Address.bytes
+      { adrs1 with kind := WOTS_PK, word2 := 0#u32, word3 := 0#u32 }
+  HashesInst.t_len hashes a1 tmp1
+
+/-- [slh_verify::TREE]
+    Source: 'crates/slh-verify/src/lib.rs', lines 67:0-67:20 -/
+@[global_simps, irreducible] def TREE : Std.U32 := 2#u32
+
+/-- [slh_verify::WOTS_HASH]
+    Source: 'crates/slh-verify/src/lib.rs', lines 65:0-65:25 -/
+@[global_simps, irreducible] def WOTS_HASH : Std.U32 := 0#u32
+
+/-- [slh_verify::XMSS_HEIGHT]
+    Source: 'crates/slh-verify/src/lib.rs', lines 30:0-30:29 -/
+@[global_simps, irreducible] def XMSS_HEIGHT : Std.Usize := 9#usize
+
+/-- [slh_verify::xmss_pk_from_sig]:
+    Source: 'crates/slh-verify/src/lib.rs', lines 197:0-221:1 -/
+def xmss_pk_from_sig
+  {H : Type _} (HashesInst : Hashes H) (hashes : H) (sig : Slice Std.U8)
+  («at» : Std.Usize) (m : Array Std.U8 16#usize) (layer : Std.U32)
+  (tree : Std.U64) (leaf : Std.U32) :
+  Result (Array Std.U8 16#usize)
+  := do
+  let node ←
+    wots_pk_from_sig HashesInst hashes sig «at» m
+      {
+        layer,
+        tree,
+        kind := WOTS_HASH,
+        word1 := leaf,
+        word2 := 0#u32,
+        word3 := 0#u32
+      }
+  let i ← «at» + WOTS_CHAINS
+  climb HashesInst hashes sig i XMSS_HEIGHT node leaf
+    { layer, tree, kind := TREE, word1 := 0#u32, word2 := 0#u32, word3 := 0#u32
+    }
+
+/-- [slh_verify::XMSS_NODES]
+    Source: 'crates/slh-verify/src/lib.rs', lines 37:0-37:52 -/
+@[global_simps, irreducible]
+def XMSS_NODES : Result Std.Usize := WOTS_CHAINS + XMSS_HEIGHT
+
+/-- [slh_verify::HYPERTREE_START]
+    Source: 'crates/slh-verify/src/lib.rs', lines 35:0-35:66 -/
+@[global_simps, irreducible]
+def HYPERTREE_START : Result Std.Usize := do
+  let i ← 1#usize + FORS_HEIGHT
+  let i1 ← FORS_TREES * i
+  1#usize + i1
+
+/-- [slh_verify::LAYERS]
+    Source: 'crates/slh-verify/src/lib.rs', lines 32:0-32:24 -/
+@[global_simps, irreducible] def LAYERS : Std.Usize := 7#usize
+
+/-- [slh_verify::hypertree_root]: loop body 0:
+    Source: 'crates/slh-verify/src/lib.rs', lines 228:4-233:5 -/
+@[rust_loop_body]
+def hypertree_root_loop.body
+  {H : Type _} (HashesInst : Hashes H) (hashes : H) (sig : Slice Std.U8)
+  (iter : core.ops.range.Range Std.Usize) (node : Array Std.U8 16#usize)
+  (tree : Std.U64) (leaf : Std.U32) :
+  Result (ControlFlow ((core.ops.range.Range Std.Usize) × (Array Std.U8
+    16#usize) × Std.U64 × Std.U32) (Array Std.U8 16#usize))
+  := do
+  let (o, iter1) ←
+    core.iter.range.IteratorRange.next core.iter.range.StepUsize iter
+  match o with
+  | none => ok (done node)
+  | some j =>
+    let i ← XMSS_NODES
+    let i1 ← j * i
+    let i2 ← HYPERTREE_START
+    let «at» ← i2 + i1
+    let i3 ← lift (UScalar.cast .U32 j)
+    let node1 ←
+      xmss_pk_from_sig HashesInst hashes sig «at» node i3 tree leaf
+    let i4 ← tree % 512#u64
+    let leaf1 ← lift (UScalar.cast .U32 i4)
+    let tree1 ← tree / 512#u64
+    ok (cont (iter1, node1, tree1, leaf1))
+
+/-- [slh_verify::hypertree_root]: loop 0:
+    Source: 'crates/slh-verify/src/lib.rs', lines 228:4-233:5 -/
+@[rust_loop]
+def hypertree_root_loop
+  {H : Type _} (HashesInst : Hashes H) (iter : core.ops.range.Range Std.Usize)
+  (hashes : H) (sig : Slice Std.U8) (node : Array Std.U8 16#usize)
+  (tree : Std.U64) (leaf : Std.U32) :
+  Result (Array Std.U8 16#usize)
+  := do
+  loop
+    (fun (iter1, node1, tree1, leaf1) => hypertree_root_loop.body HashesInst
+      hashes sig iter1 node1 tree1 leaf1)
+    (iter, node, tree, leaf)
+
+/-- [slh_verify::hypertree_root]:
+    Source: 'crates/slh-verify/src/lib.rs', lines 224:0-235:1 -/
+@[reducible]
+def hypertree_root
+  {H : Type _} (HashesInst : Hashes H) (hashes : H) (sig : Slice Std.U8)
+  (m : Array Std.U8 16#usize) (tree : Std.U64) (leaf : Std.U32) :
+  Result (Array Std.U8 16#usize)
+  := do
+  hypertree_root_loop HashesInst { start := 0#usize, «end» := LAYERS } hashes
+    sig m tree leaf
+
+/-- [slh_verify::to_int]: loop body 0:
+    Source: 'crates/slh-verify/src/lib.rs', lines 95:4-97:5 -/
+@[rust_loop_body]
+def to_int_loop.body
+  (bytes : Slice Std.U8) (iter : core.ops.range.Range Std.Usize)
+  (total : Std.U64) :
+  Result (ControlFlow ((core.ops.range.Range Std.Usize) × Std.U64) Std.U64)
+  := do
+  let (o, iter1) ←
+    core.iter.range.IteratorRange.next core.iter.range.StepUsize iter
+  match o with
+  | none => ok (done total)
+  | some i =>
+    let i1 ← total <<< 8#i32
+    let i2 ← Slice.index_usize bytes i
+    let i3 ← lift (UScalar.cast .U64 i2)
+    let total1 ← lift (i1 ||| i3)
+    ok (cont (iter1, total1))
+
+/-- [slh_verify::to_int]: loop 0:
+    Source: 'crates/slh-verify/src/lib.rs', lines 95:4-97:5 -/
+@[rust_loop]
+def to_int_loop
+  (iter : core.ops.range.Range Std.Usize) (bytes : Slice Std.U8)
+  (total : Std.U64) :
+  Result Std.U64
+  := do
+  loop
+    (fun (iter1, total1) => to_int_loop.body bytes iter1 total1)
+    (iter, total)
+
+/-- [slh_verify::to_int]:
+    Source: 'crates/slh-verify/src/lib.rs', lines 93:0-99:1 -/
+@[reducible]
+def to_int
+  (bytes : Slice Std.U8) (start : Std.Usize) («end» : Std.Usize) :
+  Result Std.U64
+  := do
+  to_int_loop { start, «end» } bytes 0#u64
+
 /-- [slh_verify::verify_internal]:
-    Source: 'crates/slh-verify/src/lib.rs', lines 269:0-281:1
+    Source: 'crates/slh-verify/src/lib.rs', lines 272:0-284:1
     Visibility: public -/
 def verify_internal
   {H : Type _} (HashesInst : Hashes H) (public_key : Array Std.U8 32#usize)
@@ -649,7 +1014,7 @@ def verify_internal
   core.array.equality.PartialEqArray.eq core.cmp.PartialEqU8 a2 pk_root
 
 /-- [slh_verify::verify]:
-    Source: 'crates/slh-verify/src/lib.rs', lines 284:0-293:1
+    Source: 'crates/slh-verify/src/lib.rs', lines 287:0-296:1
     Visibility: public -/
 def verify
   {H : Type _} (HashesInst : Hashes H) (public_key : Array Std.U8 32#usize)
@@ -666,5 +1031,29 @@ def verify
   let m1 := index_mut_back s2
   let s3 ← lift (Array.to_slice m1)
   verify_internal HashesInst public_key s3 signature
+
+/-- [slh_verify::hashes::verify_sha2_128s]:
+    Source: 'crates/slh-verify/src/hashes.rs', lines 167:0-173:1
+    Visibility: public -/
+def hashes.verify_sha2_128s
+  {S : Type _} (Sha256Inst : hashes.Sha256 S)
+  (public_key : Array Std.U8 32#usize) (message : Array Std.U8 32#usize)
+  (signature : Array Std.U8 7856#usize) :
+  Result Bool
+  := do
+  verify (hashes.Sha2.Insts.Slh_verifyHashes Sha256Inst) public_key message
+    signature
+
+/-- [slh_verify::hashes::verify_shake_128s]:
+    Source: 'crates/slh-verify/src/hashes.rs', lines 176:0-182:1
+    Visibility: public -/
+def hashes.verify_shake_128s
+  {S : Type _} (Shake256Inst : hashes.Shake256 S)
+  (public_key : Array Std.U8 32#usize) (message : Array Std.U8 32#usize)
+  (signature : Array Std.U8 7856#usize) :
+  Result Bool
+  := do
+  verify (hashes.Shake.Insts.Slh_verifyHashes Shake256Inst) public_key message
+    signature
 
 end slh_verify
