@@ -19,6 +19,7 @@ members = [
     "crates/aegis-trezor",
     "crates/aegis-trezor-emulator",
     "crates/work-harness",
+    "crates/slh-verify",
     "hardware/gpu",
 ]
 
@@ -41,6 +42,9 @@ repository = "https://github.com/post-quantum-reserve/core"
 opt-level = 3
 
 [profile.dev.package.slh-dsa]
+opt-level = 3
+
+[profile.dev.package.slh-verify]
 opt-level = 3
 
 [profile.dev.package.fips205]
