@@ -783,3 +783,69 @@ impl<F: ArchiveFs, I: UtxoIndex, R: ChainRules> ChainStore<F, I, R> {
         Ok(record.block)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fs::DirFs;
+    use crate::index::MemoryIndex;
+    use core_types::u256::U256;
+
+    /// Blocks of an ID and a parent, each with a work of 1.
+    struct Tiny;
+
+    impl ChainRules for Tiny {
+        fn link(&self, block: &[u8]) -> Option<BlockLink> {
+            let (id, parent) = block.split_first_chunk()?;
+            Some(BlockLink {
+                id: *id,
+                parent: *parent.first_chunk()?,
+                timestamp: 0,
+                n_bits: 0,
+            })
+        }
+
+        fn chain_work(&self, ancestors: Option<&Ancestors<'_>>, _: &[u8]) -> Option<ChainWork> {
+            let Some(ancestors) = ancestors else {
+                return Some(ChainWork::ZERO);
+            };
+            ancestors.parent_work().checked_add(&U256::ONE)
+        }
+
+        fn outworks(&self, a: &ChainWork, b: &ChainWork) -> bool {
+            a > b
+        }
+
+        fn connect(&self, _: &[u8], _: u64, _: &mut Coins<'_>) -> Result<bool, StoreError> {
+            Ok(true)
+        }
+    }
+
+    /// What is in memory must not grow with the chain, or with the branches that have lost.
+    #[test]
+    fn only_the_tip_and_its_rivals_stay_in_memory() {
+        let dir = std::env::temp_dir().join(format!("node-rivals-{}", std::process::id()));
+        let id = |n: u8| [n; 32];
+        let genesis = [id(0), id(0)].concat();
+        let open = |index| {
+            let fs = DirFs::open(&dir).unwrap();
+            ChainStore::open(fs, 1 << 20, index, Tiny, id(0), &genesis).unwrap()
+        };
+        let mut store = open(MemoryIndex::default());
+        for n in 1..=50 {
+            for block in [n, 100 + n] {
+                store.add_block(&[id(block), id(n - 1)].concat()).unwrap();
+            }
+        }
+        assert_eq!(store.tip(), id(50));
+        for index in [store.index.clone(), MemoryIndex::default()] {
+            assert_eq!(store.candidates.len(), 2);
+            assert!(store.fresh.is_empty() && store.fresh_numbers.is_empty());
+            // Only one store at a time can have the directory.
+            drop(store);
+            store = open(index);
+        }
+        assert_eq!(store.candidates.len(), 2);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
