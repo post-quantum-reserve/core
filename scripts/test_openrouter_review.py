@@ -41,7 +41,7 @@ Verdict: COMMENT (minor)
 class AssembleTests(unittest.TestCase):
     def body(self, text=MODEL_OUT, model="deepseek/deepseek-v3.2"):
         return ds.assemble(text, "github-actions[bot]", model, "gen-1765890000-AbCdEf", HEAD,
-                           "https://github.com/o/r/actions/runs/1", "full")
+                           "https://github.com/o/r/actions/runs/1", "rules and diff")
 
     def test_counts_as_one_deepseek_pass_from_the_bot(self):
         p = counter.parse_pass(self.body(), "u", "github-actions[bot]", "t")
@@ -51,7 +51,7 @@ class AssembleTests(unittest.TestCase):
     def test_muse_counts_as_one_meta_pass_from_the_bot(self):
         for model in ("meta/muse-ember-1.1:free", "meta/muse-ember-1.1"):
             body = ds.assemble(MODEL_OUT, "github-actions[bot]", model, "gen-1765890000-AbCdEf", HEAD,
-                               "https://x/1", "full", "high", family="meta")
+                               "https://x/1", "rules and diff", "high", family="meta")
             p = counter.parse_pass(body, "u", "github-actions[bot]", "t")
             self.assertEqual((p.kind, p.family, p.sha, p.verdict), ("ai", "meta", HEAD, "COMMENT"))
             self.assertEqual(p.problems, [])
@@ -61,7 +61,7 @@ class AssembleTests(unittest.TestCase):
         # A stacked diff omits main..base, so the pass must not count if the PR is
         # later retargeted to main with the same head (Gemini pass on bd36761).
         body = ds.assemble(MODEL_OUT, "github-actions[bot]", "deepseek/deepseek-v4.1-flash-1214",
-                           "gen-1765890000-AbCdEf", HEAD, "https://x/1", "full", stacked=True)
+                           "gen-1765890000-AbCdEf", HEAD, "https://x/1", "rules and diff", stacked=True)
         self.assertIsNone(counter.parse_pass(body, "u", "github-actions[bot]", "t"))
         self.assertIn("does not count", body.splitlines()[0])
         self.assertIn(HEAD, body)
@@ -201,18 +201,6 @@ class PrepareTests(unittest.TestCase):
         with self.assertRaises(SystemExit):
             ds.prepare("1", base, head, str(out))
 
-    def test_binary_file_is_refused_after_a_size_refusal_too(self):
-        old = ds.review_package.LIMIT
-        ds.review_package.LIMIT = 10
-        self.addCleanup(setattr, ds.review_package, "LIMIT", old)
-
-        def change():
-            Path("a.py").write_text("x = 1\n" * 10)
-            Path("blob.bin").write_bytes(b"\0\1\2")
-        base, head, out = self.repo(change)
-        with self.assertRaises(SystemExit):
-            ds.prepare("1", base, head, str(out))
-
     def test_stacked_pr_diffs_against_its_own_base(self):
         run = lambda *a: subprocess.check_output(["git", *a]).decode().strip()  # noqa: E731
 
@@ -227,18 +215,156 @@ class PrepareTests(unittest.TestCase):
         ds.prepare("2", base, head, str(out), self.lower)
         text = (out / "input.md").read_text()
         self.assertIn("upper.py", text)
-        self.assertNotIn("lower.py", text)
+        self.assertNotIn("lower = 1", text.split("## Every file", 1)[0])
         self.assertIn("Stacked PR", text)
         self.assertIn('"stacked": true', (out / "meta.json").read_text())
 
-    def test_size_refusal_falls_back_to_rules_and_diff(self):
-        old = ds.review_package.LIMIT
-        ds.review_package.LIMIT = 10
-        self.addCleanup(setattr, ds.review_package, "LIMIT", old)
-        base, head, out = self.repo(lambda: Path("a.py").write_text("x = 1\n"))
+    def test_an_oversized_file_does_not_push_out_the_others(self):
+        # PR #609 (Dec 25): one large vectors file, and the model lost every changed file.
+        small, big = "small.py", "vectors/big.json"
+
+        def change():
+            for name, line in ((small, "kept = 1\n"), (big, "[1, 2, 3]\n")):
+                Path(name).parent.mkdir(exist_ok=True)
+                Path(name).write_text(line * 400)
+            subprocess.run(["git", "add", "-A"], check=True)
+            subprocess.run(["git", "commit", "-qm", "main"], check=True)
+            self.main = subprocess.check_output(["git", "rev-parse", "HEAD"]).decode().strip()
+            for name in (small, big):
+                with open(name, "a") as f:
+                    f.write("changed\n")
+        _, head, out = self.repo(change)
+        with mock.patch.object(ds, "MAX_INPUT_CHARS", 10_000):
+            ds.prepare("1", self.main, head, str(out))
+        text = (out / "input.md").read_text()
+        self.assertLessEqual(len(text), 10_000)
+        self.assertIn(f'M "{small}": in full below', text)
+        self.assertEqual(text.count("kept = 1"), 400 + 4)  # the file, plus the diff's context
+        self.assertIn(f'M "{big}": NOT shown in full (no room), diff only', text)
+        self.assertIn("(1 changed files only as a diff", json.loads((out / "meta.json").read_text())["scope"])
+        with mock.patch.object(ds, "SMALL_DATA_CHARS", 10):
+            ds.prepare("1", self.main, head, str(out))
+        self.assertIn(f'M "{big}": in full below', (out / "input.md").read_text())
+
+    def test_rules_and_diff_over_the_limit_are_refused(self):
+        base, head, out = self.repo(lambda: Path("a.py").write_text("x = 1\n" * 3000))
+        with mock.patch.object(ds, "MAX_INPUT_CHARS", 10_000), self.assertRaises(SystemExit):
+            ds.prepare("1", base, head, str(out))
+        self.assertFalse((out / "input.md").exists())
+
+    def crowded(self, path, limit, **patches):
+        """One edited file, a locked spec and two related files (the callee ranks first)."""
+        pad = "// edit\n" * 300
+        def change():
+            for name, body in {path: "fn edited() {}\n" + pad, "lean/p/P/BigSpec.lean": "-- locked spec\n" * 200,
+                               "src/callee.rs": "fn first_choice() {}\n" + "// callee\n" * 300,
+                               "src/mention.rs": "fn go() { first_choice() }\n" + "// mention\n" * 300,
+                               **{f"f/{i}.rs": "\n" for i in range(30)}}.items():
+                Path(name).parent.mkdir(parents=True, exist_ok=True)
+                Path(name).write_text(body)
+            subprocess.run(["git", "add", "-A"], check=True)
+            subprocess.run(["git", "commit", "-qm", "main"], check=True)
+            self.main = subprocess.check_output(["git", "rev-parse", "HEAD"]).decode().strip()
+            Path(path).write_text("fn edited() { first_choice() }\n" + pad)
+        _, head, out = self.repo(change)
+        with mock.patch.multiple(ds, MAX_INPUT_CHARS=limit, **patches):
+            ds.prepare("1", self.main, head, str(out))
+        text = (out / "input.md").read_text()
+        self.assertLessEqual(len(text), limit)
+        return text, json.loads((out / "meta.json").read_text())["scope"]
+
+    def test_related_files_stop_at_their_cap_best_first(self):
+        text, scope = self.crowded("src/edit.rs", 100_000, MAX_RELATED_CHARS=4_000)
+        self.assertIn('Related file "src/callee.rs"', text)
+        self.assertNotIn('Related file "src/mention.rs"', text)
+        self.assertIn("1 related files", scope)
+
+    def test_a_locked_spec_without_room_is_named(self):
+        # Opus review of 89adc4d: 13 of 58 past PRs lost locked specs without a word.
+        spec, left_out = "## Base main / lean/p/P/BigSpec.lean", 'main\'s "lean/p/P/BigSpec.lean": NOT shown (no room)'
+        text, scope = self.crowded("src/edit.rs", 15_500)
+        self.assertNotIn(spec, text)
+        self.assertIn(left_out, text)
+        self.assertIn("1 of main's specs and registries left out", scope)
+        # With room it is there, and nothing is reported.
+        text, scope = self.crowded("src/edit.rs", 100_000)
+        self.assertIn(spec, text)
+        self.assertIn('Related file "src/mention.rs"', text)
+        self.assertNotIn("NOT shown", text)
+        self.assertNotIn("left out", scope)
+        # A change to the rules is judged against the specs, so they come first.
+        text, _ = self.crowded("crates/core-types/src/edit.rs", 15_500)
+        self.assertIn(spec, text)
+        self.assertNotIn('Related file "src/mention.rs"', text)
+
+    def test_a_missing_file_list_is_named(self):
+        text, _ = self.crowded("src/edit.rs", 4_400)
+        self.assertNotIn("## Every file", text)
+        self.assertIn("The list of every file at the PR head: NOT shown", text)
+
+    def test_a_small_changed_data_file_comes_before_related_files(self):
+        # #614: a changed 2.3 KB AndroidManifest.xml was cut while unchanged files went in.
+        text, _ = self.crowded("app/Manifest.xml", 9_500)
+        self.assertIn('M "app/Manifest.xml": in full below', text)
+
+    def test_a_package_over_the_limit_is_refused(self):
+        with mock.patch.object(ds, "package", return_value=("x" * 11, "")), \
+                mock.patch.object(ds, "MAX_INPUT_CHARS", 10), tempfile.TemporaryDirectory() as d:
+            with self.assertRaises(SystemExit):
+                ds.prepare("1", "a", "b", d)
+            self.assertFalse((Path(d) / "input.md").exists())
+
+    def related_package(self):
+        """main holds a library, its caller, its test and unrelated code; the PR edits one user of it."""
+        files = {
+            "crates/q/src/fountain.rs": "pub struct FountainDecoder;\nimpl FountainDecoder { fn check_len() {} }\n",
+            "crates/q/src/limits.rs": "pub fn within_budget(n: usize) -> bool { n < 9 }\n",
+            "crates/q/src/caller.rs": "fn go() { within_budget(1); }\n",
+            "crates/q/tests/replay.rs": "// replays vectors/m.json\n#[test] fn t() { within_budget(2); }\n",
+            "crates/q/src/unrelated.rs": "fn nothing_here() {}\n",
+            "vectors/m.json": "[]\n",
+            **{f"crates/q/src/filler{i}.rs": f"fn filler_{i}() {{}}\n" for i in range(30)},
+        }
+
+        def change():
+            for name, body in files.items():
+                Path(name).parent.mkdir(parents=True, exist_ok=True)
+                Path(name).write_text(body)
+            subprocess.run(["git", "add", "-A"], check=True)
+            subprocess.run(["git", "commit", "-qm", "main"], check=True)
+            self.main = subprocess.check_output(["git", "rev-parse", "HEAD"]).decode().strip()
+            Path("crates/q/src/limits.rs").write_text(
+                "pub fn within_budget(n: usize) -> bool { FountainDecoder::check_len(); n < 10 }\n")
+        _, head, out = self.repo(change)
+        ds.prepare("1", self.main, head, str(out))
+        return (out / "input.md").read_text()
+
+    def test_callees_callers_and_tests_of_the_change_are_included(self):
+        # #371 and #339 (Dec 22): findings were wrong because fountain.rs and the
+        # vector replay test were not in the package.
+        text = self.related_package()
+        for path in ("src/fountain.rs", "src/caller.rs", "tests/replay.rs"):
+            self.assertIn(f'## Related file "crates/q/{path}" (head, not changed by this PR)', text)
+        self.assertNotIn('Related file "crates/q/src/unrelated.rs"', text)
+        self.assertNotIn('Related file "crates/q/src/limits.rs"', text)
+
+    def test_every_head_file_is_listed(self):
+        text = self.related_package()
+        self.assertIn('"crates/q/src/unrelated.rs"', text)
+        self.assertIn("If it does not, do not report a", ds.SYSTEM_PROMPT)
+
+    def test_new_files_appear_once(self):
+        base, head, out = self.repo(lambda: Path("a.py").write_text("only_in_the_diff = 1\n"))
         ds.prepare("1", base, head, str(out))
-        self.assertIn('"mode": "reduced"', (out / "meta.json").read_text())
-        self.assertIn("Base main / LESSONS.md", (out / "input.md").read_text())
+        text = (out / "input.md").read_text()
+        self.assertEqual(text.count("only_in_the_diff"), 1)
+        self.assertIn('A "a.py": new, complete in the diff', text)
+
+    def test_definitions_in_each_language(self):
+        source = ("pub(crate) const fn div_rem() {}\npub const LIMIT: u8 = 1;\nenum Verdict {}\ntheorem Codec.round_trip : True\n"
+                  "MAX_TRIES = 3\nLIMIT_BYTES: int = 4\nfun MainActivity.render() {}\nrun_all() {\n")
+        self.assertEqual(ds.definitions(source), {"div_rem", "LIMIT", "Verdict", "round_trip", "MAX_TRIES", "LIMIT_BYTES",
+                                                  "render", "run_all"})
 
 
 class RunawayTests(unittest.TestCase):
@@ -248,7 +374,7 @@ class RunawayTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         out = self.out = Path(tmp.name)
-        (out / "meta.json").write_text('{"pr": "1", "head": "%s", "mode": "full"}' % HEAD)
+        (out / "meta.json").write_text('{"pr": "1", "head": "%s", "scope": "rules and diff"}' % HEAD)
         (out / "input.md").write_text("package")
         replies = [{"id": f"gen-1765890000-{i:06d}", "model": model,
                     "usage": {}, "choices": [{"finish_reason": f,
@@ -279,7 +405,7 @@ class RunawayTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         out = Path(tmp.name)
-        (out / "meta.json").write_text('{"pr": "1", "head": "%s", "mode": "full"}' % HEAD)
+        (out / "meta.json").write_text('{"pr": "1", "head": "%s", "scope": "rules and diff"}' % HEAD)
         (out / "input.md").write_text("package")
         cut = json.JSONDecodeError("Expecting value", "\n" * 70, 70)
         with mock.patch.dict(os.environ, {"OPENROUTER_API_KEY": "k"}), \
@@ -294,7 +420,7 @@ class RunawayTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         out = self.out = Path(tmp.name)
-        (out / "meta.json").write_text('{"pr": "1", "head": "%s", "mode": "full"}' % HEAD)
+        (out / "meta.json").write_text('{"pr": "1", "head": "%s", "scope": "rules and diff"}' % HEAD)
         (out / "input.md").write_text("package")
         with mock.patch.dict(os.environ, {"OPENROUTER_API_KEY": "k"}), \
                 mock.patch.object(ds, "api", side_effect=[*effects, good]) as api:
