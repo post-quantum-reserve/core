@@ -377,7 +377,7 @@ The loss is limited to coins that are locked in a swap at that time. Supply rule
 
 ## 9. Changes Needed Later
 
-This RFC makes none of these changes. They come in one re-lock, after the whole-block spec (`#528`) is locked. They need new versions of the wave 2 file and the `spec-lock-approved` label.
+This RFC makes none of these changes. They come in one re-lock. The whole-block spec that it had to wait for (`#528`) is locked. They need new versions of the wave 2 file and the `spec-lock-approved` label.
 
 | Where | Change |
 | --- | --- |
@@ -387,6 +387,7 @@ This RFC makes none of these changes. They come in one re-lock, after the whole-
 | `CodecSpec.lean` | New witness and lock constructors, layouts and limits. The statement that every lock is `SingleSig` changes |
 | `SpendSpec.lean` | `authorized`, `InputRules` and the key-binding statement cover several signers, waits, heights and the secret. `Env` gains SHA-256 |
 | `WeightSpec.lean` | One entry in `schemes` per signature, not per input, and the new limit |
+| `ValidBlockSpec.lean` | `txMeasure` and `encodedWeight` read one scheme from each witness. They need one per signature. The stated limit of 264 signatures in a block becomes 265 |
 | `crates/core-types`, `crates/node`, wallet | Decoder, rules and signing. The stored coin entry already holds what is needed |
 | **Only if `0x04` is kept or tried** | An input without a signature breaks three stated facts: the limit of 264 inputs, "every `Spend` has at least one signed input" (wave 2 §4.2), and the limit on burn data per signature (`BurnBytesStmt`) |
 
