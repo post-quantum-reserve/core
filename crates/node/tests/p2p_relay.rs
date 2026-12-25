@@ -218,7 +218,9 @@ impl Node {
         } else {
             Outcome::Refused
         };
-        self.end(check, outcome, signatures);
+        // Whatever the mempool refuses is refused before its signatures are checked.
+        let is_verified = outcome == Outcome::Added;
+        self.end(check, outcome, if is_verified { signatures } else { 0 });
         Some((wtxid, outcome))
     }
 
@@ -499,6 +501,73 @@ fn announcements_are_limited() {
     assert_eq!(asked, 1_016);
 }
 
+/// An honest peer cannot know that this node has rivals of what it announces. They use up its budget,
+/// and then the newest goes first, or nothing good would ever get through.
+#[test]
+fn the_newest_message_is_asked_for_first() {
+    let mut node = Node::new();
+    let peer = node.outbound(1);
+    let old: Vec<_> = (0..40).map(heavy).collect();
+    let parent = simple(1_000);
+    let new = [parent.clone(), child_of(&parent, FEE)];
+    let newest = txs(1_001..1_004);
+    let all = [&old[..], &new, &newest].concat();
+    node.announce(peer, &old);
+    let mut asked = Vec::new();
+    let mut deliver = |node: &mut Node| {
+        for (_, wtxids) in node.requests() {
+            for wtxid in &wtxids {
+                let place = all.iter().position(|tx| id(tx) == *wtxid).unwrap();
+                node.arrive(peer, &all[place]);
+                let check = node.take().unwrap();
+                let is_good = place >= old.len();
+                let outcome = [Outcome::Refused, Outcome::Added][usize::from(is_good)];
+                node.end(check, outcome, 0);
+            }
+            asked.extend(wtxids);
+        }
+        asked.len()
+    };
+    // 4 MiB are 16.02 of them.
+    while deliver(&mut node) < 17 {}
+    node.announce(peer, &new);
+    node.announce(peer, &newest);
+    for _ in 0..60 {
+        node.pass(1);
+        deliver(&mut node);
+    }
+    assert_eq!(asked[..17], ids(&old[..17]));
+    let next = [ids(&newest), ids(&new), ids(&old[17..])].concat();
+    assert!(asked.len() > 22, "{}", asked.len());
+    assert_eq!(asked[17..], next[..asked.len() - 17]);
+}
+
+/// 1,000 that this node does not want must not keep out the next one (C15).
+#[test]
+fn a_new_announcement_takes_the_place_of_an_old_one() {
+    let mut node = Node::new();
+    let peer = node.outbound(1);
+    let old = txs(0..1_000);
+    let next = txs(1_000..1_020);
+    node.announce(peer, &old);
+    // 16 are requested at once, so 984 of the old ones wait, and then there is room for 16 more.
+    node.announce(peer, &next);
+    let mut asked = Vec::new();
+    while let [(1, wtxids)] = &node.requests()[..] {
+        for wtxid in wtxids {
+            node.relay
+                .not_found(peer, &[*wtxid], &node.pool, at(node.now));
+        }
+        asked.extend(wtxids.clone());
+    }
+    let expected = [&old[..16], &next, &old[16..996]].concat();
+    assert_eq!(asked, ids(&expected));
+    // The first peer cannot be asked any more for those that had to go.
+    let other = node.outbound(2);
+    node.announce(other, &old[996..]);
+    assert_eq!(node.requests(), [(2, ids(&old[996..]))]);
+}
+
 #[test]
 fn a_node_that_syncs_requests_nothing() {
     let mut node = Node::new();
@@ -573,7 +642,7 @@ fn useless_transactions_use_up_a_budget() {
     assert_eq!(length, 261_747);
     let mut node = Node::new();
     let peer = node.inbound(1);
-    // 4 MiB are 16.02 of them, and the budget refills by 32 KiB in the 2 s before the first.
+    // 4 MiB are 16.02 of them, and the budget is full, so 17 overdraw it by 255,395.
     assert_eq!(useless(&mut node, peer, 0), 17);
     // Another connection of the same address has nothing left, also after the first has gone.
     let same = node.connect(2, false, [20, 1, 0, 1]);
@@ -582,9 +651,11 @@ fn useless_transactions_use_up_a_budget() {
     // Another address has its own.
     let other = node.connect(3, false, [20, 1, 0, 2]);
     assert_eq!(useless(&mut node, other, 200), 17);
-    // 16 KiB refill in a second.
-    node.pass(300);
-    assert!(!node.requests().is_empty());
+    // 64 KiB refill in a second, so it takes 3.9 s.
+    node.pass(38);
+    assert!(node.requests().iter().all(|(peer, _)| *peer != 3));
+    node.pass(2);
+    assert!(node.requests().iter().any(|(peer, _)| *peer == 3));
 }
 
 #[test]
@@ -1513,7 +1584,7 @@ fn a_message_that_was_not_sent_comes_again() {
 #[test]
 fn messages_that_were_not_sent_keep_their_order() {
     let mut node = Node::new();
-    node.outbound(1);
+    node.settled(1);
     let parent = simple(0);
     let mut own = vec![parent.clone()];
     own.extend(txs(1..1_000));
@@ -1737,6 +1808,82 @@ fn payments_reach_every_node() {
     }
     assert!(asked.values().all(|times| *times == 1));
     assert_eq!(asked.len(), (NODES - 1) * all.len());
+}
+
+/// Somebody spends the same coins in a different way at each node. Every node has to refuse what the
+/// others offer, and cannot blame them for it. Good payments must still get through at once.
+#[test]
+fn rivals_at_every_node_hold_up_nothing() {
+    const NODES: usize = 6;
+    const RIVALS: u64 = 60;
+    let mut nodes: Vec<_> = (0..NODES).map(|n| Node::with_seed(n as u8)).collect();
+    for a in 0..NODES {
+        // Each has two outbound peers. Inbound ones alone would not do: they share G23, and that is
+        // used up here.
+        for b in [1, 2].map(|step| (a + step) % NODES) {
+            nodes[a].outbound(b as u64);
+            nodes[b].connect(a as u64, false, [20, a as u8, 0, 1]);
+        }
+    }
+    for n in 0..RIVALS {
+        for (side, node) in nodes.iter_mut().enumerate() {
+            let coins: Vec<_> = (0..33).map(|i| coin(100_000 + n * 64 + i)).collect();
+            node.own(&payment(&coins, 33 * FEE + side as u64, 1));
+        }
+    }
+    let mut line: VecDeque<(usize, usize, Message)> = VecDeque::new();
+    let mut good: Vec<(u64, Transaction)> = Vec::new();
+    let mut refused = 0;
+    let mut slowest = 0;
+    // An outbound peer has 60 rivals of 256 KiB. Its budget takes 176 s for them.
+    for tenth in 0..1_500u64 {
+        if tenth >= 300 && tenth % 100 == 0 && tenth <= 1_200 {
+            let tx = simple(tenth);
+            nodes[tenth as usize / 100 % NODES].own(&tx);
+            good.push((tenth, tx));
+        }
+        for (from, to, message) in std::mem::take(&mut line) {
+            let node = &mut nodes[to];
+            let peer = PeerId(from as u64);
+            match message {
+                Message::TxInv(ids) => node.relay.announced(peer, &ids, &node.pool, at(node.now)),
+                Message::FeeFilter(rate) => node.relay.filter(peer, rate),
+                Message::Tx(tx) => node.arrive(peer, &tx),
+                Message::GetTx(ids) => {
+                    for wtxid in ids {
+                        assert!(node.relay.serve(peer, &wtxid).is_some());
+                        let payment = node.pool.by_wtxid(&wtxid).unwrap();
+                        let tx = Transaction::decode(&payment.bytes).unwrap();
+                        line.push_back((to, from, Message::Tx(tx)));
+                    }
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+        for (n, node) in nodes.iter_mut().enumerate() {
+            node.pass(1);
+            while let Some((_, outcome)) = node.check() {
+                refused += u64::from(outcome == Outcome::Refused);
+            }
+            for action in node.relay.take_out() {
+                match action {
+                    Action::Send(to, message) => line.push_back((n, to.0 as usize, message)),
+                    Action::WasUseful(_) => {}
+                    Action::Disconnect(peer) => panic!("{n} disconnects {peer:?}"),
+                }
+            }
+        }
+        good.retain(|(since, tx)| {
+            let txid = read(tx).txid;
+            let is_everywhere = nodes.iter().all(|node| node.pool.get(&txid).is_some());
+            slowest = slowest.max(tenth - since);
+            !is_everywhere
+        });
+    }
+    // The first 4 MiB of each of the 24 directions alone are 16 rivals.
+    assert!(refused > 24 * 16, "{refused}");
+    assert!(good.is_empty(), "{} are missing", good.len());
+    assert!(slowest < 200, "{slowest}");
 }
 
 /// Every 10 minutes a peer hears of the next 1,000 that wait, from the newest to the oldest, whether it

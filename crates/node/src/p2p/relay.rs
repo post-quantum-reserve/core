@@ -15,7 +15,7 @@ use super::message::{Message, MAX_TXINV_IDS, MAX_TX_BYTES};
 use super::peers::{Group, PeerId};
 use super::session::MAX_TXS_ASKED;
 use super::table::HashFn;
-use crate::pool::{step_from, Payment, Pool};
+use crate::pool::{step_from, OwnChunk, Payment, Pool};
 use core_types::codec::{txid, wtxid, BaseTx, Transaction, Wire};
 use core_types::Hash32;
 use std::cmp::Reverse;
@@ -238,16 +238,35 @@ enum Known {
     Sent,
 }
 
+/// Orders what a peer has announced: the newest message first, and each message from its beginning,
+/// where the parents are. Whatever fills the budget of an honest peer must not hold up what comes
+/// after it. One number for both, because there can be a hundred thousand of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Place(u64);
+
+impl Place {
+    /// The number of the message is as good as unlimited, and there are far fewer IDs in one.
+    const PER_MESSAGE: u64 = 1 << 20;
+
+    fn first_of(message: u64) -> Self {
+        Place(u64::MAX - message * Self::PER_MESSAGE - (Self::PER_MESSAGE - 1))
+    }
+
+    fn is_with(self, other: Self) -> bool {
+        self.0 / Self::PER_MESSAGE == other.0 / Self::PER_MESSAGE
+    }
+}
+
 struct Peer {
     sender: Sender,
     takes: bool,
     gives: bool,
     /// What `takes` and `gives` become once the peer is not a temporary one any more.
     after_keep: Option<(bool, bool)>,
-    /// What it has announced and was not asked for, in that order.
-    offers: BTreeMap<u64, Hash32>,
+    /// What it has announced and was not asked for.
+    offers: BTreeMap<Place, Hash32>,
     /// What it was asked for, with the place that it had in `offers`.
-    asked: HashMap<Hash32, u64>,
+    asked: HashMap<Hash32, Place>,
     known: Ids<Known>,
     /// What to announce to it next, parents first.
     queue: VecDeque<Hash32>,
@@ -275,7 +294,7 @@ struct Offer {
     peer: PeerId,
     is_outbound: bool,
     /// Its place in [`Peer::offers`].
-    place: u64,
+    place: Place,
 }
 
 /// A transaction that somebody has announced and nobody has delivered.
@@ -302,8 +321,10 @@ pub struct Relay {
     /// Whether the node has caught up with the chain. Until then it cannot check transactions.
     is_ready: bool,
     peers: BTreeMap<PeerId, Peer>,
-    /// Counts what peers announce.
-    counter: u64,
+    /// Counts the messages in which peers announce.
+    messages: u64,
+    /// For the next one that a peer can be asked for.
+    place: Place,
     /// A tree, because a table takes a third more memory while it grows.
     wanted: BTreeMap<Hash32, Want>,
     /// In the order they arrived.
@@ -361,7 +382,8 @@ impl Relay {
             rng: Rng::new(hash, random),
             is_ready: false,
             peers: BTreeMap::new(),
-            counter: 0,
+            messages: 0,
+            place: Place::first_of(0),
             wanted: BTreeMap::new(),
             waiting: VecDeque::new(),
             held: HashMap::new(),
@@ -533,6 +555,8 @@ impl Relay {
         if !self.is_ready || !peer.gives {
             return;
         }
+        self.messages += 1;
+        self.place = Place::first_of(self.messages);
         for wtxid in wtxids {
             if self.has(wtxid, pool) {
                 continue;
@@ -542,13 +566,30 @@ impl Relay {
         }
     }
 
-    /// Notes that this peer can be asked, unless it has been, or has too many offers.
+    /// Notes that this peer can be asked, unless it has been. If it has too many offers, one from an
+    /// older message goes.
     fn add_offer(&mut self, id: PeerId, wtxid: &Hash32, now: Duration) {
         let Some(peer) = self.peers.get_mut(&id) else {
             return;
         };
-        if peer.asked.contains_key(wtxid) || peer.offers.len() >= MAX_OFFERS {
+        if peer.asked.contains_key(wtxid) {
             return;
+        }
+        let place = self.place;
+        let is_offered = self
+            .wanted
+            .get(wtxid)
+            .is_some_and(|want| want.from.iter().any(|offer| offer.peer == id));
+        if is_offered {
+            return;
+        }
+        let mut dropped = None;
+        if peer.offers.len() >= MAX_OFFERS {
+            let last = peer.offers.last_key_value();
+            if last.is_none_or(|(last, _)| last.is_with(place)) {
+                return;
+            }
+            dropped = peer.offers.pop_last().map(|(_, wtxid)| wtxid);
         }
         let want = self.wanted.entry(*wtxid).or_insert_with(|| Want {
             first: now,
@@ -556,14 +597,15 @@ impl Relay {
             from: Vec::with_capacity(1),
             ..Want::default()
         });
-        if !want.from.iter().any(|offer| offer.peer == id) {
-            want.from.push(Offer {
-                peer: id,
-                is_outbound: peer.sender.is_outbound(),
-                place: self.counter,
-            });
-            peer.offers.insert(self.counter, *wtxid);
-            self.counter += 1;
+        want.from.push(Offer {
+            peer: id,
+            is_outbound: peer.sender.is_outbound(),
+            place,
+        });
+        peer.offers.insert(place, *wtxid);
+        self.place = Place(place.0 + 1);
+        if let Some(dropped) = dropped {
+            self.forget_from(id, &dropped);
         }
     }
 
@@ -995,10 +1037,11 @@ impl Relay {
             self.announce_inbound_at = mono + random_delay(&mut self.rng, DELAY_INBOUND);
             self.untold.clear();
         }
-        let mut inbound_window = match inbound_is_due && mono >= self.inbound_round.at {
+        let inbound_window = match inbound_is_due && mono >= self.inbound_round.at {
             true => self.inbound_round.next(pool, mono),
-            false => Window::default(),
+            false => Vec::new(),
         };
+        let mut rates = Rates::default();
         for (id, peer) in &mut self.peers {
             if peer.gives && self.is_ready && peer.has_to_hear(wanted, mono) {
                 peer.told = Some((wanted, mono));
@@ -1012,17 +1055,18 @@ impl Relay {
                 continue;
             }
             peer.announce_at = mono + random_delay(&mut self.rng, DELAY_OUTBOUND);
-            let news = peer.take_announcements(pool);
+            let news = peer.take_announcements(pool, &mut rates);
             let is_outbound = peer.sender.is_outbound();
             let again = if is_outbound && peer.takes && mono >= peer.round.at {
-                let mut window = peer.round.next(pool, mono);
-                peer.take_again(&mut window, pool, &news)
+                let window = peer.round.next(pool, mono);
+                peer.take_again(&window, pool, &mut rates, &news)
             } else if !is_outbound && peer.takes {
-                peer.take_again(&mut inbound_window, pool, &news)
+                peer.take_again(&inbound_window, pool, &mut rates, &news)
             } else {
                 Vec::new()
             };
-            for wtxids in [news, again] {
+            // A peer asks for the newest message first.
+            for wtxids in [again, news] {
                 if !wtxids.is_empty() {
                     self.out.push(Action::Send(*id, Message::TxInv(wtxids)));
                 }
@@ -1053,11 +1097,11 @@ impl Peer {
     ///
     /// Parents come first, and otherwise the order says nothing. The order in which they arrived would
     /// tell the peer when each one did, by those that it has sent itself, whatever the delay is.
-    fn take_announcements(&mut self, pool: &Pool) -> Vec<Hash32> {
+    fn take_announcements(&mut self, pool: &Pool, rates: &mut Rates) -> Vec<Hash32> {
         let mut chosen = Vec::new();
         while let Some(wtxid) = self.queue.front() {
             let mut family = Vec::new();
-            if self.with_parents(pool, wtxid, &mut family) {
+            if self.with_parents(pool, rates, wtxid, &mut family) {
                 if chosen.len() + family.len() > MAX_TXINV_IDS {
                     break;
                 }
@@ -1073,23 +1117,28 @@ impl Peer {
             }
             self.queue.pop_front();
         }
-        chosen.sort_by_cached_key(|wtxid| (generation(pool, wtxid), *wtxid));
-        chosen
+        in_order(chosen, pool)
     }
 
     /// Adds a transaction to `found` unless the peer knows it, and before it each waiting parent that
     /// the peer may not know: it came later than the parent, or C17 has pushed out the note. Without
     /// the parent it could not use the child, and it cannot ask for it. `false` if one of them has
     /// left the mempool or is below the filter.
-    fn with_parents(&self, pool: &Pool, wtxid: &Hash32, found: &mut Vec<Hash32>) -> bool {
+    fn with_parents(
+        &self,
+        pool: &Pool,
+        rates: &mut Rates,
+        wtxid: &Hash32,
+        found: &mut Vec<Hash32>,
+    ) -> bool {
         if self.known.contains(wtxid) || found.contains(wtxid) {
             return true;
         }
         let payment = pool.by_wtxid(wtxid);
-        let Some(payment) = payment.filter(|tx| pool.reaches(&tx.txid, self.filter)) else {
+        let Some(payment) = payment.filter(|tx| rates.reaches(pool, tx, self.filter)) else {
             return false;
         };
-        if !waiting_parents(pool, payment).all(|id| self.with_parents(pool, &id, found)) {
+        if !waiting_parents(pool, payment).all(|id| self.with_parents(pool, rates, &id, found)) {
             return false;
         }
         found.push(*wtxid);
@@ -1098,16 +1147,23 @@ impl Peer {
 
     /// Which of these the peer hears of again: all except `news` and what its filter holds back. That
     /// it has announced one itself does not show that it still has it.
-    fn take_again(&mut self, window: &mut Window, pool: &Pool, news: &[Hash32]) -> Vec<Hash32> {
+    fn take_again(
+        &mut self,
+        window: &[Hash32],
+        pool: &Pool,
+        rates: &mut Rates,
+        news: &[Hash32],
+    ) -> Vec<Hash32> {
         let news: HashSet<_> = news.iter().collect();
         let mut chosen = Vec::new();
         let mut held = HashSet::new();
-        for (wtxid, reaches) in window.for_filter(pool, self.filter) {
+        for wtxid in window {
             if news.contains(wtxid) {
                 continue;
             }
             // Parents come first here, and without one of them the peer cannot use the child.
-            let payment = pool.by_wtxid(wtxid).filter(|_| *reaches);
+            let payment = pool.by_wtxid(wtxid);
+            let payment = payment.filter(|tx| rates.reaches(pool, tx, self.filter));
             let is_held = |payment| waiting_parents(pool, payment).any(|id| held.contains(&id));
             if payment.is_none_or(is_held) {
                 held.insert(*wtxid);
@@ -1131,8 +1187,9 @@ impl Round {
         Round { at, before: None }
     }
 
-    /// The next part of what waits, with all parents.
-    fn next(&mut self, pool: &Pool, now: Duration) -> Window {
+    /// The next part of what waits, with all parents, and parents first. Otherwise the order says
+    /// nothing.
+    fn next(&mut self, pool: &Pool, now: Duration) -> Vec<Hash32> {
         self.at = now + AGAIN;
         let waiting = pool.arrivals(None);
         // The mempool has numbered them anew after a reorganization, or the old ones have gone.
@@ -1152,44 +1209,33 @@ impl Round {
             add_family(pool, payment, &found, &mut family);
             if found.len() + family.len() > MAX_TXINV_IDS {
                 self.before = last;
-                return Window::new(found, pool);
+                return in_order(found, pool);
             }
             found.extend(family);
             last = Some(number);
         }
         self.before = None;
-        Window::new(found, pool)
+        in_order(found, pool)
     }
 }
 
-/// What peers hear of again, parents first. Otherwise the order says nothing.
+/// Parents first, and then by ID.
+fn in_order(wtxids: impl IntoIterator<Item = Hash32>, pool: &Pool) -> Vec<Hash32> {
+    let mut wtxids: Vec<_> = wtxids.into_iter().collect();
+    wtxids.sort_by_cached_key(|wtxid| (generation(pool, wtxid), *wtxid));
+    wtxids
+}
+
+/// The chunks that decide who hears of a payment. It takes a while to find one, and every peer can
+/// have another filter.
 #[derive(Default)]
-struct Window {
-    wtxids: Vec<Hash32>,
-    /// Whether each of them reaches a filter. Most peers have the same, and it takes a while to find
-    /// out.
-    reaches: HashMap<u64, Vec<(Hash32, bool)>>,
-}
+struct Rates(HashMap<Hash32, Option<OwnChunk>>);
 
-impl Window {
-    fn new(found: HashSet<Hash32>, pool: &Pool) -> Self {
-        let mut wtxids: Vec<_> = found.into_iter().collect();
-        wtxids.sort_by_cached_key(|wtxid| (generation(pool, wtxid), *wtxid));
-        Window {
-            wtxids,
-            ..Window::default()
-        }
-    }
-
-    fn for_filter(&mut self, pool: &Pool, filter: u64) -> &[(Hash32, bool)] {
-        self.reaches.entry(filter).or_insert_with(|| {
-            let ids = self.wtxids.iter();
-            let reaches = |id| {
-                pool.by_wtxid(id)
-                    .is_some_and(|tx| pool.reaches(&tx.txid, filter))
-            };
-            ids.map(|id| (*id, reaches(id))).collect()
-        })
+impl Rates {
+    fn reaches(&mut self, pool: &Pool, payment: &Payment, filter: u64) -> bool {
+        let chunk = self.0.entry(payment.txid);
+        let chunk = chunk.or_insert_with(|| pool.own_chunk(&payment.txid));
+        chunk.is_some_and(|chunk| chunk.reaches(filter))
     }
 }
 

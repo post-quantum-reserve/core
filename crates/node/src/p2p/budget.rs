@@ -117,7 +117,7 @@ impl Budgets {
             frames: Bucket::new(1_000, 500, now),
             addresses: Bucket::new(1_000, 1, now),
             signatures: Bucket::new(64, 80, now),
-            transactions: Bucket::new(4 << 20, 163_840, now),
+            transactions: Bucket::new(4 << 20, 655_360, now),
         }
     }
 

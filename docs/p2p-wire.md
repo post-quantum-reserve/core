@@ -530,13 +530,13 @@ A limit shared by several peers can itself be a weapon, if hostile peers use it 
 | C12 | Full blocks requested and not yet received | 16 | Do not send |
 | C13 | Time for a set of outstanding requests | `deadline(sum of their maximum answers)` | Disconnect |
 | C14 | Transactions requested and not yet received | 16 | Do not send |
-| C15 | Announced transactions remembered but not yet requested | 1,000 | Ignore the extra IDs |
+| C15 | Announced transactions remembered but not yet requested | 1,000 | Forget the last ones of the oldest message, and ignore what is too much in one message |
 | C16 | Signatures verified for unconfirmed transactions from this peer | 64 burst, then 8 per second | Keep the transaction waiting, and request no more from this peer until it is checked |
 | C17 | IDs remembered as known to this peer | 2,048 | Forget the oldest |
 | C18 | Requests from this peer waiting for an answer | 40 | Stop reading until one is answered |
 | C19 | Answer bytes waiting to be sent | 256 KiB. Large answers are read from disk in parts | Stop producing until the peer reads |
 | C20 | Deferred future headers from this peer | 32 | Evict that peer's latest timestamp |
-| C21 | Bytes of `tx` answers that did not enter the mempool | 4 MiB burst, then 16 KiB per second | Request no transactions from this peer until the budget refills |
+| C21 | Bytes of `tx` answers that did not enter the mempool | 4 MiB burst, then 64 KiB per second | Request no transactions from this peer until the budget refills |
 | C22 | Header syncs with this peer that failed (section 7.1) | 1 per 10 min | Send it no `getheaders` until then |
 | C23 | Answer bytes sent to this peer | 32 MiB burst, then 2 MiB per second | Wait before sending more |
 | C24 | The node's own messages that wait to be sent: requests, announcements, pushes | 256 KiB, each frame counted with 64 bytes on top | Do not send |
