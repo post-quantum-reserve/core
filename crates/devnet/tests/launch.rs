@@ -90,7 +90,16 @@ fn a_node_does_not_start_on_a_changed_answer() {
         ("drand_randomness", json!("00".repeat(32))),
         ("expected_genesis_id", json!("00".repeat(32))),
     ] {
-        let output = dir.rehearse(&changed(field, value)).output().unwrap();
+        let mut command = dir.rehearse(&changed(field, value));
+        command.stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut node = command.spawn().unwrap();
+        // A node that starts prints a line and then runs until it is stopped.
+        let mut line = String::new();
+        let mut stdout = BufReader::new(node.stdout.take().unwrap());
+        stdout.read_line(&mut line).unwrap();
+        let _ = node.kill();
+        let output = node.wait_with_output().unwrap();
+        assert_eq!(line, "", "{field}: the node started");
         assert!(!output.status.success(), "{field}");
         let error = String::from_utf8(output.stderr).unwrap();
         assert!(

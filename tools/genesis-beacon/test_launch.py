@@ -1577,6 +1577,25 @@ class TestGenesisBlock(_CliTestMixin, unittest.TestCase):
             self.assertEqual(code, 1)
             self.assertIn("cannot be combined", stderr)
 
+    def test_the_id_depends_on_the_difficulty_in_the_manifest(self) -> None:
+        # Every other `check` here has the easiest difficulty. The ID is from an encoder that shares
+        # no code with launch.py (review of #652).
+        with tempfile.TemporaryDirectory() as tmp:
+            fx = self._write_valid_fixture(Path(tmp))
+            manifest = launch.build_plan(1713579654, 0x1D00_FFFF, 1712974854)
+            path = self._write_json(Path(tmp), "m.json", manifest)
+            nodes = [text for name in "abc" for text in ("--node", fx[f"node_{name}"])]
+            code, stdout, stderr = self._run_cli(
+                ["check", "--manifest", path, *nodes, "--drand", fx["drand"], "--now", "1713579700"]
+            )
+            self.assertEqual(code, 0, msg=stderr)
+        genesis = json.loads(stdout)["genesis"]
+        self.assertEqual(genesis["genesis_n_bits"], 0x1D00_FFFF)
+        self.assertEqual(
+            genesis["expected_genesis_id"],
+            "38a8c934c027087fb8bf3a668fc5e12a3211bfee58ae2a6174526e009980b0e4",
+        )
+
     def test_the_files_that_the_node_tests_read_are_current(self) -> None:
         vectors = (CRATES / "node/tests/fixtures/genesis_launch.txt").read_text(encoding="utf-8")
         self.assertEqual("\n".join(node_vectors.lines()) + "\n", vectors)
