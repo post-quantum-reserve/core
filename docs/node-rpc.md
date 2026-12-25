@@ -141,4 +141,6 @@ target/release/pqr-devnet call getchaininfo
 
 The [wallet formats](./wallet-format.md#7-a-wallet-with-a-node) describe the wallet's commands.
 
+`pqr-devnet rehearse <answer> <directory>` runs the same node on the genesis block of a rehearsed launch. The answer is what the [launch tool](../tools/genesis-beacon/LAUNCH.md#from-the-answer-to-a-node) prints when a launch is ready. The node derives the block itself and stops if it does not have the ID in the answer. Give the wallet that ID.
+
 There is one node, and no connection to others yet. Deleting the directory starts a new chain. `mine` stops after 10,000 blocks and gives up on a block after 100,000 tries, so it is of no use as a real miner. [`AGENTS.md`](../AGENTS.md) §3 item 5 bans longer proof-of-work runs on hosted computers.
