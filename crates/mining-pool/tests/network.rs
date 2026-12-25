@@ -1225,8 +1225,11 @@ fn a_block_that_wins_late_counts() {
     // The pool knows this miner, but the share is too late when the block wins.
     let mut untold = decode(&whole);
     let target = work.check().unwrap().target;
-    while U256::from_be_bytes(&pow(&untold.header)) > target {
+    loop {
         untold.header.nonce = miners[0].search(&untold.header, &target).unwrap();
+        if U256::from_be_bytes(&pow(&untold.header)) <= target {
+            break;
+        }
     }
     mine_and_send(net.node);
     assert_eq!(send(net.node, &untold), "side_branch");
@@ -2189,8 +2192,11 @@ fn a_share_can_come_after_its_block() {
         let mut block = decode(&whole);
         let target = work.check().unwrap().target;
         let mut miner = net.miner([1; 32], 3);
-        while U256::from_be_bytes(&pow(&block.header)) > target {
+        loop {
             block.header.nonce = miner.search(&block.header, &target).unwrap();
+            if U256::from_be_bytes(&pow(&block.header)) <= target {
+                break;
+            }
         }
         let params = json!({ "block": Hex(block.encode()) });
         let sent: Value = call(net.node, "submitblock", params).unwrap();
