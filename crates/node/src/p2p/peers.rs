@@ -1,6 +1,7 @@
 //! What the connections and the choice of peers both need to know about a peer
 //! (`docs/p2p-wire.md` §§10.1 and 11). Times are readings of one monotonic clock.
 
+use core_types::chainwork::ChainWork;
 use std::net::IpAddr;
 use std::time::Duration;
 
@@ -43,8 +44,21 @@ pub enum Outbound {
     Full,
     /// One of two that carry only blocks.
     BlockOnly,
-    /// The extra one, opened when no new block has arrived for a while.
+    /// The extra one, which only finds out whether the others hide something.
     Temporary,
+}
+
+/// How the chain of a peer compares with the blocks that this node has validated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Check {
+    /// The peer has not answered yet.
+    Waiting,
+    /// It is sending a long chain.
+    Syncing,
+    /// Its chain does not have more work.
+    Nothing,
+    /// It has more work, this much. The node lacks this many of its blocks.
+    Ahead(usize, ChainWork),
 }
 
 impl Outbound {

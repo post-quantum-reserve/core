@@ -5,12 +5,16 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 publish = false
-description = "Testnet v0 node prototype: block storage and peer-to-peer messages (#86)"
+description = "Testnet v0 node prototype: block storage, block rules and peer-to-peer messages (#86)"
 
 [dependencies]
 core-types = { path = "../core-types" }
 redb = "=5.0.1"
+# The same versions as in crates/crypto-diff, which checks them (tests/rules.rs compares the pins).
+blake3 = { version = "=1.8.9", default-features = false, features = ["pure"] }
+sha3 = "=0.12.0"
+slh-dsa = "=0.2.0"
 
 [dev-dependencies]
-sha3 = "=0.12.0"
+crypto-diff = { path = "../crypto-diff" }
 work-harness = { path = "../work-harness" }

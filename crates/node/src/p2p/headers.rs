@@ -198,6 +198,29 @@ impl HeaderTree {
         self.active.height()
     }
 
+    /// The last block that this node has validated.
+    pub fn active(&self) -> Hash32 {
+        self.active.0.last().copied().unwrap_or(self.genesis.id)
+    }
+
+    /// The work of the chain that ends in a stored header.
+    pub fn work(&self, id: &Hash32) -> Option<ChainWork> {
+        self.stored.get(id).map(|s| s.work)
+    }
+
+    /// The headers from the one after the active chain up to `id`, newest first.
+    pub fn beyond_active(&self, id: Hash32) -> impl Iterator<Item = &BlockHeader> {
+        let mut id = id;
+        std::iter::from_fn(move || {
+            let s = self.stored.get(&id)?;
+            if self.active.has(s.height, &id) {
+                return None;
+            }
+            id = s.header.prev_hash;
+            Some(&s.header)
+        })
+    }
+
     /// The chain that ends in a stored header.
     pub fn end(&self, id: &Hash32) -> Option<ChainEnd> {
         let last = self.stored.get(id)?;
