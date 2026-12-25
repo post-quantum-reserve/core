@@ -187,13 +187,18 @@ fn reference_profiles_match_documented_estimates() {
     // Source: documented `[estimate]` input table in `a1_rental::reference_profiles`:
     //   [0] RTX 4090 spot:  2.5 GH/s, 350 W, Some($0.40/hr), Some(150_000), $1_800, sunk=false
     //   [1] H100/B200 spot: 4.5 GH/s, 700 W, Some($2.00/hr), Some(100_000), $30_000, sunk=false
-    //   [2] VU13P FPGA:    18.0 GH/s, 225 W, Some($1.50/hr), Some(25_000),  $5_000, sunk=false
+    //   [2] VU13P FPGA:    12.0 GH/s, 300 W, Some($1.50/hr), Some(25_000),  $5_000, sunk=false
     //   [3] ASIC:         900.0 GH/s, 400 W, None,           None,          $1_431, sunk=true
     // The ASIC row, recomputed by hand from the vendor figures it cites. Energy per PoW hash
     // (3 BLAKE3 compressions + 1 Keccak-f[1600]) in nJ:
     //   BLAKE3: 180 W / (360 GH/s * 7) = 1/14 per compression, so 3/14
     //   Keccak: 400 W / (580 GH/s * 3) = 20/87 per permutation
     //   3/14 + 20/87 = 541/1218, so 400 W gives 400 * 1218/541 = 900.55 GH/s, rounded to 900
+    // The FPGA row, in the same way:
+    //   BLAKE3: 644 W / (19.1 GH/s * 7) = 4.8168 per compression, so 14.450
+    //   Keccak: 420 W / (13.92 GH/s * 3) = 10.0575 per permutation, so 24.508 per hash
+    //   One VU13P: 13.92 * 3 / 2 = 20.88 G permutations/s, 19.1 * 7 / 3 * 1728/872 = 88.316 G
+    //   compressions/s, so 1 / (1/20.88 + 3/88.316) = 12.215 GH/s at 299.4 W, rounded to 12 and 300
     let p = reference_profiles();
     assert_eq!(p.len(), 4);
 
@@ -230,8 +235,8 @@ fn reference_profiles_match_documented_estimates() {
     assert!(!p[1].sunk_capex);
 
     assert_eq!(p[2].name, "FPGA (VU13P-class spot) [est]");
-    assert_rel_close(p[2].gh_per_sec, 18.0, "p[2].gh_per_sec");
-    assert_rel_close(p[2].watts, 225.0, "p[2].watts");
+    assert_rel_close(p[2].gh_per_sec, 12.0, "p[2].gh_per_sec");
+    assert_rel_close(p[2].watts, 300.0, "p[2].watts");
     assert_rel_close(
         p[2].spot_rental_usd_per_hr.expect("p[2] rental"),
         1.5,
@@ -473,15 +478,15 @@ fn evaluate_attack_cost_spot_liquidity_boundary_and_hardware_modes() {
 #[test]
 fn combined_rental_fills_cheapest_class_first() {
     // Source: hand arithmetic on the documented rental inputs.
-    // Pool: 150_000*2.5 + 100_000*4.5 + 25_000*18 = 375_000 + 450_000 + 450_000
-    //     = 1_275_000 GH/s = 1.275 PH/s.
-    // USD per GH/s-hour: FPGA 1.50/18 = 1/12, RTX 4090 0.40/2.5 = 4/25, H100 2.00/4.5 = 4/9.
-    // The pool matches 1.275 / (1/140) = 178.5 MW of GPUs and 1.275 / (9/4) = 17/30 MW of ASICs.
+    // Pool: 150_000*2.5 + 100_000*4.5 + 25_000*12 = 375_000 + 450_000 + 300_000
+    //     = 1_125_000 GH/s = 1.125 PH/s.
+    // USD per GH/s-hour: FPGA 1.50/12 = 1/8, RTX 4090 0.40/2.5 = 4/25, H100 2.00/4.5 = 4/9.
+    // The pool matches 1.125 / (1/140) = 157.5 MW of GPUs and 1.125 / (9/4) = 1/2 MW of ASICs.
     let rows = run_combined_rental(&reference_profiles(), 120.0);
     assert_eq!(rows.len(), 6);
     for (i, r) in rows.iter().enumerate() {
-        assert_rel_close(r.pool_ph_per_sec, 1.275, &format!("combined[{i}].pool"));
-        let matches_mw = if i < 3 { 178.5 } else { 17.0 / 30.0 };
+        assert_rel_close(r.pool_ph_per_sec, 1.125, &format!("combined[{i}].pool"));
+        let matches_mw = if i < 3 { 157.5 } else { 0.5 };
         assert_rel_close(
             r.pool_matches_mw,
             matches_mw,
@@ -497,23 +502,24 @@ fn combined_rental_fills_cheapest_class_first() {
         );
     }
 
-    // Cold-start 1 MW: 50_000/7 GH/s fits in FPGAs alone: 25_000/63 units, 12_500/21 USD/h.
-    assert_rel_close(rows[0].rented_units[0].1, 25000.0 / 63.0, "1 MW FPGAs");
+    // Cold-start 1 MW: 50_000/7 GH/s fits in FPGAs alone: 12_500/21 units, 6_250/7 USD/h.
+    assert_rel_close(rows[0].rented_units[0].1, 12500.0 / 21.0, "1 MW FPGAs");
     assert_eq!(rows[0].rented_units[1].1, 0.0);
-    assert_rel_close(rows[0].one_hour_opex_usd, 12500.0 / 21.0, "1 MW 1h");
+    assert_rel_close(rows[0].one_hour_opex_usd, 6250.0 / 7.0, "1 MW 1h");
 
     // Cold-start 100 MW: 5_000_000/7 GH/s. No single class is large enough, but together they are:
-    //   all 25_000 FPGAs (450_000 GH/s, 37_500 USD/h), then
-    //   5_000_000/7 - 450_000 = 1_850_000/7 GH/s from 740_000/7 RTX 4090s (296_000/7 USD/h).
-    //   1h = 37_500 + 296_000/7 = 558_500/7, 6b = 111_700/7, 24h = 13_404_000/7.
+    //   all 25_000 FPGAs (300_000 GH/s, 37_500 USD/h), all 150_000 RTX 4090s (375_000 GH/s,
+    //   60_000 USD/h), then 5_000_000/7 - 675_000 = 275_000/7 GH/s from 550_000/63 H100s
+    //   (1_100_000/63 USD/h).
+    //   1h = 97_500 + 1_100_000/63 = 7_242_500/63, 6b = 1_448_500/63, 24h = 57_940_000/21.
     let big = &rows[2];
     assert_eq!(big.feasibility, SpotFeasibility::Feasible);
     assert_rel_close(big.rented_units[0].1, 25000.0, "100 MW FPGAs");
-    assert_rel_close(big.rented_units[1].1, 740000.0 / 7.0, "100 MW RTX 4090s");
-    assert_eq!(big.rented_units[2].1, 0.0);
-    assert_rel_close(big.one_hour_opex_usd, 558500.0 / 7.0, "100 MW 1h");
-    assert_rel_close(big.six_block_opex_usd, 111700.0 / 7.0, "100 MW 6b");
-    assert_rel_close(big.day_opex_usd, 13404000.0 / 7.0, "100 MW 24h");
+    assert_rel_close(big.rented_units[1].1, 150000.0, "100 MW RTX 4090s");
+    assert_rel_close(big.rented_units[2].1, 550000.0 / 63.0, "100 MW H100s");
+    assert_rel_close(big.one_hour_opex_usd, 7242500.0 / 63.0, "100 MW 1h");
+    assert_rel_close(big.six_block_opex_usd, 1448500.0 / 63.0, "100 MW 6b");
+    assert_rel_close(big.day_opex_usd, 57940000.0 / 21.0, "100 MW 24h");
     assert!(run_a1_matrices(120.0, 0.05)[6..9]
         .iter()
         .all(|r| r.feasibility == SpotFeasibility::ExceedsSpotLiquidity));
@@ -586,18 +592,18 @@ fn run_a1_matrices_matches_exact_fraction_table() {
     //        6b=1_600/7, 1h=8_000/7, 24h=192_000/7, sunk=0, tot1h=8_000/7
     //   [1]  1 MW vs H100:     ph=1/140, units=100_000/63 <= 100_000 (Feasible),
     //        6b=40_000/63, 1h=200_000/63, 24h=1_600_000/21, sunk=0, tot1h=200_000/63
-    //   [2]  1 MW vs VU13P:    ph=1/140, units=25_000/63 <= 25_000 (Feasible),
-    //        6b=2_500/21, 1h=12_500/21, 24h=100_000/7, sunk=0, tot1h=12_500/21
-    //   [3..5]   10 MW: 10x units & OPEX (all Feasible: 28_571.4 < 150k, 15_873.0 < 100k, 3_968.3 < 25k)
-    //   [6..8]  100 MW: 100x units & OPEX (all ExceedsSpotLiquidity: 285_714.3 > 150k, 158_730.2 > 100k, 39_682.5 > 25k)
+    //   [2]  1 MW vs VU13P:    ph=1/140, units=12_500/21 <= 25_000 (Feasible),
+    //        6b=1_250/7, 1h=6_250/7, 24h=150_000/7, sunk=0, tot1h=6_250/7
+    //   [3..5]   10 MW: 10x units & OPEX (all Feasible: 28_571.4 < 150k, 15_873.0 < 100k, 5_952.4 < 25k)
+    //   [6..8]  100 MW: 100x units & OPEX (all ExceedsSpotLiquidity: 285_714.3 > 150k, 158_730.2 > 100k, 59_523.8 > 25k)
     //
     // Mature (`Honest = ASIC`: 900 GH/s, 400 W => 900/400 = 9/4 PH/s per MW):
     //   [9]  1 MW vs RTX 4090: ph=9/4, units=900_000 > 150_000 (ExceedsSpotLiquidity),
     //        6b=72_000, 1h=360_000, 24h=8_640_000, sunk=0, tot1h=360_000
     //   [10] 1 MW vs H100:     ph=9/4, units=500_000 > 100_000 (ExceedsSpotLiquidity),
     //        6b=200_000, 1h=1_000_000, 24h=24_000_000, sunk=0, tot1h=1_000_000
-    //   [11] 1 MW vs VU13P:    ph=9/4, units=125_000 > 25_000 (ExceedsSpotLiquidity),
-    //        6b=37_500, 1h=187_500, 24h=4_500_000, sunk=0, tot1h=187_500
+    //   [11] 1 MW vs VU13P:    ph=9/4, units=187_500 > 25_000 (ExceedsSpotLiquidity),
+    //        6b=56_250, 1h=281_250, 24h=6_750_000, sunk=0, tot1h=281_250
     //   [12] 1 MW vs ASIC:     ph=9/4, units=2_500 (Feasible, owned),
     //        hourly_unit=(400/1000)*(1/20)=1/50 => 1h=50, 6b=10, 24h=1_200,
     //        sunk=2_500*1_431=3_577_500, tot1h=3_577_550
@@ -662,13 +668,13 @@ fn run_a1_matrices_matches_exact_fraction_table() {
             GPU,
             1.0 / 140.0,
             FPGA,
-            25000.0 / 63.0,
+            12500.0 / 21.0,
             SpotFeasibility::Feasible,
-            2500.0 / 21.0,
-            12500.0 / 21.0,
-            100000.0 / 7.0,
+            1250.0 / 7.0,
+            6250.0 / 7.0,
+            150000.0 / 7.0,
             0.0,
-            12500.0 / 21.0,
+            6250.0 / 7.0,
         ),
         (
             COLD,
@@ -704,13 +710,13 @@ fn run_a1_matrices_matches_exact_fraction_table() {
             GPU,
             1.0 / 14.0,
             FPGA,
-            250000.0 / 63.0,
+            125000.0 / 21.0,
             SpotFeasibility::Feasible,
-            25000.0 / 21.0,
-            125000.0 / 21.0,
-            1000000.0 / 7.0,
+            12500.0 / 7.0,
+            62500.0 / 7.0,
+            1500000.0 / 7.0,
             0.0,
-            125000.0 / 21.0,
+            62500.0 / 7.0,
         ),
         (
             COLD,
@@ -746,13 +752,13 @@ fn run_a1_matrices_matches_exact_fraction_table() {
             GPU,
             5.0 / 7.0,
             FPGA,
-            2500000.0 / 63.0,
+            1250000.0 / 21.0,
             SpotFeasibility::ExceedsSpotLiquidity,
-            250000.0 / 21.0,
-            1250000.0 / 21.0,
-            10000000.0 / 7.0,
+            125000.0 / 7.0,
+            625000.0 / 7.0,
+            15000000.0 / 7.0,
             0.0,
-            1250000.0 / 21.0,
+            625000.0 / 7.0,
         ),
         (
             MATURE,
@@ -788,13 +794,13 @@ fn run_a1_matrices_matches_exact_fraction_table() {
             ASIC,
             2.25,
             FPGA,
-            125000.0,
+            187500.0,
             SpotFeasibility::ExceedsSpotLiquidity,
-            37500.0,
-            187500.0,
-            4500000.0,
+            56250.0,
+            281250.0,
+            6750000.0,
             0.0,
-            187500.0,
+            281250.0,
         ),
         (
             MATURE,
@@ -844,13 +850,13 @@ fn run_a1_matrices_matches_exact_fraction_table() {
             ASIC,
             22.5,
             FPGA,
-            1250000.0,
+            1875000.0,
             SpotFeasibility::ExceedsSpotLiquidity,
-            375000.0,
-            1875000.0,
-            45000000.0,
+            562500.0,
+            2812500.0,
+            67500000.0,
             0.0,
-            1875000.0,
+            2812500.0,
         ),
         (
             MATURE,
@@ -900,13 +906,13 @@ fn run_a1_matrices_matches_exact_fraction_table() {
             ASIC,
             225.0,
             FPGA,
-            12500000.0,
+            18750000.0,
             SpotFeasibility::ExceedsSpotLiquidity,
-            3750000.0,
-            18750000.0,
-            450000000.0,
+            5625000.0,
+            28125000.0,
+            675000000.0,
             0.0,
-            18750000.0,
+            28125000.0,
         ),
         (
             MATURE,

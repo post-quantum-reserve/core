@@ -109,6 +109,23 @@ pub struct AlgoSharingRow {
 /// Both boxes are the vendor's first miner for that hash. With the later Bitmain AL1 (15.6 TH/s at
 /// 3,510 W) for the BLAKE3 part the result is 3.06 GH/J, so 2.25 is the low end of this method.
 /// Adding two whole machines ignores any saving from sharing one chip.
+///
+/// **FPGA row.** Derived in the same way from published rates of FPGA miners for other coins (read
+/// 2026-12-25), not measured on `pow_hash`:
+/// - Keccak-f\[1600\]: Osprey E200 (VU13P), 13.92 GH/s at 420 W on Tari's SHA3x, so 41.76 G
+///   permutations per second and 10.06 nJ each (<https://minerstat.com/hardware/osprey-e200-vu13p>).
+/// - BLAKE3: Osprey E300 (three VU35P), 19.1 GH/s at 644 W on Alephium, so 133.7 G compressions per
+///   second and 4.82 nJ each
+///   (<https://www.nicehash.com/profitability-calculator/osprey-electronics-e300-vu35p>).
+///
+/// One PoW hash takes `3 * 4.82 + 10.06 = 24.5` nJ, or 0.041 GH/J. The E200 is taken as two VU13P,
+/// because one chip could not reach twice the SHA3x rate per LUT of the other Osprey boxes. A
+/// VU13P (1,728K LUTs) then does 20.88 G permutations or, scaled from the VU35P (872K LUTs), 88.3 G
+/// compressions per second, and `1 / (1/20.88 + 3/88.3) = 12.2` GH/s at 299 W. The row rounds this.
+///
+/// These boxes run below the normal core voltage of 0.85 V and are well tuned, so the row is a high
+/// estimate per watt. Post-layout energy figures at normal voltage (Sugier, IJET 72(3), 2026,
+/// <https://doi.org/10.24425/ijet.2026.1716>) give 66 to 80 nJ per hash, about 0.01 GH/J for a board.
 pub fn reference_profiles() -> [HardwareProfile; 4] {
     [
         HardwareProfile {
@@ -131,8 +148,8 @@ pub fn reference_profiles() -> [HardwareProfile; 4] {
         },
         HardwareProfile {
             name: "FPGA (VU13P-class spot) [est]",
-            gh_per_sec: 18.0,
-            watts: 225.0,
+            gh_per_sec: 12.0,
+            watts: 300.0,
             spot_rental_usd_per_hr: Some(1.50),
             max_rentable_units: Some(25_000.0),
             unit_capex_usd: 5_000.0,
