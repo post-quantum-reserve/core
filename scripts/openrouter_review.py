@@ -76,6 +76,7 @@ MAX_LOOKUP_PROMPT_TOKENS = 700_000  # of a 1M context that must still hold the a
 MAX_CALLS_PER_ROUND = 8
 MAX_RESULT_CHARS = 60_000
 MAX_MATCHES = 100
+MAX_ARGUMENT_CHARS = 1000
 GITHUB_BODY_LIMIT = 65000
 # Exit status of `disclosures` when a pass from the family could not count.
 CANNOT_COUNT_EXIT = 3
@@ -514,6 +515,8 @@ def look_up(head: str, call: dict) -> str:
     required = "path" if name == "read_file" else "text"
     if required not in args or any(k not in allowed[name] or type(v) is not allowed[name][k] for k, v in args.items()):
         return f"Wrong arguments. {name} takes {', '.join(f'{k} ({t.__name__})' for k, t in allowed[name].items())}."
+    if any(isinstance(v, str) and len(v) > MAX_ARGUMENT_CHARS for v in args.values()):
+        return f"Argument too long: at most {MAX_ARGUMENT_CHARS} characters."
     print(f"Lookup: {name} {json.dumps(args)[:300]}", flush=True)
     return (read_file if name == "read_file" else search)(head, **args)
 

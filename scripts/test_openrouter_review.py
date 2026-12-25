@@ -525,6 +525,11 @@ class LookupTests(unittest.TestCase):
         with mock.patch.object(ds, "MAX_MATCHES", 1):
             self.assertEqual(self.call("search", text="needle"), "other.md:1:needle\n[3 matches, first 1 shown]")
 
+    def test_an_oversized_argument_is_answered(self):
+        # DeepSeek pass on 4db380b: over 128 KiB, Linux refuses to start git (E2BIG).
+        for args in ({"text": "a" * 200_000}, {"text": "a", "path": "b" * 200_000}):
+            self.assertIn("too long", self.call("search", **args))
+
     def test_bad_calls_are_answered(self):
         for function in ({"name": "run", "arguments": "{}"}, {"name": "read_file", "arguments": "{"},
                          {"name": "read_file", "arguments": "[]"}, {"name": "read_file", "arguments": "{}"},
