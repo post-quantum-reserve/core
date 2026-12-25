@@ -4,7 +4,7 @@ All technical architecture decisions for our post-quantum Store of Value L1 are 
 
 All proposals MUST comply with [`CONSTITUTION.md`](../CONSTITUTION.md) and [`INCENTIVES.md`](../INCENTIVES.md).
 
-See [`ARCHITECTURE.md`](../ARCHITECTURE.md) and [`rfcs/specs/wave2-tier1-consensus.md`](./specs/wave2-tier1-consensus.md) for the ratified Testnet v0 Tier-1 baseline, adversary model, and rejected alternatives; pre-Mainnet gates (`#126`, `#65`/`#85`, spend templates `0x01..0x03`, and `#95`/`#132`) remain open below.
+See [`ARCHITECTURE.md`](../ARCHITECTURE.md) and [`rfcs/specs/wave2-tier1-consensus.md`](./specs/wave2-tier1-consensus.md) for the ratified Testnet v0 Tier-1 baseline, adversary model, and rejected alternatives; pre-Mainnet gates (`#126`, `#65`/`#85`, spend templates `0x01` and `0x03`, and `#95`/`#132`) remain open below.
 
 RFCs explain the design and record its reasons. They are not the specification: the rules are in the wave 2 file and the locked Lean statements, and no RFC is in the specification manifest (wave 2 §6.1).
 
