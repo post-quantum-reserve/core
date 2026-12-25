@@ -171,7 +171,8 @@ mod kani_proofs {
     }
 
     /// `CompressCanonicalStmt` of `AsertSpec.lean`: in range, `compress` gives the greatest
-    /// canonical target that is not above its input.
+    /// canonical target that is not above its input. `expand` calls `compress`, so this also needs
+    /// `expand_accepts_exactly_canonical_n_bits`.
     #[kani::proof]
     #[kani::unwind(36)]
     fn compress_is_the_greatest_canonical_target_not_above() {
@@ -297,7 +298,9 @@ mod kani_proofs {
             (229, 100_000, 97_872),
         ] {
             FACTOR.store(factor, Relaxed);
-            let next = asert_next_target(&anchor, 0, q * 172_800 + r);
+            // 2^33 blocks, on time but for the drift.
+            let time = 120 * (1i64 << 33) + q * 172_800 + r;
+            let next = asert_next_target(&anchor, 1 << 33, time);
             assert!(FACTOR.load(Relaxed) == 0, "the anchor was never scaled");
             let part =
                 |i: usize| PRODUCT[i].load(Relaxed) >> 16 | PRODUCT[i + 1].load(Relaxed) << 48;
