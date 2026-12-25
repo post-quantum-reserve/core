@@ -18,7 +18,7 @@ Maintainers may mine after launch, with public software and on the same terms as
 
 ## Where things stand
 
-The [reference GPU kernel](../hardware/gpu/README.md) is not a full miner, and its speed has not been measured on a graphics card. Its README lists the speed-ups it still lacks. The open chip and FPGA designs in #95 are not built.
+The [reference GPU kernel](../hardware/gpu/README.md) is not a full miner, and its speed has not been measured on a graphics card. Its README lists the speed-ups it still lacks. The [open FPGA design](../hardware/fpga/README.md) has only run in simulators, and has not been measured on a card. The open chip design in #95 is not built.
 
 ## What this does not do
 
