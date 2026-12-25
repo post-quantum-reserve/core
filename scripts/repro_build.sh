@@ -49,18 +49,26 @@ export GIT_NO_REPLACE_OBJECTS=1
 dirty="$(git -C "$root" status --porcelain --untracked-files=no)" || die "git cannot read $root"
 [ -z "$dirty" ] || die "commit or stash local changes first: the build copies tracked files at HEAD"
 tree="$(git -C "$root" rev-parse 'HEAD^{tree}')" || die "no commit to build"
+# This script and the compiler's version are read from the working tree, where git can hide a change:
+# assume-unchanged, or a filter that an untracked .gitattributes names. So compare their raw bytes.
+for file in scripts/repro_build.sh scripts/release-toolchain.env; do
+  [ "$(git -C "$root" hash-object --no-filters "$file")" = "$(git -C "$root" rev-parse "HEAD:$file")" ] \
+    || die "$file differs from the commit's: look for git settings that hide or make local changes"
+done
 . "$root/scripts/release-toolchain.env"
 RUST_VERSION="$RUST_VERSION-$RUST_HOST"
 
 # Fixed epoch: the commit's timestamp, so build scripts that read it agree.
-SOURCE_DATE_EPOCH="$(git -C "$root" log -1 --format=%ct)" || die "no commit to build"
+SOURCE_DATE_EPOCH="$(git -C "$root" -c log.showSignature=false log -1 --format=%ct)" || die "no commit to build"
 export SOURCE_DATE_EPOCH LC_ALL=C TZ=UTC
 
 rustup toolchain install "$RUST_VERSION" --profile minimal --no-self-update --target "$RUST_TARGET" >&2 \
   || die "cannot install Rust $RUST_VERSION for $RUST_TARGET"
 
 sysroot="$(rustc "+$RUST_VERSION" --print sysroot)" || die "rustc does not run"
-commit="$(rustc "+$RUST_VERSION" -vV | sed -n 's/^commit-hash: //p')" || die "rustc does not run"
+# cargo runs the first rustc in PATH, which may be a wrapper that adds flags. Name the toolchain's own.
+export RUSTC="$sysroot/bin/rustc"
+commit="$("$RUSTC" -vV | sed -n 's/^commit-hash: //p')" || die "rustc does not run"
 
 work="$(mktemp -d)" || die "cannot create a temporary folder"
 trap 'rm -rf "$work"' EXIT
@@ -122,7 +130,7 @@ build() {
 a="$(build a)" || exit 2
 b="$(build b/deeper)" || exit 2
 echo "commit:    $(git -C "$root" rev-parse HEAD)"
-echo "toolchain: $(rustc "+$RUST_VERSION" --version) for $RUST_TARGET"
+echo "toolchain: $("$RUSTC" --version) for $RUST_TARGET"
 echo "build a:   $a"
 echo "build b:   $b"
 if [ "$a" = "$b" ]; then

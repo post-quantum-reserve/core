@@ -846,25 +846,46 @@ fn set_rule_tightening_offline_delayed_loosening_remove_payee_and_window_collisi
         "own_script"
     );
 
-    // Conversely, enroll owner external index `45` (outside window 30), then attempt
-    // to widen `external_window=50`: `set-rule` must REJECT (`own_script`) instead of
-    // queueing a poisoning window widening!
+    // #559: an own address outside every window in force or pending is refused too,
+    // up to index 999 on a chain without history.
+    for (chain, index) in [
+        (Chain::External, 45),
+        (Chain::External, 999),
+        (Chain::Internal, 20),
+        (Chain::Internal, 999),
+    ] {
+        let own = enrollment.derive(chain, index).expect("own key");
+        let own_addr = encode_script_address(Network::Regtest, &own.script).expect("own address");
+        for args in [
+            vec!["add-payee", "--name", "far_self"],
+            vec!["add-payee-address", "--name", "payee"],
+        ] {
+            let mut args = args;
+            args.extend(["--context", ctx_s, "--state", st_s, "--address", &own_addr]);
+            args.extend(["--method", "scanned", "--json"]);
+            let (code, out_json, err) = run_cli(&args);
+            assert_eq!(code, 4, "{chain:?} {index}: {err}");
+            assert_eq!(
+                serde_json::from_str::<Value>(&out_json).expect("json")["reason"],
+                "own_script"
+            );
+        }
+    }
+
+    // A state from an older version can hold owner external index `45` (outside
+    // window 30) as a payee: widening `external_window=50` must then REJECT
+    // (`own_script`) instead of queueing a poisoning window widening!
     let own_ext_45 = enrollment.derive(Chain::External, 45).expect("0/45");
-    let own_addr_45 = encode_script_address(Network::Regtest, &own_ext_45.script).expect("addr 45");
-    let (code, _, err) = run_cli(&[
-        "add-payee",
-        "--context",
-        ctx_s,
-        "--state",
-        st_s,
-        "--name",
-        "far_index_45",
-        "--address",
-        &own_addr_45,
-        "--method",
-        "scanned",
-    ]);
-    assert_eq!(code, 0, "index 45 is outside window 30: {err}");
+    let mut old: Value =
+        serde_json::from_slice(&std::fs::read(st_s).expect("read state")).expect("state json");
+    let payees = old["payees"].as_array_mut().expect("payees");
+    let mut far = payees[0].clone();
+    far["name"] = json!("far_index_45");
+    let first = far["addresses"][0].clone();
+    far["addresses"] = json!([first]);
+    far["addresses"][0]["script"] = json!(hex_encode(&own_ext_45.script));
+    payees.push(far);
+    std::fs::write(st_s, serde_json::to_vec(&old).expect("state")).expect("write state");
 
     let (code, out_json, _) = run_cli(&[
         "set-rule",

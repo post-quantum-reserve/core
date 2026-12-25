@@ -14,6 +14,7 @@ on:
       - 'Cargo.lock'
       - 'Cargo.toml'
       - '.github/workflows/aegis-trezor-emulator.yml'
+      - '.github/workflows/aegis-inputs.yml'
   workflow_dispatch:
 
 permissions:
@@ -25,8 +26,14 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  inputs:
+    name: Inputs
+    uses: ./.github/workflows/aegis-inputs.yml
+
   emulator:
     name: ${{ matrix.model }} ${{ matrix.firmware }}
+    needs: inputs
+    if: needs.inputs.outputs.run == 'true'
     # The newest emulators need SDL 3, which Ubuntu 24.04 does not have.
     runs-on: ubuntu-26.04
     timeout-minutes: 30

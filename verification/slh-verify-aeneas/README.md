@@ -29,7 +29,7 @@ export PATH=/tmp/rules-tools/bin:$PATH
 ./check.sh
 ```
 
-The first run compiles Mathlib and Aeneas, 12 to 28 minutes on 4 cores. Later runs take about a minute. After any change to `lib.rs`, run `./check.sh --bless` and commit the new `Generated.lean`.
+The first run compiles Mathlib and Aeneas, 12 to 28 minutes on 4 cores. Later runs take about a minute. After any change to `lib.rs` or `hashes.rs`, run `./check.sh --bless` and commit the new `Generated.lean`.
 
 ## What this does not show
 

@@ -35,6 +35,7 @@ use aegis_check::rules::{
 use aegis_check::signed::{check_signed_with_history, unsigned_tx, Approved, SignedFinding, SignedNonce};
 use aegis_check::state::{
     ApprovalRecord, Confirmed, Error as StateError, External, Method, Setting, State, Status, Store,
+    LOOSEN_DELAY,
 };
 use aegis_check::summary::{summarize, Role, Summary};
 use aegis_check::time::Clocks;
@@ -46,7 +47,7 @@ use std::borrow::Cow;
 use serde_json::{json, Value};
 
 use crate::codec::{
-    self, config_decode, config_encode, hex, ledger_backup, ledger_decode, ledger_encode, ledger_public_keys, ledger_signed_nonces, network_name,
+    self, config_decode, config_encode, hex, ledger_backup, ledger_decode, ledger_encode, ledger_latest_seen, ledger_public_keys, ledger_signed_nonces, network_name,
     txid_display, txid_parse, BackupMethod, BackupRecord, BriefLine, ChainInput, Config, EnrollRecord, Extra, R,
 };
 use crate::describe;
@@ -103,6 +104,12 @@ pub struct App {
     /// The nonce of every signature that passed the check (§5.4 step 6),
     /// oldest first and kept for good, also when another account is enrolled.
     pub signed_nonces: Vec<SignedNonce>,
+    /// The latest time an imported chain snapshot has proved to this phone
+    /// (§3.1), kept for good, also over Start over and another account. No
+    /// record may be dated before it. It is the earlier of the snapshot's
+    /// median time past and the phone clock of its sync, so that a server's
+    /// blocks from the future alone cannot push it past the present.
+    pub latest_seen: u64,
     /// The account QR being scanned, for enrollment or the backup check, as
     /// far as it has been read.
     backup_scan: AccountScanner,
@@ -122,6 +129,9 @@ struct Commit<'a, S: Sink> {
     backup: Option<BackupRecord>,
     public_keys: &'a [Bytes],
     signed_nonces: &'a [SignedNonce],
+    latest_seen: u64,
+    /// The state before this change: what is not in it is a new record.
+    before: &'a State,
     saved: &'a Config,
     saved_bytes: &'a [u8],
     /// The rules' clock of this write, `min(now, mtp)`; 0 for a write made
@@ -134,9 +144,36 @@ struct Commit<'a, S: Sink> {
     ok: bool,
 }
 
+/// Why a [`Commit`] wrote nothing.
+#[derive(Debug)]
+enum SaveError {
+    /// A new record is dated before [`App::latest_seen`], given here.
+    Backdated(u64),
+    Sink(String),
+}
+
+impl From<String> for SaveError {
+    fn from(e: String) -> Self {
+        SaveError::Sink(e)
+    }
+}
+
+/// Whether `next` holds an approval, a payee address or a pending loosening
+/// that `before` does not and that is dated before `seen`. It reads the dates
+/// about to be stored, so no way of making a record can skip it.
+fn backdated(before: &State, next: &State, seen: u64) -> bool {
+    let known = |script: &Bytes| before.payees.iter().flat_map(|e| &e.addresses).any(|a| a.script == *script);
+    next.approvals.iter().any(|a| a.confirmed_at < seen && before.approval(&a.txid).is_none())
+        || next.payees.iter().flat_map(|e| &e.addresses).any(|a| a.added_at < seen && !known(&a.script))
+        || next.pending.iter().any(|p| p.0 < seen.saturating_add(LOOSEN_DELAY) && !before.pending.contains(p))
+}
+
 impl<S: Sink> Store for Commit<'_, S> {
-    type Error = String;
-    fn commit(&mut self, s: &State) -> Result<(), String> {
+    type Error = SaveError;
+    fn commit(&mut self, s: &State) -> Result<(), SaveError> {
+        if backdated(self.before, s, self.latest_seen) {
+            return Err(SaveError::Backdated(self.latest_seen));
+        }
         let cfg = Config::of(self.enroll, s);
         // Not an owner write: the saved config with some of its pending
         // loosenings settled, in order of their due times. Each was
@@ -167,7 +204,7 @@ impl<S: Sink> Store for Commit<'_, S> {
             .filter(|e| s.approval(&e.txid).is_some())
             .cloned()
             .collect();
-        let ledger = ledger_encode(&s.approvals, &s.spent, &s.given_out, &extras, self.backup.as_ref(), self.public_keys, self.signed_nonces);
+        let ledger = ledger_encode(&s.approvals, &s.spent, &s.given_out, &extras, self.backup.as_ref(), self.public_keys, self.signed_nonces, self.latest_seen);
         if unchanged {
             self.sink.write(self.saved_bytes, false, &ledger)?;
         } else {
@@ -180,7 +217,7 @@ impl<S: Sink> Store for Commit<'_, S> {
     }
 }
 
-fn state_err<E: core::fmt::Debug>(e: StateError<E>, n: Network) -> Value {
+fn state_err(e: StateError<SaveError>, n: Network) -> Value {
     match e {
         StateError::NotApprovable(d, fs) => json!({
             "result": "refused",
@@ -188,7 +225,13 @@ fn state_err<E: core::fmt::Debug>(e: StateError<E>, n: Network) -> Value {
             "tampering": fs.iter().any(Finding::is_tampering),
             "findings": fs.iter().map(|f| describe::finding(f, n)).collect::<Vec<_>>(),
         }),
-        StateError::Store(e) => json!({"result": "error", "error": format!("Not saved: {e:?}")}),
+        StateError::Store(SaveError::Backdated(seen)) => json!({
+            "result": "error",
+            "error": "ClockBehind",
+            "message": describe::clock_behind(seen),
+            "latest_seen": seen,
+        }),
+        StateError::Store(SaveError::Sink(e)) => json!({"result": "error", "error": format!("Not saved: {e:?}")}),
         StateError::TooEarly { release_at } => {
             json!({"result": "too_early", "release_at": release_at})
         }
@@ -670,6 +713,7 @@ impl App {
         let backup = ledger.map(ledger_backup).transpose()?.flatten();
         let public_keys = ledger.map(ledger_public_keys).transpose()?.unwrap_or_default();
         let signed_nonces = ledger.map(ledger_signed_nonces).transpose()?.unwrap_or_default();
+        let latest_seen = ledger.map(ledger_latest_seen).transpose()?.unwrap_or_default();
         let enrollment = saved
             .enroll
             .as_ref()
@@ -690,6 +734,7 @@ impl App {
             backup,
             public_keys,
             signed_nonces,
+            latest_seen,
             backup_scan: AccountScanner::new(),
             backup_text: BbqrDecoder::for_text(),
             saved,
@@ -721,6 +766,8 @@ impl App {
             backup: self.backup,
             public_keys: &self.public_keys,
             signed_nonces: &self.signed_nonces,
+            latest_seen: self.latest_seen,
+            before: &self.state,
             saved: &self.saved,
             saved_bytes: &self.saved_bytes,
             rule_now,
@@ -746,41 +793,53 @@ impl App {
 
     /// Save the initial enrollment.
     fn rewrite<S: Sink>(&mut self, sink: &mut S, extras: Vec<Extra>) -> R<()> {
-        self.with_store(sink, 0, extras, |st, c| c.commit(st))
+        self.with_store(sink, 0, extras, |st, c| c.commit(st)).map_err(|e| match e {
+            SaveError::Sink(e) => e,
+            // This write changes no state, so it holds no new record.
+            SaveError::Backdated(_) => "ClockBehind".into(),
+        })
     }
 
     /// Record an imported chain snapshot's spends at once, so the ledger
     /// (rollback-protected by the Vault) keeps them even if an older sealed
-    /// chain copy is put back later. Nothing to record before enrollment.
+    /// chain copy is put back later. Also record the time the snapshot proves
+    /// ([`App::latest_seen`]). Nothing to record before enrollment.
     pub fn observe_chain<S: Sink>(&mut self, sink: &mut S, chain: &ChainInput, now: u64) -> Value {
         if self.enrollment.is_none() {
             return json!({"result": "ok"});
         }
-        match self.observe(sink, chain, now) {
-            Ok(()) => json!({"result": "ok"}),
-            Err(e) => e,
+        let seen = self.latest_seen;
+        // The phone clock of the sync counts, not today's: the snapshot may be
+        // an older one that was not recorded, with the clock moved since.
+        self.latest_seen = seen.max(chain.clock.min(chain.chain.mtp));
+        let r = self.observe(sink, chain, now, self.latest_seen > seen);
+        if let Err(e) = r {
+            self.latest_seen = seen;
+            return e;
         }
+        json!({"result": "ok"})
     }
 
     /// Record the chain's spends of approved inputs (§5.5) before acting on
     /// approvals, so a payment replaced or mined on chain cannot be shown again.
     /// Record the keys it shows to be public (§4.6) as well.
-    fn observe<S: Sink>(&mut self, sink: &mut S, chain: &ChainInput, now: u64) -> Result<(), Value> {
+    /// `later`: there is a new [`App::latest_seen`] to write as well.
+    fn observe<S: Sink>(&mut self, sink: &mut S, chain: &ChainInput, now: u64, later: bool) -> Result<(), Value> {
         let n = self.network();
         let had = self.public_keys.len();
         let known: BTreeSet<Bytes> = self.public_keys.iter().cloned().collect();
         let seen = self.snapshot(chain).iter().flat_map(keys_to_record).filter(|s| !known.contains(s)).collect::<Vec<_>>();
         self.public_keys.extend(seen);
         let keys = self.public_keys.len() > had;
-        if chain.spends.is_empty() && !keys {
+        if chain.spends.is_empty() && !keys && !later {
             return Ok(());
         }
         let extras = self.extras.clone();
         let (clocks, clock) = (Clocks::new(now, chain.chain.mtp), now.min(chain.chain.mtp));
-        // One write for both, also when no spend is new to the state.
+        // One write for all, also when no spend is new to the state.
         let r = self.with_store(sink, clock, extras, |st, c| {
             st.observe_spends(c, &chain.spends, clocks)?;
-            if keys && !c.ok {
+            if (keys || later) && !c.ok {
                 c.commit(st).map_err(StateError::Store)?;
             }
             Ok(())
@@ -852,6 +911,9 @@ impl App {
             .as_ref()
             .ok_or("Enroll an account first.")?;
         let account: Account = e.account(chain.highest_used, self.state.settled(Clocks::new(now, chain.chain.mtp)).window);
+        if let Some(name) = self.state.own_payee(&account) {
+            return Err(describe::own_payee(name));
+        }
         Ok(External {
             now,
             account,
@@ -866,8 +928,7 @@ impl App {
             .as_ref()
             .ok_or("Enroll an account first.")?;
         // Every index from zero up to the chain's highest used index plus the
-        // window, as at a check: a payee script is refused if it is any of the
-        // owner's own addresses the phone can derive (§4.2).
+        // window, as at a check.
         Ok(e.account(highest_used, self.state.settled(clocks).window))
     }
 
@@ -1452,7 +1513,7 @@ impl App {
         intended: Option<Intended>,
         action: Action<'_>,
     ) -> Value {
-        if let Err(v) = self.observe(sink, chain, now) {
+        if let Err(v) = self.observe(sink, chain, now, false) {
             return v;
         }
         self.submit(sink, psbt, chain, now, intended, action)
@@ -1557,7 +1618,7 @@ impl App {
         let Ok(txid) = txid_parse(id) else {
             return hold("Invalid payment ID.");
         };
-        if let Err(v) = self.observe(sink, chain, now) {
+        if let Err(v) = self.observe(sink, chain, now, false) {
             return v;
         }
         let expected = if action == Action::Release {
@@ -1710,7 +1771,7 @@ impl App {
                 let mut v = match &e {
                     StateError::NotApprovable(_, fs) => {
                         let fs = fs.clone();
-                        explain_shared_change(state_err::<String>(e, n), &ctx, &p, &fs, n)
+                        explain_shared_change(state_err(e, n), &ctx, &p, &fs, n)
                     }
                     _ => state_err(e, n),
                 };
@@ -1863,6 +1924,11 @@ impl App {
                 "{name} is already enrolled with a cooling-off of {hours} hours, which a new address uses too. \
                  Enter {hours} hours, or use another name for a longer one."
             )});
+        }
+        // Beyond the window in force too: a later payment or a wider window
+        // would reach the address (§4.2).
+        if self.enrollment.as_ref().is_some_and(|e| e.owns(&script, highest_used)) {
+            return state_err(StateError::OwnScript, n);
         }
         let clocks = Clocks::new(now, mtp);
         let r = self.with_store(sink, now.min(mtp), extras, |st, c| {
