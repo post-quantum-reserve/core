@@ -5,6 +5,7 @@ use core_types::codec::*;
 use core_types::Hash32;
 use node::p2p::budget::{Budgets, Ledger, MAX_REMEMBERED};
 use node::p2p::connection::{Closed, Connection, Event, Hold, Next, Wanted, MAX_QUEUED_BYTES};
+use node::p2p::finder::RETRY_AFTER;
 use node::p2p::frame::{magic, FrameHeader, HEADER_BYTES as FRAME_HEADER};
 use node::p2p::handshake::Side;
 use node::p2p::memory::{Memory, Pool};
@@ -771,6 +772,8 @@ fn connections_of_one_address_crowd_it() {
         let last = (0..50).map(|n| come(&mut ledger, one(), s(n * minutes * 60)));
         assert_eq!(last.last(), Some(crowding));
     }
+    // So a node does not crowd itself when it tries the same address again and again.
+    assert!(RETRY_AFTER >= s(16 * 60));
 }
 
 type Name = fn(u32) -> String;

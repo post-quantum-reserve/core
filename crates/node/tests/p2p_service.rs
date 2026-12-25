@@ -735,14 +735,20 @@ fn who_is_not_this_node() {
     raw.send(&Message::Ping(1));
     assert_eq!(raw.next(), Message::Pong(1));
     settle(&[&node]);
+    let mut chain = Chain::new(hash);
     let mut dial = || {
         // Without outbound peers, the node asks this one for headers.
         raw.catch_up();
         settle(&[&node]);
-        // Longer than the wait after a failed attempt.
-        time.pass(11 * MINUTE);
+        // The longest wait after a failed attempt.
+        time.pass(32 * MINUTE);
         // It has been silent for so long that the node would close the connection.
         raw.catch_up();
+        // Without a new block for so long, the node would only ask who comes next for headers.
+        chain.add(START, EASY, 1);
+        let block = chain.headers.last().unwrap().clone();
+        assert!(node.with_headers(|h| h.add_own(block)));
+        assert!(node.new_block(chain.tip()));
         node.network().tick();
         peer.set_nonblocking(true).unwrap();
         let accepted = (0..2_000).find_map(|_| {
@@ -796,7 +802,7 @@ fn places_become_free() {
     settle(&[&node]);
     drop(raw);
     wait(|| node.network().connections() == 0);
-    // It is tried again, but not before 10 minutes have passed.
+    // It is tried again, but not before 16 minutes have passed.
     step(&time, &[&node]);
     assert!(!was_dialled(&peer), "{address} was dialled too early");
     let again = std::thread::spawn(move || Raw::accept(&peer).shake(2));
@@ -1012,8 +1018,9 @@ fn hidden_blocks_change_a_peer() {
     wait(|| crowded.connections() == 10);
     settle(&[&crowded.node]);
 
-    // The other one no longer takes the temporary place, or there would be no room for this one.
-    time.pass(10 * MINUTE);
+    // The other one no longer takes the temporary place, or there would be no room for this one. It
+    // is the peer that left, and by now it may be tried again.
+    time.pass(32 * MINUTE);
     let mut next = crowded.dialled(11);
     next.answer_getheaders();
     assert!(next.is_closed());

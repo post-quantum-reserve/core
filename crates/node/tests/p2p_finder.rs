@@ -634,9 +634,10 @@ fn synced(key: u8, seeds: &str) -> Node {
 #[test]
 fn checks_come_at_random_times() {
     let (mut gaps, mut asked) = (Vec::new(), HashSet::new());
+    let seeds: HashSet<_> = (0..5).map(|n| v4(n, 1)).collect();
     for key in 0..20 {
         let mut node = synced(key, "abcde");
-        let mut last = T0;
+        let mut last = None;
         let mut now = 10 * SECOND;
         while gaps.len() < 20 * (usize::from(key) + 1) {
             now += 10 * SECOND;
@@ -646,14 +647,19 @@ fn checks_come_at_random_times() {
                 continue;
             };
             assert_eq!(kind, Outbound::Temporary);
-            asked.insert(addr);
             node.shake(id, at(now));
             node.check(id, Check::Nothing, at(now));
-            gaps.push(now - last);
-            last = now;
+            if seeds.contains(&addr) {
+                asked.insert(addr);
+                gaps.extend(last.map(|last| now - last));
+                last = Some(now);
+            } else {
+                // The node tried all of them at its start.
+                assert!(now < 32 * MINUTE && last.is_none(), "{now:?}");
+            }
         }
     }
-    assert_eq!(asked, (0..5).map(|n| v4(n, 1)).collect());
+    assert_eq!(asked, seeds);
     let (first, last) = (gaps.iter().min().unwrap(), gaps.iter().max().unwrap());
     assert!((10 * MINUTE..13 * MINUTE).contains(first), "{first:?}");
     assert!((107 * MINUTE..=110 * MINUTE).contains(last), "{last:?}");
@@ -845,10 +851,11 @@ fn a_peer_that_hides_blocks_loses_its_place() {
     assert!(random <= 3, "{random} of 30");
 }
 
-/// If somebody other than a seed answered, it may be one of those who hide blocks. So a seed is asked
-/// again after 10 minutes.
+/// If somebody other than a seed answered, it may be one of those who hide blocks. So the next check
+/// comes after 10 minutes, until a seed may be tried again.
 #[test]
 fn only_seeds_put_the_next_check_off() {
+    let mut rounds = BTreeSet::new();
     for key in 0..20 {
         let mut node = synced(key, "ab");
         let mut open = node.open.iter();
@@ -865,15 +872,25 @@ fn only_seeds_put_the_next_check_off() {
         let (id, addr, kind) = node.dial(at(now)).unwrap();
         assert_eq!(kind, Outbound::Temporary);
         assert_eq!(addr, known);
-        node.shake(id, at(now));
-        node.finder.new_block(at(now).unix, at(now));
-        node.check(id, Check::Nothing, at(now));
-        let next = now + 10 * MINUTE;
-        assert_eq!(node.dial(at(next - SECOND)), None);
-        let (_, addr, kind) = node.dial(at(next)).unwrap();
-        assert_eq!(kind, Outbound::Temporary);
-        assert!([v4(0, 1), v4(1, 1)].contains(&addr));
+        let (mut id, mut now) = (id, now);
+        for round in 1.. {
+            node.shake(id, at(now));
+            node.finder.new_block(at(now).unix, at(now));
+            node.check(id, Check::Nothing, at(now));
+            now += 10 * MINUTE;
+            assert_eq!(node.dial(at(now - SECOND)), None);
+            let (next, addr, kind) = node.dial(at(now)).unwrap();
+            assert_eq!(kind, Outbound::Temporary);
+            if [v4(0, 1), v4(1, 1)].contains(&addr) {
+                rounds.insert(round);
+                break;
+            }
+            assert!(round < 4);
+            id = next;
+        }
     }
+    // The seeds wait for 16 to 32 minutes, so it is the second check at the earliest.
+    assert_eq!(rounds.first(), Some(&2));
 }
 
 /// The first sync is behind anyway, so that proves nothing.
@@ -1076,13 +1093,31 @@ fn outbound_peers_never_share_a_group() {
     assert_eq!((all.len(), different.len()), (10, 10));
 }
 
+/// After 16 to 32 minutes, and nobody can tell when from the time before.
 #[test]
-fn an_address_is_not_retried_for_ten_minutes() {
-    let mut node = Node::new(with_seeds("a"));
-    let (id, addr, _) = node.dial(at(T0)).unwrap();
-    node.close(id, at(SECOND));
-    assert_eq!(node.dial(at(10 * MINUTE - SECOND)), None);
-    assert_eq!(node.dial(at(10 * MINUTE)).unwrap().1, addr);
+fn an_address_is_retried_at_a_random_time() {
+    let mut waits = Vec::new();
+    for key in 0..6 {
+        let finder = Finder::new(with_seeds("abcdefghijk"), hash, [key; 32], at(T0));
+        let mut node = Node::with(finder);
+        let mut last: HashMap<SocketAddr, Duration> = HashMap::new();
+        for now in (0..=64 * 6).map(|n| n * 10 * SECOND) {
+            while let Some((id, addr, _)) = node.dial(at(now)) {
+                node.close(id, at(now));
+                waits.extend(last.insert(addr, now).map(|last| now - last));
+            }
+        }
+        assert_eq!(last.len(), 11);
+    }
+    // Each of the 66 addresses twice, and some a third time.
+    assert!((132..198).contains(&waits.len()), "{}", waits.len());
+    let (first, last) = (waits.iter().min().unwrap(), waits.iter().max().unwrap());
+    assert!((16 * MINUTE..17 * MINUTE).contains(first), "{first:?}");
+    assert!((31 * MINUTE..=32 * MINUTE).contains(last), "{last:?}");
+    // 132 even draws from 96 steps of 10 seconds hit 96 * (1 - exp(-132 / 96)) = 72 of them on
+    // average. The first waits alone hit 48.
+    let different: HashSet<_> = waits.iter().collect();
+    assert!(different.len() > 60, "{}", different.len());
 }
 
 /// A network that refuses at once gets 11 attempts in 10 seconds, not a busy loop.
@@ -1279,7 +1314,7 @@ fn without_blocks_the_seeds_come_first() {
             .collect();
         assert_eq!(first, HashSet::from([v4(0, 1), v4(1, 1)]));
         // They also come first for a free place that is not the temporary one.
-        let later = at(43 * MINUTE);
+        let later = at(64 * MINUTE);
         let temporary = node.dial(later).unwrap();
         assert_eq!(temporary.2, Outbound::Temporary);
         let (id, addr, kind) = node.dial(later).unwrap();
@@ -1370,7 +1405,9 @@ fn table_parts_have_equal_chances() {
         let (first, ..) = node.fill(now)[0];
         node.close(first, now);
         node.tell(id, (0..500).map(|n| v4(100 + n, 1)));
-        let addr = node.dial(at(10 * MINUTE)).unwrap().1;
+        let later = at(32 * MINUTE);
+        node.finder.new_block(later.unix, later);
+        let addr = node.dial(later).unwrap().1;
         worked += u32::from(addr == v4(1, 1));
     }
     assert!((75..=125).contains(&worked), "{worked}");
@@ -1456,7 +1493,7 @@ fn block_only_peers_come_back_first() {
         again.iter().collect::<HashSet<_>>(),
         wanted.iter().collect()
     );
-    let (_, addr, kind) = node.dial(at(10 * MINUTE)).unwrap();
+    let (_, addr, kind) = node.dial(at(32 * MINUTE)).unwrap();
     assert_eq!(kind, Outbound::BlockOnly);
     assert!(wanted.contains(&addr));
 
@@ -1469,8 +1506,8 @@ fn block_only_peers_come_back_first() {
     node.finder.first_sync_done();
     node.fill(at(10 * SECOND));
     assert_eq!(node.count(Outbound::BlockOnly), 2);
-    node.finder.new_block(at(10 * MINUTE).unix, at(10 * MINUTE));
-    assert_eq!(node.dial(at(10 * MINUTE)), None);
+    node.fill(at(32 * MINUTE));
+    assert_eq!(node.count(Outbound::BlockOnly), 2);
 
     // If another peer works, a saved one that fails is given up.
     let mut node = restore();
@@ -1579,7 +1616,7 @@ fn last_seen_of_our_own_peers() {
 fn failures_count_only_with_another_peer() {
     let mut node = knows(1);
     for n in 0..5 {
-        let now = at(n * 10 * MINUTE);
+        let now = at(n * 32 * MINUTE);
         let (id, ..) = node.dial(now).unwrap();
         node.close(id, now);
     }
@@ -1591,7 +1628,7 @@ fn failures_count_only_with_another_peer() {
     let (id, addr, kind) = node.dial(now).unwrap();
     node.finder.connected(id, addr, Some(kind), &hello(1), now);
     for n in 0..3 {
-        let now = at(n * 10 * MINUTE);
+        let now = at(n * 32 * MINUTE);
         let (id, ..) = node.dial(now).unwrap();
         node.close(id, now);
     }
@@ -1624,7 +1661,7 @@ fn the_node_does_not_dial_itself() {
     let (id, addr, _) = node.dial(at(T0)).unwrap();
     node.finder.connected_to_self(addr);
     node.close(id, at(T0));
-    assert!(node.dial(at(10 * MINUTE)).is_some());
+    assert!(node.dial(at(32 * MINUTE)).is_some());
 }
 
 // ---------------------------------------------------------------- passing addresses on
