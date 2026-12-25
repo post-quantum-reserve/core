@@ -10,7 +10,8 @@
 # a static program linked only with files from that Rust toolchain: the usual
 # target takes start-up code from the machine's own C compiler, so two Linux
 # versions give different bytes. Needs rustup, git, and a C compiler for the
-# build scripts, which are not part of the result; on x86_64 Linux.
+# build scripts, which are not part of the result; on x86_64 Linux with glibc
+# (not Alpine). It downloads the crates anew on every run.
 #
 # Exit 0 when both builds are byte-identical, 1 when they differ, 2 on an error.
 # It changes nothing in the working tree; the copies live under a temporary
@@ -31,6 +32,7 @@ die() {
 dirty="$(git -C "$root" status --porcelain --untracked-files=no)" || die "git cannot read $root"
 [ -z "$dirty" ] || die "commit or stash local changes first: the build copies tracked files at HEAD"
 . "$root/scripts/release-toolchain.env"
+RUST_VERSION="$RUST_VERSION-$RUST_HOST"
 
 # Settings of the caller that would change the binary (as in aegis/android/build.sh).
 for name in $(compgen -e); do
@@ -48,28 +50,25 @@ export SOURCE_DATE_EPOCH LC_ALL=C TZ=UTC
 rustup toolchain install "$RUST_VERSION" --profile minimal --no-self-update --target "$RUST_TARGET" >&2 \
   || die "cannot install Rust $RUST_VERSION for $RUST_TARGET"
 
-# cargo must see the same spelling of its home as the remap flag, so resolve links.
-mkdir -p "${CARGO_HOME:-$HOME/.cargo}"
-CARGO_HOME="$(cd "${CARGO_HOME:-$HOME/.cargo}" && pwd -P)"
-export CARGO_HOME
 sysroot="$(rustc "+$RUST_VERSION" --print sysroot)"
 commit="$(rustc "+$RUST_VERSION" -vV | sed -n 's/^commit-hash: //p')"
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 work="$(cd "$work" && pwd -P)"
+# A cargo home of its own: cargo checks a crate against Cargo.lock only when it
+# downloads it, so an edited copy in the caller's home would enter both builds.
+export CARGO_HOME="$work/cargo"
+mkdir "$CARGO_HOME"
 
-# cargo also reads settings from its home and from every folder above the source.
+# cargo also reads settings from every folder above the source, such as /tmp, where others may write.
 dir="$work"
 while :; do
   for file in "$dir"/.cargo/config{,.toml}; do
-    [ ! -e "$file" ] || echo "Warning: your settings in $file can change this binary." >&2
+    [ ! -e "$file" ] || die "cargo would read $file, which can change the binary: set TMPDIR to another folder"
   done
   [ "$dir" != / ] || break
   dir="$(dirname "$dir")"
-done
-for file in "$CARGO_HOME"/config{,.toml}; do
-  [ ! -e "$file" ] || echo "Warning: your settings in $file can change this binary." >&2
 done
 
 # build <folder>: prints the digest. Every step ends in die, because bash does

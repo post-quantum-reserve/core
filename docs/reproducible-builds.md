@@ -5,10 +5,10 @@ Two people who build the same commit should get the same binary, so a release ca
 ## What exists
 
 - **The Aegis APK** is reproducible (#217, #439). `aegis/android/build.sh release` builds it with the compilers pinned in `aegis/android/release-toolchain.env`, and [`aegis-android-release.yml`](../.github/workflows/aegis-android-release.yml) builds it on two different runner images and compares every byte.
-- **The wallet binary `pqr-wallet`:** [`scripts/repro_build.sh`](../scripts/repro_build.sh) copies HEAD's tracked files to two different paths, builds each and compares the bytes. It clears caller settings that change the output and maps the three machine-dependent source paths (checkout, Cargo home, Rust source) to fixed names.
+- **The wallet binary `pqr-wallet`:** [`scripts/repro_build.sh`](../scripts/repro_build.sh) copies HEAD's tracked files to two different paths, builds each and compares the bytes. It uses a new Cargo home, so every crate is downloaded and checked against `Cargo.lock`. It clears caller settings that change the output, stops if cargo would read a settings file from a folder above the build, and maps the three machine-dependent source paths (checkout, Cargo home, Rust source) to fixed names.
 - **CI for the wallet:** [`wallet-release-repro.yml`](../.github/workflows/wallet-release-repro.yml) runs the script on two runner images and fails unless the binaries match.
 
-To check a commit yourself, on x86_64 Linux with rustup, git and a C compiler:
+To check a commit yourself, on x86_64 Linux with glibc (not Alpine), rustup, git, a C compiler and internet access:
 
 ```bash
 scripts/repro_build.sh
@@ -16,7 +16,7 @@ scripts/repro_build.sh
 
 ## The release compiler
 
-[`scripts/release-toolchain.env`](../scripts/release-toolchain.env) names one compiler and one target for every released command-line program: Rust 1.100.1, the version the Aegis release uses, for `x86_64-unknown-linux-musl`. It is a file of its own because a repository-wide `rust-toolchain.toml` would also move the Android and test jobs. CI's `G3e` lint job stays on its own version, 1.97.0, which has no effect on released bytes.
+[`scripts/release-toolchain.env`](../scripts/release-toolchain.env) names one compiler, one compiler host and one target for every released command-line program: Rust 1.100.1, the version the Aegis release uses, running on `x86_64-unknown-linux-gnu` and building for `x86_64-unknown-linux-musl`. The host matters too: the same Rust version built for Alpine gives other bytes. It is a file of its own because a repository-wide `rust-toolchain.toml` would also move the Android and test jobs. CI's `G3e` lint job stays on its own version, 1.97.0, which has no effect on released bytes.
 
 The musl target matters. With the usual `x86_64-unknown-linux-gnu` target, the program contains start-up code and version text from the building machine's own C compiler and C library, so two Linux versions give different bytes. The script instead links a static program with only the linker, C library and start-up files that come with the pinned Rust toolchain. The result also runs on any x86_64 Linux.
 
@@ -34,7 +34,7 @@ All runs below built `pqr-wallet` with Rust 1.100.1 on 2026-12-25, from the sour
 
 In every row the script's own two builds matched, so two builds on one machine cannot show the problem of the first two rows. The full digest is `7af27192933a761393868c2d4e24c8d8d37811e194bf5db82a0999baf22e7321`. It changes with any change to the wallet's source, dependencies or pins.
 
-These runs shared one copy of the Rust toolchain. They do not show that the toolchain itself is honest, and they are not a check by an independent operator.
+These runs shared one copy of the Rust toolchain. They do not show that the toolchain itself is honest, and they are not a check by an independent operator. rustup does not check an installed toolchain again, so build a release with a freshly installed one.
 
 ## What is left
 

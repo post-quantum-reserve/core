@@ -2,8 +2,7 @@ name: Wallet release binary
 
 # Builds the pqr-wallet release binary on two machines and fails unless both
 # are the same byte for byte. The second machine has a different OS image,
-# checkout path, build folder, home directory, Cargo home, time zone, locale
-# and umask. Both use the Rust toolchain pinned in scripts/release-toolchain.env,
+# checkout path, build folder, home directory, time zone, locale and umask. Both use the Rust toolchain pinned in scripts/release-toolchain.env,
 # so a match says nothing about the compiler. Each job also builds twice from
 # copies at different paths. The build logic lives in scripts/repro_build.sh,
 # outside this G1-locked file. A first step toward reproducible releases (#99,
@@ -70,12 +69,11 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
-          # Fresh caches in another place; rustup keeps its own home.
+          # Another home directory; rustup keeps its own.
           export RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
           export HOME="$RUNNER_TEMP/other-home"
-          export CARGO_HOME="$HOME/cargo"
           export TMPDIR="$RUNNER_TEMP/another/build folder"
-          mkdir -p "$CARGO_HOME" "$TMPDIR"
+          mkdir -p "$HOME" "$TMPDIR"
           scripts/repro_build.sh wallet pqr-wallet | tee "$RUNNER_TEMP/out.txt"
           echo "sha256=$(sed -n 's/^build a: *//p' "$RUNNER_TEMP/out.txt")" >> "$GITHUB_OUTPUT"
 
