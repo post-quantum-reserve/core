@@ -14,6 +14,7 @@ from fractions import Fraction
 import io
 import json
 from pathlib import Path
+import re
 import sys
 import tempfile
 import unittest
@@ -268,6 +269,22 @@ class TestNodeStorageAndSyncFormulas(unittest.TestCase):
             (2, 60 * 2 + 177 + 764),
         )
 
+    def test_record_sizes_are_those_of_the_node_source(self) -> None:
+        # The node's own constants. If a format version or a size changes here, check which tables
+        # and fields changed and update node_costs.py and the README before this test.
+        src = THIS_DIR.parents[1] / "crates" / "node" / "src"
+        for name, wanted in (
+            ("redb_index.rs", {"FORMAT_VERSION": 4, "OUTPOINT_BYTES": 36, "STATE_BYTES": 92, "BLOCK_BYTES": 152}),
+            ("archive.rs", {"FORMAT_VERSION": 2, "SEGMENT_HEADER": 60, "RECORD_HEADER": 16, "CHECKSUM": 4}),
+        ):
+            text = (src / name).read_text(encoding="utf-8")
+            found = {k: int(v) for k, v in re.findall(r"^const (\w+): (?:u32|usize) = (\d+);", text, re.M)}
+            self.assertEqual({key: found.get(key) for key in wanted}, wanted, name)
+        self.assertEqual(
+            (nc.REDB_OUTPOINT_BYTES, nc.REDB_STATE_ROW_BYTES, nc.REDB_BLOCK_VALUE_BYTES), (36, 92, 152)
+        )
+        self.assertEqual((nc.ARCHIVE_SEGMENT_HEADER_BYTES, nc.ARCHIVE_RECORD_OVERHEAD_BYTES), (60, 16 + 4))
+
     def test_redb_record_widths_match_storage_bench_exact_bytes(self) -> None:
         # Reproduce crates/node/examples/storage_bench.rs (300 blocks + 10-block reorg):
         # - Active chain: genesis (1,000,000 coins) + 301 blocks each spending 233 & creating 466
@@ -275,7 +292,8 @@ class TestNodeStorageAndSyncFormulas(unittest.TestCase):
         #   at 36 + 41 = 77 B/coin -> 1,070,133 * 77 = 82,400,241 B (prints "82.4 coins").
         # - Undo value bytes: genesis (1,000,000 * 37 = 37,000,000 B) +
         #   301 * (466 * 37 + 233 * 86) = 37,000,000 + 301 * 37,280 = 48,221,280 B ("48.2 undo").
-        # - Blocks table: 1 + 300 + 11 = 312 archived blocks * 136 B = 42,432 B.
+        # - Blocks table: 1 + 300 + 11 = 312 archived blocks * 136 B = 42,432 B. The benchmark still
+        #   counts the 136 B of index format 3.
         # - Total raw data = 82,400,241 + 48,221,280 + 42,432 = 130,663,953 B ("130.7 MB of data").
         bench_coin = 41  # storage_bench.rs: COIN_BYTES
         per_coin = nc.REDB_OUTPOINT_BYTES + bench_coin
@@ -290,7 +308,7 @@ class TestNodeStorageAndSyncFormulas(unittest.TestCase):
         undo_bytes = 1_000_000 * nc.REDB_UNDO_CREATED_BYTES + 301 * undo_per_bench_block
         self.assertEqual(undo_bytes, 48_221_280)
 
-        blocks_bytes = 312 * nc.REDB_BLOCK_ROW_BYTES
+        blocks_bytes = 312 * 136
         self.assertEqual(blocks_bytes, 42_432)
         self.assertEqual(coins_bytes + undo_bytes + blocks_bytes, 130_663_953)
 
@@ -307,7 +325,8 @@ class TestNodeStorageAndSyncFormulas(unittest.TestCase):
         #   raw UNDO values = 2,629,800 * 37,317 = 98,136,246,600 B;
         #   raw UNDO keys = 2,629,801 * 12 = 31,557,612 B;
         #   raw UNDO total = 98,167,804,212 B.
-        # - BLOCKS = 2,629,801 * 136 = 357,652,936 B; STATE = 92 B.
+        # - A block has 8 + 152 B in BLOCKS, 32 + 8 B in NUMBERS and 8 + 8 B in ACTIVE (redb_index.rs):
+        #   2,629,801 * 216 = 568,037,016 B; STATE = 92 B.
         b100 = nc.pack_one_in_two_out_block(100)
         st10 = nc.compute_storage_horizon(
             b100,
@@ -328,13 +347,13 @@ class TestNodeStorageAndSyncFormulas(unittest.TestCase):
         self.assertEqual(st10["undo_data"]["raw_value_bytes"], 98_136_246_600)
         self.assertEqual(st10["undo_data"]["raw_key_bytes"], 31_557_612)
         self.assertEqual(st10["undo_data"]["raw_total_bytes"], 98_167_804_212)
-        self.assertEqual(st10["other_index_tables"]["blocks_table_raw_bytes"], 357_652_936)
+        self.assertEqual(st10["other_index_tables"]["blocks_table_raw_bytes"], 568_037_016)
         self.assertEqual(st10["other_index_tables"]["state_table_raw_bytes"], 92)
 
-        expected_raw_total = 47_383_736_400 + 98_167_804_212 + 357_652_936 + 92
+        expected_raw_total = 47_383_736_400 + 98_167_804_212 + 568_037_016 + 92
         self.assertEqual(st10["index_redb_total"]["raw_total_bytes"], expected_raw_total)
-        # ceil(145,909,193,640 * 154 / 100) = 224,700,158,206 B
-        self.assertEqual(st10["index_redb_total"]["redb_compacted_est_bytes"], 224_700_158_206)
+        # ceil(146,119,577,720 * 154 / 100) = 225,024,149,689 B
+        self.assertEqual(st10["index_redb_total"]["redb_compacted_est_bytes"], 225_024_149_689)
 
         # Step 3 sync check on same 10-year horizon:
         # bits = 8 * 4,919,624,715,757 = 39,356,997,726,056;
@@ -453,13 +472,13 @@ class TestCliJsonAndUntrustedInputSafety(unittest.TestCase):
         #   files = 3,704 * 60 + 177 + 262,980 * 1,870,742 = 491,967,953,577 B
         #   coins = 61,537,320 * (36 + 49) = 5,230,672,200 B
         #   undo  = 262,980 * (467 * 37 + 233 * 94) + 262,981 * 12 = 10,306,975,152 B
-        #   index = coins + undo + 262,981 * 136 + 92 = 15,573,412,860 B
-        #   * 1.54 = 23,983,055,805 B and * 2.18 = 33,950,040,035 B, rounded up
-        #   total = 515,951,009,382 B or 525,917,993,612 B
+        #   index = coins + undo + 262,981 * 216 + 92 = 15,594,451,340 B
+        #   * 1.54 = 24,015,455,064 B and * 2.18 = 33,995,903,922 B, rounded up
+        #   total = 515,983,408,641 B or 525,963,857,499 B
         self.assertEqual(
             self.rows(out, 2, "1-in / 2-out")[6],
             ["1-in / 2-out", "100%", "1", "491.97 GB (3,704)", "61,537,320", "5.23 GB (8.06 GB)",
-             "10.31 GB (15.87 GB)", "23.98 GB / 33.95 GB", "515.95 GB / 525.92 GB"],
+             "10.31 GB (15.87 GB)", "24.02 GB / 34.00 GB", "515.98 GB / 525.96 GB"],
         )
         # 10% full, year 1: 157 + 262,980 * 184,842 = 48,609,749,317 B = 388.88 s at 1,000 Mbit/s;
         # 6,048,540 signatures / 6,982 = 866.3 s.
@@ -495,14 +514,19 @@ class TestCliJsonAndUntrustedInputSafety(unittest.TestCase):
             [[8, 16], [2], [25, 100], [50], 60, 90, 4],
         )
 
+    def test_sync_table_names_the_limit_of_the_peers(self) -> None:
+        # Ten peers at 2 MiB/s: 10 * 2 * 1,048,576 * 8 = 167,772,160 bit/s.
+        _, out, _ = self.run_cli([])
+        self.assertIn("give 168 Mbit/s", out.split("## 3.")[1].split("## 4.")[0])
+
     def test_speed_and_redb_factors_are_used(self) -> None:
         # 100% full, year 10: 612,743,400 signatures / 1,407 = 435,496 s = 5.04 d; / 250 = 28.37 d.
         for rate, days in (("1407", "5.04 d"), ("2.5e2", "28.37 d")):
             _, out, _ = self.run_cli(["--checks-per-sec", rate])
             self.assertEqual(self.rows(out, 3, "1-in / 2-out")[8][-1], days)
-        # 100% full, year 1: 15,573,412,860 B * 1.65 = 25.70 GB and * 2.57 = 40.02 GB.
+        # 100% full, year 1: 15,594,451,340 B * 1.65 = 25.73 GB and * 2.57 = 40.08 GB.
         _, out, _ = self.run_cli(["--redb-compacted-factor", "1.65", "--redb-uncompacted-factor", "2.57"])
-        self.assertEqual(self.rows(out, 2, "1-in / 2-out")[6][7], "25.70 GB / 40.02 GB")
+        self.assertEqual(self.rows(out, 2, "1-in / 2-out")[6][7], "25.73 GB / 40.08 GB")
 
     def test_override_flips_provenance_from_measured_to_assumed(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

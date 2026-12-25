@@ -413,6 +413,11 @@ def _build_regtest_header(
     raise AssertionError("regtest 0x207fffff header failed to meet target within 64 nonces")
 
 
+def _rising(first: int, count: int) -> list[int]:
+    """`count` timestamps one second apart, so that each exceeds its parent's median time past."""
+    return list(range(first, first + count))
+
+
 def _build_regtest_chain(
     start_height: int,
     timestamps: list[int],
@@ -1065,19 +1070,19 @@ class TestCheckLimitsAndRefusals(_CliTestMixin, unittest.TestCase):
             # 3. Also test exact 1-second boundary on `start_height + 10` with regtest
             #    headers (`0x207fffff`): mtp(start_height + 10) = 1713558053 (passes) vs
             #    mtp(start_height + 10) = 1713558054 (refused as "headers start too late").
-            #    11 timestamps `[T0]*11` have median `T0`; followed by 11 timestamps `[T1]*11`.
+            #    Six of the first 11 timestamps are `T0`, so their median is `T0`; 11 later ones follow.
             reg_just_before, _ = _build_regtest_chain(
-                100, [1713558053] * 11 + [1713558100] * 11, branch_tag=10
+                100, _rising(1713558043, 5) + [1713558053] * 6 + _rising(1713558100, 11), branch_tag=10
             )
             p_before = self._write_json(folder, "reg_before.json", reg_just_before)
             res_before = launch.verify_bitcoin_node_file(
                 p_before, btc_threshold=1713558054, k_btc=6
             )
-            # First crossing occurs when 6 of the 11 window slots are 1713558100 -> index 16 (height 116).
+            # First crossing occurs when 6 of the 11 window slots are >= 1713558100 -> index 16 (height 116).
             self.assertEqual(res_before.h_btc, 116)
 
             reg_at_thresh, _ = _build_regtest_chain(
-                100, [1713558054] * 11 + [1713558100] * 11, branch_tag=11
+                100, _rising(1713558043, 5) + [1713558054] * 6 + _rising(1713558100, 11), branch_tag=11
             )
             p_at = self._write_json(folder, "reg_at.json", reg_at_thresh)
             with self.assertRaisesRegex(launch.LaunchError, "headers start too late"):
@@ -1089,9 +1094,9 @@ class TestCheckLimitsAndRefusals(_CliTestMixin, unittest.TestCase):
         # confirmations at tip 121) but differ in branch_tag -> different block hash at H_btc.
         # Chain 3 delays the crossing by 1 block -> crosses at height 117.
         # Chain 4 stays below btc_threshold through height 121 -> no crossing despite tip >= 116.
-        ts_116 = [1713558000] * 11 + [1713558100] * 11  # crosses at idx 16 (height 116), tip 121
-        ts_117 = [1713558000] * 12 + [1713558100] * 11  # crosses at idx 17 (height 117), tip 122
-        ts_none = [1713558000] * 22  # never crosses, tip 121 >= 116
+        ts_116 = _rising(1713557990, 11) + _rising(1713558100, 11)  # crosses at idx 16 (height 116), tip 121
+        ts_117 = _rising(1713557989, 12) + _rising(1713558100, 11)  # crosses at idx 17 (height 117), tip 122
+        ts_none = _rising(1713557979, 22)  # never crosses, tip 121 >= 116
 
         chain1, hashes1 = _build_regtest_chain(100, ts_116, branch_tag=1)
         chain2, hashes2 = _build_regtest_chain(100, ts_116, branch_tag=2)
@@ -1159,7 +1164,7 @@ class TestCheckLimitsAndRefusals(_CliTestMixin, unittest.TestCase):
         # Build a valid regtest chain, then replace ONLY the tip header with another
         # valid-PoW regtest header whose `prev_hash` has 1 byte flipped (so PoW passes
         # and ONLY the parent-link check fails).
-        ts_list = [1713558000] * 11 + [1713558100] * 11
+        ts_list = _rising(1713557990, 11) + _rising(1713558100, 11)
         chain_obj, _ = _build_regtest_chain(100, ts_list, branch_tag=7)
         headers = list(chain_obj["headers"])  # type: ignore[arg-type]
         penultimate_bytes = bytes.fromhex(str(headers[-2]))
@@ -1396,10 +1401,10 @@ class TestSingleFaultsAgainstReadyFixture(_CliTestMixin, unittest.TestCase):
             self.assertEqual(json.loads(stdout)["status"], "ready", msg=stderr)
 
     def test_node_at_h_btc_height_without_crossing_disagrees(self) -> None:
-        # Six of eleven stamps at 1713558100 cross at height 116; the third node stops at 116
+        # Six of eleven stamps from 1713558100 on cross at height 116; the third node stops at 116
         # without crossing, so it holds a different block there.
-        crossed, _ = _build_regtest_chain(100, [1713558000] * 11 + [1713558100] * 11, branch_tag=1)
-        uncrossed, _ = _build_regtest_chain(100, [1713558000] * 17, branch_tag=4)
+        crossed, _ = _build_regtest_chain(100, _rising(1713557990, 11) + _rising(1713558100, 11), branch_tag=1)
+        uncrossed, _ = _build_regtest_chain(100, _rising(1713557984, 17), branch_tag=4)
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
             fx = self._write_valid_fixture(folder)
@@ -1408,8 +1413,158 @@ class TestSingleFaultsAgainstReadyFixture(_CliTestMixin, unittest.TestCase):
             self._write_json(folder, "c.json", uncrossed)
             self._assert_refused(self._check(fx), "reached tip_height 116 without crossing")
 
+    def test_node_behind_h_btc_on_another_chain_disagrees(self) -> None:
+        # Two files show H_btc = 839,976 with 6 confirmations, so the launch goes ahead. A third
+        # one that ends below H_btc on another chain must not turn that into "abort" (#564).
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            fx = self._write_valid_fixture(folder)
+            # The parent of H_btc, the first block of a.json, and the parent that this block names.
+            for tip in (839975, 839965, 839964):
+                other, _ = _build_regtest_chain(tip - 10, _rising(1713557000, 11), branch_tag=5)
+                self._write_json(folder, "c.json", other)
+                for now in ("1713583253", "1713583254"):
+                    with self.subTest(tip=tip, now=now):
+                        self._assert_refused(self._check(fx, now=now), f"at height {tip}, whereas")
+
+            # One height lower a.json shows nothing, so the tool can only call c.json behind.
+            other, _ = _build_regtest_chain(839953, _rising(1713557000, 11), branch_tag=5)
+            self._write_json(folder, "c.json", other)
+            code, stdout, stderr = self._check(fx)
+            self.assertEqual(json.loads(stdout)["status"], "wait", msg=stderr)
+
+    def test_node_behind_is_compared_with_every_file_that_covers_its_tip(self) -> None:
+        chain, _ = _build_regtest_chain(
+            100, _rising(1713557990, 11) + _rising(1713558100, 11), branch_tag=1
+        )
+        later = {**chain, "start_height": 105, "headers": chain["headers"][5:]}  # type: ignore[index]
+        other, _ = _build_regtest_chain(92, _rising(1713557000, 11), branch_tag=5)
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            fx = self._write_valid_fixture(folder)
+            self._write_json(folder, "a.json", later)
+            self._write_json(folder, "b.json", chain)
+            self._write_json(folder, "c.json", other)
+            self._assert_refused(self._check(fx), "b.json' has block")
+            # The order of the files does not matter.
+            self._write_json(folder, "a.json", other)
+            self._write_json(folder, "c.json", later)
+            self._assert_refused(self._check(fx), "b.json' has block")
+
+            # c.json ends on the parent that the first header of the others names: only behind.
+            whole, _ = _build_regtest_chain(
+                89, _rising(1713557979, 22) + _rising(1713558100, 11), branch_tag=1
+            )
+            upper = {**whole, "start_height": 100, "headers": whole["headers"][11:]}  # type: ignore[index]
+            self._write_json(folder, "a.json", upper)
+            self._write_json(folder, "b.json", upper)
+            self._write_json(
+                folder, "c.json", {**whole, "tip_height": 99, "headers": whole["headers"][:11]}  # type: ignore[index]
+            )
+            code, stdout, stderr = self._check(fx)
+            self.assertEqual(json.loads(stdout)["status"], "wait", msg=stderr)
+
+    def test_a_fork_that_cannot_change_the_answer_is_not_refused(self) -> None:
+        low, high = _rising(1713557990, 11), _rising(1713558100, 11)
+        trunk, _ = _build_regtest_chain(100, low + high, branch_tag=1)
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            fx = self._write_valid_fixture(folder)
+            # Three chains split right above H_btc = 116 (trunk[16]). Each has 6 confirmations for
+            # it, so whichever has the most work, §6.1 Step 3 takes the same hash.
+            trunk_headers = [str(h) for h in trunk["headers"]][:17]  # type: ignore[attr-defined]
+            h_btc_digest = hashlib.sha256(
+                hashlib.sha256(bytes.fromhex(trunk_headers[16])).digest()
+            ).digest()
+            tips = set()
+            for tag, name in enumerate(("a.json", "b.json", "c.json")):
+                prev, branch = h_btc_digest, []
+                for ts in high[6:]:
+                    header, prev = _build_regtest_header(prev, ts, merkle_tag=1000 * (tag + 1))
+                    branch.append(header.hex())
+                tips.add(prev)
+                self._write_json(folder, name, {**trunk, "headers": trunk_headers + branch})
+            self.assertEqual(len(tips), 3)
+            code, stdout, stderr = self._check(fx)
+            self.assertEqual(code, 0, msg=stderr)
+            self.assertEqual(json.loads(stdout)["status"], "ready")
+            self.assertEqual(json.loads(stdout)["btc_hash"], h_btc_digest[::-1].hex())
+
+            # With 5 confirmations c.json no longer shows that by itself. It is on another chain
+            # than a.json and b.json, and only behind once b.json holds the rest of its chain.
+            longer = json.loads((folder / "c.json").read_text(encoding="utf-8"))
+            self._write_json(
+                folder, "c.json", {**longer, "tip_height": 120, "headers": longer["headers"][:21]}
+            )
+            for now in ("1713583253", "1713583254"):
+                self._assert_refused(self._check(fx, now=now), "at height 120, whereas")
+            self._write_json(folder, "b.json", longer)
+            code, stdout, stderr = self._check(fx)
+            self.assertEqual(json.loads(stdout)["status"], "wait", msg=stderr)
+
+            # 5 confirmations at most: no chain selects a block yet, so c.json changes nothing.
+            five = {**trunk, "tip_height": 120, "headers": [str(h) for h in trunk["headers"]][:21]}  # type: ignore[attr-defined]
+            for name in ("a.json", "b.json"):
+                self._write_json(folder, name, five)
+            self._write_json(folder, "c.json", _build_regtest_chain(100, low, branch_tag=9)[0])
+            for now, status in (("1713583253", "wait"), ("1713583254", "abort")):
+                with self.subTest(five=now):
+                    code, stdout, stderr = self._check(fx, now=now)
+                    self.assertEqual(code, 0, msg=stderr)
+                    self.assertEqual(json.loads(stdout)["status"], status)
+
+            # No chain has reached the threshold, so the most-work one hasn't either.
+            for tag, name in enumerate(("a.json", "b.json", "c.json")):
+                self._write_json(folder, name, _build_regtest_chain(100, low, branch_tag=tag + 1)[0])
+            for now, status in (("1713583253", "wait"), ("1713583254", "abort")):
+                with self.subTest(now=now):
+                    code, stdout, stderr = self._check(fx, now=now)
+                    self.assertEqual(code, 0, msg=stderr)
+                    self.assertEqual(json.loads(stdout)["status"], status)
+
+    def test_timestamp_must_exceed_the_median_time_past_of_the_parent(self) -> None:
+        # Six of a block's 11 timestamps are at or above its median, so the sixth largest of the
+        # first n timestamps 1, 2, ..., n is n - 5. Below six the file shows no bound.
+        def verify(folder: Path, timestamps: list[int]) -> launch.NodeCheckResult:
+            chain, _ = _build_regtest_chain(100, timestamps, branch_tag=6)
+            path = self._write_json(folder, "chain.json", chain)
+            return launch.verify_bitcoin_node_file(path, btc_threshold=1713558054, k_btc=6)
+
+        base = 1713557000
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            for n in range(6, 14):
+                # The parent's window holds the last 11 of `n` earlier timestamps.
+                stamps = [base + i for i in range(1, 15)]
+                with self.subTest(n=n):
+                    verify(folder, stamps[:n] + [base + n - 4] + stamps[n:])
+                    with self.assertRaisesRegex(
+                        launch.LaunchError, f"header at height {100 + n} has timestamp"
+                    ):
+                        verify(folder, stamps[:n] + [base + n - 5] + stamps[n:])
+            verify(folder, _rising(base, 5) + [0] + _rising(base + 5, 11))
+
+            # The window is 11 blocks: a high first timestamp counts for block 111, not for 112.
+            # Sixth largest: of 100, 10, 9, 8, 7, 6 it is 6, and of 11, 10, 9, 8, 7, 6 also 6.
+            high_first = [base + 100, *_rising(base + 1, 10)]
+            verify(folder, high_first + [base + 7])
+            with self.assertRaisesRegex(launch.LaunchError, "at height 111 has timestamp"):
+                verify(folder, high_first + [base + 6])
+            verify(folder, high_first + [base + 11, base + 7])
+
+            # #564: a zero timestamp made two parts of one chain cross at different heights, and
+            # after a median at Bitcoin's 32-bit limit no block can follow at all.
+            low, high, top = 1713557900, 1713558100, 0xFFFFFFFF
+            dip = [low, *range(high, high + 5), *range(low + 1, low + 6), high + 5, 0]
+            dip += range(high + 6, high + 16)
+            for part in (dip, dip[2:]):
+                with self.assertRaisesRegex(launch.LaunchError, "at height .* has timestamp 0,"):
+                    verify(folder, part)
+            with self.assertRaisesRegex(launch.LaunchError, "at height 112 has timestamp"):
+                verify(folder, _rising(low, 5) + [top] * 5 + [low + 5] + [top] * 6)
+
     def test_malformed_node_file_or_repeated_path_is_refused(self) -> None:
-        chain, _ = _build_regtest_chain(100, [1713558000] * 11 + [1713558100] * 11, branch_tag=1)
+        chain, _ = _build_regtest_chain(100, _rising(1713557990, 11) + _rising(1713558100, 11), branch_tag=1)
         hdrs = [str(h) for h in chain["headers"]]  # type: ignore[attr-defined]
         cases: tuple[tuple[dict[str, object], str], ...] = (
             ({"start_height": -1, "tip_height": 20}, "start_height must not be negative, got -1"),
@@ -1457,6 +1612,10 @@ class TestSingleFaultsAgainstReadyFixture(_CliTestMixin, unittest.TestCase):
                     # Eight levels, the object around them included, and one more.
                     (good.replace(number, "[" * 7 + "]" * 7), "must be an integer, got list"),
                     (good.replace(number, '{"a":' * 8 + "0" + "}" * 8), "is nested too deeply"),
+                    # Brackets inside text neither hide a level nor add one.
+                    (good.replace(number, '["]",' * 100_000), "is nested too deeply"),
+                    (good.replace(number, '["\\"]",' * 8 + "0" + "]" * 8), "is nested too deeply"),
+                    (good.replace(number, '"' + "[" * 9 + '"'), "must be an integer, got str"),
                 ):
                     with self.subTest(key=key, reason=reason):
                         bad.write_text(text, encoding="utf-8")
@@ -1622,18 +1781,18 @@ class TestInputValidationAndResourceLimits(_CliTestMixin, unittest.TestCase):
             folder = Path(tmp)
 
             # Minimum headers: 10 headers fails; 11 headers passes.
-            chain_10, _ = _build_regtest_chain(0, [1713558000] * 10, branch_tag=20)
+            chain_10, _ = _build_regtest_chain(0, _rising(1713557991, 10), branch_tag=20)
             p_10 = self._write_json(folder, "h10.json", chain_10)
             with self.assertRaisesRegex(launch.LaunchError, "need at least 11 headers"):
                 launch.verify_bitcoin_node_file(p_10, btc_threshold=1713558054, k_btc=6)
 
-            chain_11, _ = _build_regtest_chain(0, [1713558000] * 11, branch_tag=21)
+            chain_11, _ = _build_regtest_chain(0, _rising(1713557990, 11), branch_tag=21)
             p_11 = self._write_json(folder, "h11.json", chain_11)
             res_11 = launch.verify_bitcoin_node_file(p_11, btc_threshold=1713558054, k_btc=6)
             self.assertIsNone(res_11.h_btc)
 
             # Maximum headers (`MAX_HEADERS_PER_FILE = 2,016`): 2,016 passes; 2,017 fails.
-            ts_2017 = [1713558000] * 11 + [1713558100] * 2006
+            ts_2017 = _rising(1713557990, 11) + _rising(1713558100, 2006)
             chain_2017, _ = _build_regtest_chain(500, ts_2017, branch_tag=22)
             chain_2016 = {
                 "start_height": 500,
