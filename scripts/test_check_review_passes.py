@@ -321,6 +321,14 @@ class CheckReviewPassesCategoryTests(unittest.TestCase):
                 self.assertFalse(result["touches_g1"])
                 self.assertEqual(result["needs_maintainer"], needed)
 
+    def test_the_script_that_skips_aegis_jobs_requires_maintainer_pass(self) -> None:
+        result = check_review_passes.evaluate(_FakeGitHub(["scripts/aegis_inputs.py"]), "post-quantum-reserve/core", 1)
+        self.assertFalse(result["touches_g1"])
+        self.assertTrue(result["in_category"])
+        self.assertTrue(result["needs_maintainer"])
+        rules = (REPO_ROOT / "AGENTS.md").read_text(encoding="utf-8")
+        self.assertEqual(rules.count("`scripts/aegis_inputs.py`"), 3)
+
     def test_gradle_licence_gate_requires_maintainer_pass(self) -> None:
         # Richard, 2026-12-22: the gate and its exception table need his pass.
         for path, needed in (("scripts/check_gradle_licences.py", True),
@@ -385,7 +393,10 @@ class CheckReviewPassesCategoryTests(unittest.TestCase):
         self.assertIn('gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq \'[.labels[].name] | join(",")\'', gate)
         self.assertIn("pull-requests: read", gate)
         self.assertIn("cancel-in-progress: true", head)
-        self.assertNotIn("\n    if:", build.split("\n    steps:", 1)[0])
+        # The build may be skipped only when scripts/aegis_inputs.py says the whole pull request
+        # cannot reach an Aegis crate. That compares it with main, so it holds for every push.
+        job = build.split("\n  apk:\n", 1)[1].split("\n    steps:", 1)[0]
+        self.assertEqual(re.findall(r"\n    if: (.*)", job), ["needs.inputs.outputs.run == 'true'"])
         # The gate is its own job, so no PR build script runs beside it.
         self.assertIn("needs: apk", gate)
         self.assertNotIn("aegis/android/", gate.replace("table=aegis/android/gradle-licences.json", ""))
@@ -509,7 +520,10 @@ class CheckReviewPassesCategoryTests(unittest.TestCase):
         # a workflow gate trusts, so a typo or stale path cannot sit there.
         _, _, gate = self._licence_gate()
         gate_inputs = set(re.findall(r"^\s*(?:checker|table)=(\S+)$", gate, re.M))
-        self.assertEqual(set(check_review_passes.MAINTAINER_PASS_GLOBS), checkers | gate_inputs | set(check_review_passes.AEGIS_GATE_GLOBS))
+        inputs = (REPO_ROOT / ".github/workflows/aegis-inputs.yml").read_text(encoding="utf-8")
+        skips = set(re.findall(r"git show HEAD\^1:(\S+)", inputs))
+        self.assertEqual(set(check_review_passes.MAINTAINER_PASS_GLOBS),
+                         checkers | gate_inputs | skips | set(check_review_passes.AEGIS_GATE_GLOBS))
         self.assertIn("public-api-checker-approved", g3d)
         agents = (REPO_ROOT / "AGENTS.md").read_text(encoding="utf-8")
         section = agents.split("Gate G3d", 1)[1].split("\n---", 1)[0]

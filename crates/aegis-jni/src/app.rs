@@ -911,6 +911,9 @@ impl App {
             .as_ref()
             .ok_or("Enroll an account first.")?;
         let account: Account = e.account(chain.highest_used, self.state.settled(Clocks::new(now, chain.chain.mtp)).window);
+        if let Some(name) = self.state.own_payee(&account) {
+            return Err(describe::own_payee(name));
+        }
         Ok(External {
             now,
             account,
@@ -925,8 +928,7 @@ impl App {
             .as_ref()
             .ok_or("Enroll an account first.")?;
         // Every index from zero up to the chain's highest used index plus the
-        // window, as at a check: a payee script is refused if it is any of the
-        // owner's own addresses the phone can derive (§4.2).
+        // window, as at a check.
         Ok(e.account(highest_used, self.state.settled(clocks).window))
     }
 
@@ -1922,6 +1924,11 @@ impl App {
                 "{name} is already enrolled with a cooling-off of {hours} hours, which a new address uses too. \
                  Enter {hours} hours, or use another name for a longer one."
             )});
+        }
+        // Beyond the window in force too: a later payment or a wider window
+        // would reach the address (§4.2).
+        if self.enrollment.as_ref().is_some_and(|e| e.owns(&script, highest_used)) {
+            return state_err(StateError::OwnScript, n);
         }
         let clocks = Clocks::new(now, mtp);
         let r = self.with_store(sink, now.min(mtp), extras, |st, c| {
