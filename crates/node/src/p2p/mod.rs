@@ -18,7 +18,7 @@
 //! - [`finder`] and [`table`]: which peers to connect to, and their addresses. They use no socket
 //!   and no clock.
 //! - [`headers`] and [`sync`]: the stored headers, and how they are fetched. They use no socket and
-//!   no clock either.
+//!   no clock either. [`header_store`] is the database of the headers.
 //! - [`blocks`]: which blocks to request, from whom and when. It uses no socket, file or clock.
 //! - [`compact`]: new blocks in compact form, those this node sends and those it rebuilds.
 //! - [`storage`]: the block store as the peers see it, and the disk for blocks without a parent.
@@ -36,6 +36,7 @@ pub mod connection;
 pub mod finder;
 pub mod frame;
 pub mod handshake;
+pub mod header_store;
 pub mod headers;
 pub mod memory;
 pub mod message;

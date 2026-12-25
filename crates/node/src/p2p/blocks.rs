@@ -577,7 +577,13 @@ impl BlockSync {
         let waiting = self.waiting.get(&block).filter(|w| !w.is_push);
         let waiting = waiting.map(|w| w.from);
         let sender = waiting.or_else(|| self.senders.get(&block).copied());
-        for id in headers.mark_invalid(block) {
+        let known: Vec<_> = self
+            .waiting
+            .keys()
+            .chain(self.senders.keys())
+            .copied()
+            .collect();
+        for id in headers.mark_invalid(block, known) {
             self.forget(&id);
             self.senders.remove(&id);
         }
@@ -769,7 +775,8 @@ impl BlockSync {
     /// happens to the headers, and once a second.
     pub fn go_on<R: HeaderRules>(&mut self, headers: &mut HeaderSync<R>, now: Now) -> Vec<Action> {
         self.pass_time(now);
-        if headers.is_ready() {
+        // After a failure of their disk, the headers look as if no block were missing.
+        if headers.is_ready() && headers.failure().is_none() {
             self.plan(headers, now);
         }
         let announcements = headers.take_out().into_iter();

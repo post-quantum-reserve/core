@@ -567,7 +567,7 @@ fn a_restart_keeps_the_floor_and_the_ages() {
     for (payment, since) in old {
         new.add_back(payment, since, 20).unwrap();
     }
-    assert_eq!(new.len(), 3, "the limit is the same");
+    assert_eq!(new.make_room(20), [id(6)], "the limit is the same");
     assert_eq!(new.expire(8), [id(3)]);
     assert_eq!(new.expire(9), [id(4)]);
     // 3,000 less in 14,400 s is 2.3 less in the 11 s since the eviction.
@@ -1159,4 +1159,62 @@ fn fees_round_up() {
     assert_eq!(fee_at(1_001, 1_000), 1_001);
     assert_eq!(fee_at(1_001, 8_970), 8_979);
     assert_eq!(fee_at(u64::MAX, u64::MAX), u64::MAX);
+}
+
+/// Section 6: what comes back pays for what it replaces, like any other. Between leaving and coming
+/// back, its sender may have paid somebody else with the same coin.
+#[test]
+fn what_comes_back_does_not_replace_for_nothing() {
+    let mut pool = pool();
+    put(&mut pool, light(1, &[coin(1)], 9_000, 45_000));
+    let back = |fee| light(2, &[coin(1)], 9_000, fee);
+    let low = Refusal::FeeTooLow { needed: 54_000 };
+    assert_eq!(pool.add_back(back(53_999), 0, 0), Err(low));
+    // Enough in total, and less for its weight.
+    let heavy = light(2, &[coin(1)], 20_000, 65_000);
+    assert_eq!(pool.add_back(heavy, 0, 0), Err(Refusal::WorseForMiners));
+    assert_eq!(pool.add_back(back(54_000), 0, 0).unwrap().replaced, [id(1)]);
+}
+
+/// The rate to ask for falls with the floor.
+#[test]
+fn the_wanted_rate_falls_with_the_floor() {
+    let mut pool = Pool::new(2 * 1_700);
+    put(&mut pool, light(1, &[coin(1)], 9_000, 90_000));
+    put(&mut pool, light(2, &[coin(2)], 9_000, 108_000));
+    put(&mut pool, light(3, &[coin(3)], 9_000, 126_000));
+    // 10,000 given up. The worst that is left pays 12,000.
+    assert_eq!((pool.floor(0), pool.wanted(0)), (11_000, 12_001));
+    pool.confirm([(id(2), &[][..]), (id(3), &[][..])]);
+    assert_eq!(pool.wanted(0), 11_000);
+    assert_eq!(pool.wanted(FLOOR_HALF_LIFE), 5_500);
+}
+
+/// Section 6: in a full pool a cheap parent waits for the child that pays for it, and only then
+/// the worst chunks go.
+#[test]
+fn a_pair_comes_back_into_a_full_pool() {
+    let mut pool = Pool::new(6 * 1_700);
+    put(&mut pool, light(1, &[coin(1)], 9_000, 9_000));
+    for n in 2..=5 {
+        put(&mut pool, light(n, &[coin(n)], 9_000, 9_000 * n));
+    }
+    put(&mut pool, light(6, &[out(1, 0)], 9_000, 171_000));
+    let (mut pool, old) = pool.restart();
+    for n in 7..=8 {
+        let lost = light(n, &[coin(n)], 9_000, 54_000);
+        pool.add_back(lost, 0, 0).unwrap();
+    }
+    for (payment, since) in old {
+        let left = pool.add_back(payment, since, 0).unwrap();
+        assert_eq!(left, Left::default());
+    }
+    assert_eq!((pool.len(), pool.memory()), (8, 8 * 1_700));
+    // The pair pays 10, the two from the lost block 6, and the others 2 to 5.
+    assert_eq!(pool.make_room(0), [id(2), id(3)]);
+    assert_eq!((pool.len(), pool.memory()), (6, 6 * 1_700));
+    // The best of the two paid 3.
+    assert_eq!(pool.floor(0), 4_000);
+    assert!(pool.make_room(9).is_empty());
+    assert_eq!(pool.floor(0), 4_000);
 }

@@ -10,7 +10,7 @@ mod header_chain;
 use block_chain::Disk;
 use core_types::codec::{block_id, BlockHeader};
 use core_types::Hash32;
-use header_chain::{genesis, header, Chain, TestRules, EASY, EASY_WORK, START};
+use header_chain::{genesis, header, tree, Chain, TestRules, EASY, EASY_WORK, START};
 use node::p2p::finder::{self, Finder, Now, Seed};
 use node::p2p::frame::{encode, magic, FrameHeader, HEADER_BYTES};
 use node::p2p::message::*;
@@ -107,16 +107,14 @@ fn syncing_service(
     };
     let min_work = min_blocks * EASY_WORK;
     let now = Now::read(&time.clock());
-    let headers = HeaderSync::new(genesis(), TestRules { min_work }, hash, now);
+    let headers = HeaderSync::new(tree(hash), TestRules { min_work }, hash, now);
     Service::start(config, finder, headers, storage, hash, time.clock()).unwrap()
 }
 
 /// Gives a node the headers of this chain, as if it had validated the blocks.
 fn give(node: &Service, chain: &Chain) {
     node.with_headers(|h| {
-        for header in &chain.headers {
-            assert!(h.add_own(header.clone()));
-        }
+        assert!(h.add_own_chain(chain.headers.clone()));
     });
     assert!(node.new_block(chain.tip()));
 }
@@ -695,11 +693,9 @@ fn header_sync_hears_of_everything() {
             wants_transactions: true,
         };
         let now = Now::read(&time.clock());
-        let mut headers = HeaderSync::new(genesis(), TestRules { min_work: 0 }, hash, now);
+        let mut headers = HeaderSync::new(tree(hash), TestRules { min_work: 0 }, hash, now);
         let chain = Chain::new(hash).grow(blocks, EASY, 1);
-        for header in &chain.headers {
-            headers.add_own(header.clone());
-        }
+        assert!(headers.add_own_chain(chain.headers.clone()));
         headers.activate(chain.tip()).unwrap();
         let finder = finder(&time, &[], None);
         Service::start(config, finder, headers, None, hash, time.clock())
@@ -1193,7 +1189,7 @@ fn start_and_stop() {
         wants_transactions: false,
     };
     let rules = TestRules { min_work: 0 };
-    let headers = HeaderSync::new(genesis(), rules, hash, Now::read(&clock));
+    let headers = HeaderSync::new(tree(hash), rules, hash, Now::read(&clock));
     let node = Service::start(config, finder, headers, None, hash, clock).unwrap();
     let mut raw = Raw::accept(&peer);
     raw.shake(1);

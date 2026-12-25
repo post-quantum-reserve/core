@@ -6,7 +6,7 @@ mod header_chain;
 
 use core_types::codec::block_id;
 use core_types::Hash32;
-use header_chain::{genesis, quick, Chain, TestRules, EASY, START};
+use header_chain::{genesis, quick, tree, Chain, TestRules, EASY, START};
 use node::chain::Added;
 use node::p2p::blocks::*;
 use node::p2p::finder::Now;
@@ -63,7 +63,7 @@ impl Node {
         let rules = TestRules { min_work: 0 };
         let received = Arc::new(AtomicU64::new(0));
         Node {
-            headers: HeaderSync::new(genesis(), rules, quick, now),
+            headers: HeaderSync::new(tree(quick), rules, quick, now),
             blocks: BlockSync::new(received.clone(), now),
             received,
             now: Duration::ZERO,
