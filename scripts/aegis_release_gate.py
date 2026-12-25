@@ -178,10 +178,10 @@ def own_crates(top: str = "crates/aegis-jni") -> set[str]:
             continue
         out.add(name)
         manifest = tomllib.loads((folder / "Cargo.toml").read_text())
-        # IN_APP looks for the code in these two places.
+        # Anywhere else, IN_APP could take the code for a test or for another crate's.
         library, script = manifest.get("lib", {}).get("path", "src/lib.rs"), manifest.get("package", {}).get("build", "build.rs")
         if not re.fullmatch(r"src/(?!.*\.\.).+", library) or script not in ("build.rs", True, False):
-            raise Bad(f"{name} keeps its code outside src/ and build.rs, which this does not read")
+            raise Bad(f"{name} keeps its code outside src/ and build.rs, where this may not see it")
         for part in (manifest, *manifest.get("target", {}).values()):
             for entry in (*part.get("dependencies", {}).values(), *part.get("build-dependencies", {}).values()):
                 if isinstance(entry, dict) and entry.get("workspace"):
@@ -192,7 +192,7 @@ def own_crates(top: str = "crates/aegis-jni") -> set[str]:
 
 
 # Debug and test code is not in the release.
-IN_APP = re.compile(r"aegis/android/app/src/(?!debug/|test/|androidTest/)[^/]+/.*|(" + "|".join(map(re.escape, sorted(own_crates()))) + r")/(src/.*|build\.rs)")
+IN_APP = re.compile(r"aegis/android/app/src/(?!debug/|test/|androidTest/)[^/]+/.*|(" + "|".join(map(re.escape, sorted(own_crates()))) + r")/(?!tests/|benches/|examples/).*")
 
 
 def app_sources() -> set[str]:

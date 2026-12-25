@@ -36,13 +36,13 @@ debug)
 release)
   . "$here/release-toolchain.env"
   RUST_VERSION="$RUST_VERSION-x86_64-unknown-linux-gnu"
-  # cargo reads settings from every folder above the one it runs in.
-  dir="$root"
+  # cargo reads settings from the checkout and every folder above it. They can even replace a crate.
+  dir="$root/."
   while [ "$dir" != / ]; do
     dir=$(dirname "$dir")
     for file in "${dir%/}"/.cargo/config{,.toml}; do
       if [ -e "$file" ]; then
-        echo "cargo would read $file, which can change this APK. Move the checkout to a folder that is not below it." >&2
+        echo "cargo would read $file, which can change this APK. Remove the file, or build in a checkout that is not in or below its folder." >&2
         exit 1
       fi
     done
@@ -55,7 +55,7 @@ release)
   # Settings of the caller that would change the APK.
   for name in $(compgen -e); do
     case "$name" in
-    CARGO_BUILD_* | CARGO_PROFILE_* | CARGO_TARGET_* | CARGO_ENCODED_RUSTFLAGS | CARGO_INCREMENTAL | RUSTFLAGS | RUSTC* | RUSTUP_TOOLCHAIN | CFLAGS* | LDFLAGS* | ORG_GRADLE_PROJECT_*)
+    CARGO_BUILD_* | CARGO_PROFILE_* | CARGO_TARGET_* | CARGO_ENCODED_RUSTFLAGS | CARGO_INCREMENTAL | RUSTFLAGS | RUSTC* | RUSTUP_* | CFLAGS* | LDFLAGS* | ORG_GRADLE_PROJECT_*)
       unset "$name"
       ;;
     esac
@@ -80,7 +80,8 @@ release)
   cd "$root" # so that cargo reads no settings from the caller's folder
   target_dir="$root/target/aegis-release"
   rm -rf "$target_dir" "$jni"
-  tasks=(clean assembleRelease --no-build-cache)
+  # The option, because a gradle.user.home in GRADLE_OPTS beats the variable.
+  tasks=(--gradle-user-home "$GRADLE_USER_HOME" clean assembleRelease --no-build-cache)
   apk=app/build/outputs/apk/release/app-release-unsigned.apk
   if [ -n "$(git -C "$root" status --porcelain 2>/dev/null)" ]; then
     echo "Warning: uncommitted changes; this APK matches no commit." >&2

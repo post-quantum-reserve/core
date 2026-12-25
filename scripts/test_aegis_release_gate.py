@@ -361,7 +361,7 @@ class Scanners(unittest.TestCase):
     def test_which_code_is_the_app(self):
         self.assertEqual(gate.own_crates(), {f"crates/aegis-{c}" for c in ("check", "chain", "jni", "qr", "report", "trezor")})
         java = "java/org/continuon/aegis/Evil.kt"
-        for path, inside in (("crates/aegis-jni/src/lib.rs", True), ("crates/aegis-jni/build.rs", True), ("crates/aegis-jni/tests/x.rs", False),
+        for path, inside in (("crates/aegis-jni/src/lib.rs", True), ("crates/aegis-jni/build.rs", True), ("crates/aegis-jni/impl/x.rs", True), ("crates/aegis-jni/tests/x.rs", False),
                              ("crates/aegis-cli/src/main.rs", False), (f"aegis/android/app/src/main/{java}", True),
                              (f"aegis/android/app/src/release/{java}", True), (f"aegis/android/app/src/debug/{java}", False)):
             self.assertEqual(bool(gate.IN_APP.fullmatch(path)), inside, path)

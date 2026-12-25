@@ -9,7 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 # Each stand-in writes down where it ran and which homes it was given.
-RECORD = 'echo "$(basename "$0")|$PWD|$RUSTUP_HOME|$CARGO_HOME|$GRADLE_USER_HOME|${RUSTUP_TOOLCHAIN-}|${ORG_GRADLE_PROJECT_x-}|$*" >> "$LOG"\n'
+RECORD = 'echo "$(basename "$0")|$PWD|$RUSTUP_HOME|$CARGO_HOME|$GRADLE_USER_HOME|${RUSTUP_TOOLCHAIN-}|${ORG_GRADLE_PROJECT_x-}${RUSTUP_DIST_SERVER-}|$*" >> "$LOG"\n'
 CARGO = """[ "$2" = build ] || exit 1
 [ -z "$(ls "$CARGO_HOME")" ] || [ -e "$CARGO_HOME/mine" ] || exit 9
 touch "$CARGO_HOME/mine"
@@ -50,7 +50,7 @@ class ReleaseBuild(unittest.TestCase):
             (self.home / f).write_text("altered")
         self.env = {"PATH": f"{self.top / 'bin'}:{os.environ['PATH']}", "HOME": str(self.home), "LOG": str(self.top / "log"), "ANDROID_HOME": str(sdk),
                     "CARGO_HOME": str(self.home / ".cargo"), "GRADLE_USER_HOME": str(self.home / ".gradle"), "RUSTUP_HOME": str(self.home / ".rustup"),
-                    "RUSTUP_TOOLCHAIN": "nightly", "ORG_GRADLE_PROJECT_x": "1"}
+                    "RUSTUP_TOOLCHAIN": "nightly", "RUSTUP_DIST_SERVER": "https://example.com", "ORG_GRADLE_PROJECT_x": "1"}
 
     def tool(self, path, body):
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -71,12 +71,14 @@ class ReleaseBuild(unittest.TestCase):
         for name, folder, *rest, args in calls:
             self.assertEqual(rest, [str(homes / x) for x in ("rustup", "cargo", "gradle")] + ["", ""], name)
             self.assertIn(self.rust if name != "gradle.sh" else "assembleRelease", args)
+            if name == "gradle.sh":  # the option wins over a gradle.user.home in GRADLE_OPTS, the variable does not
+                self.assertIn(f"--gradle-user-home {homes / 'gradle'} ", args)
             if name == "cargo":
                 self.assertEqual(folder, str(self.root))
         self.assertFalse(homes.exists())
 
-    def test_it_stops_if_cargo_would_read_settings_from_above(self):
-        for folder in (self.top, self.root.parent):
+    def test_it_stops_if_cargo_would_read_settings(self):
+        for folder in (self.top, self.root.parent, self.root):
             for name in ("config", "config.toml"):
                 f = folder / ".cargo" / name
                 f.parent.mkdir(exist_ok=True)
