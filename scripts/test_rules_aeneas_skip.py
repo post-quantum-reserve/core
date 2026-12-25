@@ -69,7 +69,7 @@ class SkipStep(unittest.TestCase):
             "crates/.cargo/config.toml", ".cargo/config.toml", "Cargo.toml", "Cargo.lock",
             "rust-toolchain.toml", ".gitattributes", "crates/.gitattributes", "verification/rules-aeneas/check.sh",
             "verification/rules-aeneas/RulesAeneas/Generated.lean",
-            ".github/workflows/rules-aeneas.yml",
+            ".github/workflows/rules-aeneas.yml", "scripts/test_rules_aeneas_check.py",
         ]:
             with self.subTest(path=path):
                 self.commit(path, "changed")

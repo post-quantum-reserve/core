@@ -39,7 +39,8 @@ jobs:
           if [ "$GITHUB_EVENT_NAME" != workflow_dispatch ] && git diff --quiet HEAD^1 HEAD -- \
             crates/core-types lean verification Cargo.toml Cargo.lock \
             ':(glob)**/.cargo' ':(glob)**/.cargo/**' ':(glob)**/rust-toolchain*' \
-            ':(glob)**/.gitattributes' .github/workflows/rules-aeneas.yml
+            ':(glob)**/.gitattributes' .github/workflows/rules-aeneas.yml \
+            scripts/test_rules_aeneas_check.py
           then
             echo "::notice::No input of the rule code proofs changed, so they were not run again."
             echo "changed=false" >> "$GITHUB_OUTPUT"
@@ -58,3 +59,9 @@ jobs:
           # Compile from source only: drop any checked-in build output.
           find lean verification \( -name .lake -o -name '*.olean' \) -prune -exec rm -rf {} +
           PATH="$RUNNER_TEMP/tools/bin:$PATH" bash verification/rules-aeneas/check.sh
+
+      # The docs job of ci-gates.yml runs these too, but without Lean. They are not locked, so they
+      # run last: nothing that they do can change what was checked above.
+      - name: Test check.sh with the real Lean
+        if: steps.inputs.outputs.changed != 'false'
+        run: PATH="$RUNNER_TEMP/tools/bin:$PATH" python3 -I scripts/test_rules_aeneas_check.py -v

@@ -40,6 +40,8 @@ for folder in crate, crate.parent, root:
             refuse(f"{folder / name} can change what is translated")
 # The job runs only when a file in these folders changes, so none may be a link to a file elsewhere.
 for folder in crate, root / "lean", here:
+    if folder.resolve() != root.resolve() / folder.relative_to(root):
+        refuse(f"{folder} is a link, or is in one, so a change to its target would not be checked")
     for path, dirs, files in os.walk(folder):
         for name in dirs + files:
             if name != ".lake" and os.path.islink(os.path.join(path, name)):
@@ -73,39 +75,38 @@ for path in (here / "RulesAeneas").rglob("*.lean"):
 # Generated.lean is not locked. It is compared with a new translation before anything is built.
 generated = here / "RulesAeneas" / "Generated.lean"
 
-def imported(path, text):
-    """Every name that Lean or Lake can read as an import, and more. Lake needs no space after a
-    keyword, so it reads `importallX` as an import of X. Comments are not left out either."""
-    for word in re.finditer("import", text):
-        rest = text[word.end():].lstrip()
-        for rest in [rest, rest[3:].lstrip()] if rest.startswith("all") else [rest]:
-            name = re.match(r"[\w.'!?]*", rest)[0]
-            after = rest[len(name):]
-            if after.startswith("«") or not name and after.startswith(("--", "/-")):
-                refuse(f"{path}: write a space and a plain name after import, not {rest.split()[0]}")
-            yield name.strip(".")
+def imports(paths):
+    """What each file imports, read by the function that Lake uses to find out what to build."""
+    answers = json.loads(subprocess.run(["lean", "--deps-json", *paths], cwd=here, check=True,
+                                        stdout=subprocess.PIPE).stdout)["imports"]
+    for path, answer in zip(paths, answers, strict=True):
+        if answer["errors"]:
+            refuse(f"{path}: Lean cannot read the imports: {answer['errors'][0]}")
+        yield path, [i["module"] for i in answer["result"]["imports"]]
 
 def locked(path):
     return path.name.endswith("Spec.lean") or path.name == "Axioms.lean" and path.parent in folders
 
-todo = [here / "Axioms.lean", here / "RulesAeneas.lean", *(here / "RulesAeneas").rglob("*.lean")]
+todo = {here / "Axioms.lean", here / "RulesAeneas.lean", *(here / "RulesAeneas").rglob("*.lean")}
 seen = {}
 while todo:
-    path = todo.pop()
-    if path in seen:
-        continue
-    folder = next(f for f in folders if path.is_relative_to(f))
-    seen[path] = ".".join(path.relative_to(folder).with_suffix("").parts)
-    text = path.read_text(encoding="utf-8")
-    found = runs_code.search(text)
-    if found and not locked(path) and path != generated:
-        refuse(f"{path} may not run code while it is built, so do not use this word: {found[0]}")
-    for module in imported(path, text):
-        for file in (f / (module.replace(".", "/") + ".lean") for f in folders):
-            if file.is_file():
-                todo.append(file)
-                if path.name.endswith("Spec.lean") and not locked(file) and file != generated:
-                    refuse(f"{path} is locked, but it imports {file}, which is not")
+    for path in todo:
+        folder = next(f for f in folders if path.is_relative_to(f))
+        seen[path] = ".".join(path.relative_to(folder).with_suffix("").parts)
+        found = runs_code.search(path.read_text(encoding="utf-8"))
+        if found and not locked(path) and path != generated:
+            refuse(f"{path} may not run code while it is built, so do not use this word: {found[0]}")
+    now, todo = sorted(todo), set()
+    for path, names in imports(now):
+        for name in names:
+            if not re.fullmatch(r"[\w.]+", name, re.ASCII):
+                refuse(f"{path}: use only letters, digits and _ in the name of the import {name}")
+            for file in (f / (name.replace(".", "/") + ".lean") for f in folders):
+                if file.is_file():
+                    todo.add(file)
+                    if path.name.endswith("Spec.lean") and not locked(file) and file != generated:
+                        refuse(f"{path} is locked, but it imports {file}, which is not")
+    todo -= seen.keys()
 
 # Every module of this repository that the proofs use. The two at the top declare no theorem.
 top = {"Axioms", "RulesAeneas"}
@@ -169,7 +170,7 @@ export MATHLIB_NO_CACHE_ON_UPDATE=1
 export CI=true
 lake build --no-cache
 lake exe axioms "$tmp/used"
-# The list of modules comes from reading text, so compare it with the modules that Lean really loaded.
+# Compare the list of modules from above with the ones that Lean really loaded.
 grep -qx RulesAeneas "$tmp/used"
 if missed=$(grep -vxF -e RulesAeneas -f "$tmp/modules" "$tmp/used"); then
   echo "error: the proofs use a module that the first check did not see:" $missed >&2

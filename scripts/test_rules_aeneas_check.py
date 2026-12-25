@@ -3,7 +3,8 @@
 
 The proofs say something about the node only if Charon reads the code that users build, and only if
 nothing changes the compiled statements before they are judged. None of the files planted here is
-G1-locked, so check.sh has to refuse them itself. Cargo is the real one.
+G1-locked, so check.sh has to refuse them itself. Cargo is the real one. So is Lean where it is
+installed, as in the Rule Code Proofs job, which runs these tests for that reason.
 """
 
 from __future__ import annotations
@@ -37,6 +38,14 @@ LAKE = """#!/usr/bin/env bash
 echo "$*" >> "$LAKE_LOG"
 [ "$2" != axioms ] || echo "$USED" > "$3"
 """
+# Only for a machine without Lean. It reads the imports as this repository writes them.
+LEAN = """#!/usr/bin/env python3
+import json, re, sys
+from pathlib import Path
+names = [re.findall(r"^(?:public )?import (.+)$", Path(p).read_text("utf-8"), re.M) for p in sys.argv[2:]]
+print(json.dumps({"imports": [{"errors": [], "result": {"imports": [{"module": n} for n in ns]}} for ns in names]}))
+"""
+REAL_LEAN = shutil.which("lean") is not None
 
 
 @unittest.skipUnless(shutil.which("cargo") and shutil.which("bash"), "needs cargo and bash")
@@ -55,7 +64,10 @@ class Check(unittest.TestCase):
         self.write("Cargo.toml", f'[workspace]\nresolver = "2"\nmembers = ["{CRATE}"]\n\n{shared[0]}')
         self.write("Cargo.lock", 'version = 4\n\n[[package]]\nname = "core-types"\nversion = "0.1.0"\n')
         tools = self.tmp / "tools"
-        for name, script in {"charon": CHARON, "aeneas": AENEAS, "lake": LAKE}.items():
+        scripts = {"charon": CHARON, "aeneas": AENEAS, "lake": LAKE}
+        if not REAL_LEAN:
+            scripts["lean"] = LEAN
+        for name, script in scripts.items():
             path = tools / name
             path.parent.mkdir(exist_ok=True)
             path.write_text(script, encoding="utf-8")
@@ -75,12 +87,15 @@ class Check(unittest.TestCase):
         return subprocess.run(["bash", str(self.repo / PACKAGE / "check.sh")], env=self.env,
                               text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
 
+    def refused_at_the_top(self, path: str, text: str, message: str) -> None:
+        self.refused(path, text + (self.repo / path).read_text(encoding="utf-8"), message)
+
     def refused(self, path: str, text: str, message: str, append: bool = False) -> None:
         file = self.repo / path
         before = file.read_bytes() if file.exists() else None
         new_folder = not file.parent.exists()
         self.write(path, text, append)
-        with self.subTest(path=path, text=text):
+        with self.subTest(path=path, text=text[:60]):
             result = self.check()
             self.assertEqual(result.returncode, 1, result.stdout)
             self.assertIn(message, result.stdout)
@@ -133,6 +148,15 @@ class Check(unittest.TestCase):
                     self.assertEqual(result.returncode, 1, result.stdout)
                     self.assertIn("is a link", result.stdout)
                 link.unlink()
+        for folder in ["lean", "verification"]:
+            (self.repo / folder).rename(self.repo / "moved")
+            (self.repo / folder).symlink_to("moved")
+            with self.subTest(folder=folder):
+                result = self.check()
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn("is a link", result.stdout)
+            (self.repo / folder).unlink()
+            (self.repo / "moved").rename(self.repo / folder)
         self.assertFalse(self.log.exists(), "Lean ran on a refused change")
 
     def test_the_source_may_not_ask_how_it_is_compiled(self) -> None:
@@ -168,15 +192,24 @@ class Check(unittest.TestCase):
         self.refused(f"{PACKAGE}/RulesAeneas/New.lean", "#eval 1\n", "may not run code")
         self.refused("lean/wire-codec/WireCodec/CodecProofs.lean", "#eval 1\n", "may not run code", append=True)
         self.write("lean/wire-codec/Unused.lean", "#eval 1\n")
-        # Lake reads some of these where Lean does not. It then still builds the file that they name.
-        for code in ["import Unused\n", "-- import\nimport Unused\n", "/- import all -/ import Unused\n",
-                     "import\n  Unused\n", "importUnused\n", "publicimport Unused\n",
-                     "import all Unused\n", "import allUnused\n", "importall Unused\n"]:
-            self.refused(proofs, code, "may not run code", append=True)
-        for code in ["import «Unused»\n", "import /- -/ Unused\n", "import/- -/Unused\n",
-                     "import--\nUnused\n", "import«Unused»\n",
-                     "import all «Unused»\n", "import all/- -/Unused\n", "import Unused.«A»\n"]:
-            self.refused(proofs, code, "write a space and a plain name", append=True)
+        self.refused_at_the_top(proofs, "import Unused\n", "may not run code")
+
+    @unittest.skipUnless(REAL_LEAN, "needs Lean, which decides what an import is")
+    def test_every_spelling_of_an_import_is_seen(self) -> None:
+        proofs = f"{PACKAGE}/RulesAeneas/Proofs.lean"
+        for path in ["Unused.lean", "Unused/A.lean"]:
+            self.write(f"lean/wire-codec/{path}", "#eval 1\n")
+        # Lake builds the file that these name, also where Lean itself then reports a syntax error.
+        for code in ["-- import\nimport Unused\n", "/- import all -/ import Unused\n",
+                     "import\n  Unused\n", "importUnused\n", "module\npublicimport Unused\n",
+                     "module\nimport all Unused\n", "module\nimport allUnused\n",
+                     "module\nimportall Unused\n", "import «Unused»\n", "import«Unused»\n",
+                     "import /- -/ Unused\n", "import/- -/Unused\n", "import--\nUnused\n",
+                     "import Unused.1\n", "import Unused..X\n", "import Unused.'a\n",
+                     "import Unusedλ\n", "import Unused.«A»\n", "prelude import Unused\n"]:
+            self.refused_at_the_top(proofs, code, "may not run code")
+        for name in ["Unused™", "«Unused.A»", "«../Unused»", "Unused'"]:
+            self.refused_at_the_top(proofs, f"import {name}\n", "in the name of the import")
 
     def test_every_module_can_be_checked_again_by_its_name(self) -> None:
         self.write(f"{PACKAGE}/RulesAeneas/A/B.lean", "")
@@ -184,9 +217,9 @@ class Check(unittest.TestCase):
 
     def test_a_locked_file_imports_only_locked_files(self) -> None:
         spec = f"{PACKAGE}/RulesAeneas/RustSpec.lean"
-        self.refused(spec, "import RulesAeneas.Bytes\n", "is locked, but it imports", append=True)
-        self.refused("lean/wire-codec/WireCodec/CodecSpec.lean", "import WireCodec.CodecProofs\n",
-                     "is locked, but it imports", append=True)
+        self.refused_at_the_top(spec, "import RulesAeneas.Bytes\n", "is locked, but it imports")
+        self.refused_at_the_top("lean/wire-codec/WireCodec/CodecSpec.lean", "import WireCodec.CodecProofs\n",
+                                "is locked, but it imports")
 
 
 if __name__ == "__main__":
