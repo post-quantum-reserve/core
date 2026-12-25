@@ -25,6 +25,9 @@ use std::time::Duration;
 
 /// Operators of seeds that a node stays connected to during its first sync.
 pub const SEED_OPERATORS: usize = 3;
+/// How long the first sync goes on after the first answer to a `getheaders`, if seeds of fewer
+/// operators than that have answered one. Each seed is tried twice in this time.
+pub const SEEDS_WAIT: Duration = Duration::from_secs(15 * 60);
 /// Age of the newest block at which the node asks somebody else.
 pub const NO_BLOCK_FOR: Duration = Duration::from_secs(30 * 60);
 /// Each node adds a random part of this. Otherwise all of them would ask the seeds in the same
@@ -140,6 +143,10 @@ pub struct Finder {
     sample: Option<Sample>,
     own: Vec<SocketAddr>,
     first_sync: bool,
+    /// The operators of seeds that have shown their headers in the first sync.
+    heard: HashSet<Operator>,
+    /// When the first peer did so.
+    heard_at: Option<Duration>,
     /// [`NO_BLOCK_FOR`] and the random part of this node.
     no_block_for: Duration,
     /// When the newest block will be that old.
@@ -227,6 +234,8 @@ impl Finder {
             passed_on: PassedOn::default(),
             sample: None,
             first_sync: true,
+            heard: HashSet::new(),
+            heard_at: None,
             no_block_for,
             no_block_at: now.mono + no_block_for,
             last_check: None,
@@ -255,6 +264,32 @@ impl Finder {
     /// connections to seeds are no longer needed.
     pub fn first_sync_done(&mut self) {
         self.first_sync = false;
+    }
+
+    /// The peer has answered `getheaders`, and has no more headers to show.
+    pub fn heard(&mut self, id: PeerId, now: Now) {
+        let conn = self.conns.get(&id).filter(|c| c.kind.is_some());
+        let Some(addr) = conn.filter(|_| self.first_sync).map(|c| c.addr) else {
+            return;
+        };
+        self.heard_at.get_or_insert(now.mono);
+        let seed = self.config.seeds.iter().find(|s| s.addr == addr);
+        self.heard.extend(seed.map(operator));
+    }
+
+    /// Whether the first sync may end once the node has every block it knows of. One seed is not
+    /// enough, because it could keep the node from the others by showing no blocks, or a few.
+    pub fn has_heard_enough(&self, now: Now) -> bool {
+        self.heard.len() >= self.operators_needed()
+            || self.heard_at.is_some_and(|at| now.mono >= at + SEEDS_WAIT)
+    }
+
+    /// [`SEED_OPERATORS`], or how many the list has.
+    fn operators_needed(&self) -> usize {
+        let seeds = self.config.seeds.iter();
+        let others = seeds.filter(|s| !self.own.contains(&s.addr));
+        let listed: HashSet<_> = others.map(operator).collect();
+        listed.len().min(SEED_OPERATORS)
     }
 
     /// The best chain has a new last block, with this timestamp. Peers that hold blocks back do not
@@ -361,13 +396,7 @@ impl Finder {
         if !self.first_sync {
             return 0;
         }
-        let others = self
-            .config
-            .seeds
-            .iter()
-            .filter(|s| !self.own.contains(&s.addr));
-        let listed: HashSet<_> = others.map(operator).collect();
-        let wanted = listed.len().min(SEED_OPERATORS);
+        let wanted = self.operators_needed();
         wanted.saturating_sub(self.seed_operators().len())
     }
 

@@ -22,7 +22,7 @@ use super::headers::HeaderRules;
 use super::message::{AddrEntry, GetBlock, Kind, Message, NotFound};
 use super::network::{Answer, Clock, Config, Handler, Hash, Network, Peer, Source, Verdict};
 use super::peers::{InboundPeer, PeerId};
-use super::served::{Served, RECENT_BLOCKS};
+use super::served::{Charge, Served, RECENT_BLOCKS};
 use super::session::Received;
 use super::storage::{check_body, BlockAnswer, Body, Storage};
 use super::sync::{HeaderSync, Out};
@@ -94,7 +94,7 @@ struct Joined<R: HeaderRules> {
     /// Locked from before the store gets a block until its answer is in `chains`, so that these come
     /// in the right order.
     adding: Mutex<()>,
-    served: Mutex<Served>,
+    served: Arc<Mutex<Served>>,
     /// The last failure of this node's own disk.
     failure: Mutex<Option<String>>,
 }
@@ -105,6 +105,26 @@ struct HeadersAnswer<R> {
     chains: Arc<Mutex<Chains<R>>>,
     request_id: u32,
     ids: Vec<Hash32>,
+    charge: Charge,
+}
+
+/// The payload of an `addr`.
+struct AddrAnswer {
+    payload: Vec<u8>,
+    charge: Charge,
+}
+
+impl Source for AddrAnswer {
+    fn read_at(&mut self, offset: u64, part: &mut [u8]) -> io::Result<()> {
+        let offset = usize::try_from(offset).map_err(io::Error::other)?;
+        let wanted = self.payload.get(offset..offset + part.len());
+        part.copy_from_slice(wanted.ok_or(io::ErrorKind::UnexpectedEof)?);
+        Ok(())
+    }
+
+    fn sent(&mut self, bytes: u64) {
+        self.charge.sent = bytes;
+    }
 }
 
 const COUNT_BYTES: usize = 6;
@@ -135,6 +155,10 @@ impl<R: HeaderRules> Source for HeadersAnswer<R> {
         let wanted = bytes.get(offset - start..end - start);
         part.copy_from_slice(wanted.ok_or(io::ErrorKind::UnexpectedEof)?);
         Ok(())
+    }
+
+    fn sent(&mut self, bytes: u64) {
+        self.charge.sent = bytes;
     }
 }
 
@@ -181,7 +205,7 @@ impl<R: HeaderRules> Service<R> {
             jobs: storage.as_ref().map(|_| jobs),
             storage,
             adding: Mutex::new(()),
-            served: Mutex::new(served),
+            served: Arc::new(Mutex::new(served)),
             failure: Mutex::new(None),
         };
         let network = Arc::new(Network::new(config, joined, hash, clock)?);
@@ -383,8 +407,24 @@ impl<R: HeaderRules> Joined<R> {
                 }
             }
             Action::AtTip(at_tip) => network.set_at_tip(at_tip),
-            Action::FirstSyncDone => self.finder().first_sync_done(),
+            Action::MayEndFirstSync => self.end_first_sync(),
         }
+    }
+
+    /// Every block of the best known chain is connected.
+    fn end_first_sync(&self) {
+        if !self.finder().has_heard_enough(self.now()) {
+            return;
+        }
+        {
+            let headers = &mut self.chains().headers;
+            // A seed may have shown more just now.
+            if headers.tree().active() != headers.tree().best() {
+                return;
+            }
+            headers.first_sync_done();
+        }
+        self.finder().first_sync_done();
     }
 
     /// Gives a block to the store. Runs on a thread of its own.
@@ -424,7 +464,7 @@ impl<R: HeaderRules> Joined<R> {
                 return Verdict::Keep;
             };
             blocks.answered(peer, &id, self.now());
-            blocks.wants(&chains.headers, &id)
+            blocks.wants(&chains.headers, peer, &id)
         };
         if is_wanted {
             let Ok(bytes) = check_body(self.hash, block) else {
@@ -437,7 +477,7 @@ impl<R: HeaderRules> Joined<R> {
             if let Some(blocks) = &mut chains.blocks {
                 match body {
                     Some(body) => blocks.arrived(&chains.headers, peer, id, body),
-                    None => blocks.failed(self.now()),
+                    None => blocks.not_written(peer, self.now()),
                 }
             }
         }
@@ -472,21 +512,21 @@ impl<R: HeaderRules> Joined<R> {
             return None;
         }
         let length = blocks.size(id).map_err(|e| self.failed(&e)).ok()??;
-        if !self.may_have(peer, u64::from(length), Some(id)) {
-            return None;
-        }
+        let charge = self.charge(peer, u64::from(length), Some(id))?;
         Some(Answer::Stored {
             kind: Kind::Block,
             length,
             source: Box::new(BlockAnswer {
                 blocks: blocks.clone(),
                 id: *id,
+                charge,
             }),
         })
     }
 
-    fn may_have(&self, peer: PeerId, bytes: u64, block: Option<&Hash32>) -> bool {
-        lock(&self.served).charge(peer, bytes, block, self.clock.now())
+    /// Counts an answer (G25). `None` if the peer may not have it.
+    fn charge(&self, peer: PeerId, bytes: u64, block: Option<&Hash32>) -> Option<Charge> {
+        Charge::new(&self.served, peer, bytes, block, self.clock.now())
     }
 
     // ------------------------------------------------------------ hidden blocks
@@ -569,7 +609,18 @@ impl<R: HeaderRules> Handler for Joined<R> {
             // The node asks for nothing else yet, so this was unasked and has been charged.
             _ => return Verdict::Keep,
         };
-        let (verdict, out) = self.chains().headers.headers(peer, headers, self.now());
+        let last = headers.headers.last().map(|h| block_id(&self.hash, h));
+        let (verdict, out, has_told_all) = {
+            let chains = &mut *self.chains();
+            let (verdict, out) = chains.headers.headers(peer, headers, self.now());
+            if let (Some(blocks), Some(last)) = (&mut chains.blocks, last) {
+                blocks.shown(&chains.headers, peer, &last);
+            }
+            (verdict, out, chains.headers.has_told_all(peer))
+        };
+        if has_told_all && !matches!(verdict, Verdict::Disconnect) {
+            self.finder().heard(peer, self.now());
+        }
         if let Some(network) = self.network() {
             self.send(&network, out);
             self.go_on(&network);
@@ -593,21 +644,27 @@ impl<R: HeaderRules> Handler for Joined<R> {
         match wanted {
             Wanted::Addresses => {
                 let entries = self.finder().getaddr_answer(self.now());
-                let message = Message::Addr(entries);
-                let length = message.encode_payload().map_or(0, |p| p.len());
-                if !self.may_have(peer, length as u64, None) {
+                let Ok(payload) = Message::Addr(entries).encode_payload() else {
+                    return Answer::Missing;
+                };
+                let length = payload.len();
+                let Some(charge) = self.charge(peer, length as u64, None) else {
                     return Answer::Enough;
+                };
+                Answer::Stored {
+                    kind: Kind::Addr,
+                    length: length as u32,
+                    source: Box::new(AddrAnswer { payload, charge }),
                 }
-                Answer::Message(message)
             }
             Wanted::Headers(request) => {
                 let Some(ids) = self.chains().headers.answer(peer, request) else {
                     return Answer::Refused(Violation::UnknownLocator);
                 };
                 let length = COUNT_BYTES + ids.len() * HEADER_BYTES;
-                if !self.may_have(peer, length as u64, None) {
+                let Some(charge) = self.charge(peer, length as u64, None) else {
                     return Answer::Enough;
-                }
+                };
                 Answer::Stored {
                     kind: Kind::Headers,
                     length: length as u32,
@@ -615,6 +672,7 @@ impl<R: HeaderRules> Handler for Joined<R> {
                         chains: self.chains.clone(),
                         request_id: request.request_id,
                         ids,
+                        charge,
                     }),
                 }
             }
@@ -737,7 +795,7 @@ mod tests {
             storage: None,
             jobs: None,
             adding: Mutex::new(()),
-            served: Mutex::new(Served::new(now.mono)),
+            served: Arc::new(Mutex::new(Served::new(now.mono))),
             failure: Mutex::new(None),
         })
     }
@@ -791,10 +849,8 @@ mod tests {
         assert_eq!(joined.chains().headers.syncs(), 0);
     }
 
-    /// G25: a peer that has had enough gets no more blocks. Asking for anything else ends its
-    /// connection.
-    #[test]
-    fn a_peer_that_has_had_enough() {
+    /// A node that has a block of 200 bytes for every ID.
+    fn with_one_block(name: &str) -> Joined<NoRules> {
         struct OneBlock;
         impl Blocks for OneBlock {
             fn add(&self, _: &Hash32, _: &[u8]) -> Result<Outcome, StoreError> {
@@ -808,12 +864,20 @@ mod tests {
             }
         }
         let mut joined = Arc::into_inner(joined()).unwrap();
-        let dir = std::env::temp_dir().join(format!("pqr-enough-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("pqr-{name}-{}", std::process::id()));
         joined.storage = Some(Storage {
             blocks: Arc::new(OneBlock),
             bodies: Bodies::open(&dir).unwrap(),
         });
         std::fs::remove_dir(&dir).unwrap();
+        joined
+    }
+
+    /// G25: a peer that has had enough gets no more blocks. Asking for anything else ends its
+    /// connection.
+    #[test]
+    fn a_peer_that_has_had_enough() {
+        let joined = with_one_block("enough");
         let id = PeerId(1);
         let ip = Ipv4Addr::new(20, 0, 0, 1);
         lock(&joined.served).connected(id, ip.into());
@@ -830,11 +894,43 @@ mod tests {
             (blocks, [&headers, &Wanted::Addresses].map(is_over))
         };
         assert_eq!(answers(), ([true; 2], [false; 2]));
-        assert!(joined.may_have(id, served::SHARED_FROM, None));
+        let mut all = joined.charge(id, served::SHARED_FROM, None).unwrap();
+        all.sent = served::SHARED_FROM;
+        drop(all);
         assert_eq!(answers(), ([false; 2], [true; 2]));
         // A block that is not on the validated chain is missing for everybody.
         let other = joined.answer(id, &Wanted::Block([9; 32]));
         assert!(matches!(other, Answer::Missing));
+    }
+
+    /// G25 counts what was sent of each kind of answer, and nothing else.
+    #[test]
+    fn only_what_is_sent_counts() {
+        let joined = with_one_block("sent");
+        let genesis = joined.chains().headers.tree().genesis().id;
+        let headers = Wanted::Headers(GetHeaders {
+            request_id: 1,
+            locator: vec![genesis],
+            stop_id: [0; 32],
+        });
+        let kinds = [headers, Wanted::Addresses, Wanted::Block(genesis)];
+        for (n, wanted) in kinds.iter().enumerate() {
+            *lock(&joined.served) = Served::new(Duration::ZERO);
+            let id = PeerId(n as u64);
+            let ip = Ipv4Addr::new(20, 0, 0, 1);
+            lock(&joined.served).connected(id, ip.into());
+            let mut most = joined.charge(id, served::SHARED_FROM - 1, None).unwrap();
+            most.sent = served::SHARED_FROM - 1;
+            drop(most);
+            // One byte is left, and then the group is over its share.
+            for (sent, is_more) in [(0, true), (0, true), (1, true), (0, false)] {
+                match joined.answer(id, wanted) {
+                    Answer::Stored { mut source, .. } if is_more => source.sent(sent),
+                    Answer::Enough | Answer::Missing if !is_more => {}
+                    _ => panic!("{n}, {sent}"),
+                }
+            }
+        }
     }
 
     /// An attempt can fail before [`Network::connect`] has returned its ID.

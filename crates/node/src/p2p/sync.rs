@@ -620,6 +620,13 @@ impl<R: HeaderRules> HeaderSync<R> {
         }
     }
 
+    /// Whether the peer has answered all that this node wants to ask it about its headers.
+    pub fn has_told_all(&self, id: PeerId) -> bool {
+        let peer = self.peers.get(&id);
+        let is_done = peer.is_some_and(|p| p.asked.is_none() && p.next.is_none());
+        is_done && self.syncs.iter().all(|s| s.peer != id)
+    }
+
     /// How the chain of this peer compares with the validated blocks, as far as it is known.
     pub fn compare(&self, id: PeerId) -> Check {
         let Some(peer) = self.peers.get(&id) else {

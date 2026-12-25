@@ -47,6 +47,9 @@ pub const MAX_SILENT_INBOUND: usize = 2;
 pub const STALL_LEAST: Duration = Duration::from_secs(2);
 pub const STALL_MOST: Duration = Duration::from_secs(64);
 pub const STALL_AT_END: Duration = Duration::from_secs(20);
+/// How long a peer may deliver no block while the node asks fewer than [`MAX_AT_ONCE`]: the time
+/// that C3 gives a full block, and 10 s for the request to get there.
+pub const SILENT_FOR: Duration = Duration::from_secs(104);
 /// A block that takes longer than this is slow: half of the time that C3 gives a full one.
 pub const SLOW_BLOCK: Duration = Duration::from_secs(47);
 /// How long a peer that did not have a block is not asked for it and later ones again, unless it
@@ -83,8 +86,10 @@ pub enum Action {
     Remove(Body),
     /// Whether the node has caught up.
     AtTip(bool),
-    /// The first sync has ended.
-    FirstSyncDone,
+    /// Every block of the best known chain is connected. This ends the first sync, if enough seeds
+    /// have shown what they know ([`super::finder::Finder::has_heard_enough`]). It comes each time
+    /// until [`HeaderSync::first_sync_done`] is called.
+    MayEndFirstSync,
 }
 
 /// What the store made of a block.
@@ -112,9 +117,10 @@ struct Peer {
     height: u64,
     /// The blocks it was asked for, from the oldest.
     owes: Vec<Owed>,
-    /// It did not have the block at this height: until when that counts, and the last block it said
-    /// to have then.
-    lacks: Option<(u64, Duration, Hash32)>,
+    /// It did not have the block at this height, and until when that counts.
+    lacks: Option<(u64, Duration)>,
+    /// A block that it has sent, while the caller checks it and puts it on disk.
+    checking: Option<Hash32>,
     /// It held up the sync, so it gets nothing new until it has delivered all it owes.
     one_at_a_time: bool,
     /// It let a new block wait. It is asked last until it delivers one.
@@ -306,6 +312,7 @@ impl BlockSync {
             height,
             owes: Vec::new(),
             lacks: None,
+            checking: None,
             one_at_a_time: false,
             is_late: false,
             last_block: now.mono,
@@ -333,9 +340,23 @@ impl BlockSync {
         }
     }
 
-    /// Whether a block that has just arrived is of use. If so, the caller checks that its body
-    /// belongs to the header, puts it on disk and calls [`BlockSync::arrived`].
-    pub fn wants<R: HeaderRules>(&self, headers: &HeaderSync<R>, block: &Hash32) -> bool {
+    /// Whether a block that has just arrived from this peer is of use. If so, nobody else is asked
+    /// for it while the caller checks that its body belongs to the header and puts it on disk. After
+    /// that, it calls [`BlockSync::arrived`] or [`BlockSync::not_written`], or disconnects the peer.
+    pub fn wants<R: HeaderRules>(
+        &mut self,
+        headers: &HeaderSync<R>,
+        id: PeerId,
+        block: &Hash32,
+    ) -> bool {
+        let is_wanted = self.is_missing(headers, block);
+        if let Some(peer) = self.peers.get_mut(&id).filter(|_| is_wanted) {
+            peer.checking = Some(*block);
+        }
+        is_wanted
+    }
+
+    fn is_missing<R: HeaderRules>(&self, headers: &HeaderSync<R>, block: &Hash32) -> bool {
         let tree = headers.tree();
         tree.contains(block) && !tree.has_block(block) && !self.waiting.contains_key(block)
     }
@@ -366,14 +387,35 @@ impl BlockSync {
         block: Hash32,
         body: Body,
     ) {
+        self.is_checked(id);
         // Another peer may have been faster.
-        if self.wants(headers, &block) {
+        if self.is_missing(headers, &block) {
             self.waiting.insert(block, Waiting { body, from: id });
             let owed = self.peers.values_mut().flat_map(|p| &mut p.owes);
             owed.filter(|o| o.id == block)
                 .for_each(|o| o.arrived = true);
         } else {
             self.out.push(Action::Remove(body));
+        }
+    }
+
+    /// A block that [`BlockSync::wants`] could not be put on disk.
+    pub fn not_written(&mut self, id: PeerId, now: Now) {
+        self.is_checked(id);
+        self.failed(now);
+    }
+
+    fn is_checked(&mut self, id: PeerId) {
+        if let Some(peer) = self.peers.get_mut(&id) {
+            peer.checking = None;
+        }
+    }
+
+    /// The peer has sent the header of this stored block, so it has it by now, and those before it.
+    pub fn shown<R: HeaderRules>(&mut self, headers: &HeaderSync<R>, id: PeerId, block: &Hash32) {
+        let height = headers.tree().height(block);
+        if let (Some(height), Some(peer)) = (height, self.peers.get_mut(&id)) {
+            peer.lacks.take_if(|(lacks, _)| height >= *lacks);
         }
     }
 
@@ -398,11 +440,9 @@ impl BlockSync {
         self.stall.take_if(|s| s.peer == id);
         peer.one_at_a_time &= !peer.owes.is_empty();
         if let (Some(supplier), Some(height)) = (supplier, lowest) {
-            let before = peer.lacks.filter(|(_, until, has)| {
-                now.mono < *until && *has == supplier.has // else it is over
-            });
-            let height = before.map_or(height, |(before, _, _)| before.min(height));
-            peer.lacks = Some((height, now.mono + LACKS_FOR, supplier.has));
+            let before = peer.lacks.filter(|(_, until)| now.mono < *until);
+            let height = before.map_or(height, |(before, _)| before.min(height));
+            peer.lacks = Some((height, now.mono + LACKS_FOR));
             let promised = peer.services & FULL_HISTORY != 0;
             if supplier.outbound && promised && height + RECENT <= peer.height {
                 self.out.push(Action::Replace(id));
@@ -556,8 +596,7 @@ impl BlockSync {
             }
         }
         if headers.is_first_sync() && headers.tree().active() == headers.tree().best() {
-            headers.first_sync_done();
-            self.out.push(Action::FirstSyncDone);
+            self.out.push(Action::MayEndFirstSync);
         }
         self.tidy(headers, &paths, lead);
         if now.mono < self.paused_until {
@@ -609,9 +648,12 @@ impl BlockSync {
         });
         let path = |tip: &Hash32| {
             let missing = tree.missing(tip, WINDOW)?;
+            // This can walk over thousands of headers, and most peers have the same last block.
+            let mut shared = HashMap::new();
             let can = suppliers.iter().map(|s| {
-                let shared = tree.shared(&missing, &s.has);
-                (*s, shared.min(self.has_up_to(s, missing.from, now)))
+                let shared = shared.entry(s.has);
+                let shared = *shared.or_insert_with(|| tree.shared(&missing, &s.has));
+                (*s, shared.min(self.has_up_to(s.id, missing.from, now)))
             });
             let can = can.filter(|(_, count)| *count > 0).collect();
             Some(Path { missing, can })
@@ -630,12 +672,12 @@ impl BlockSync {
 
     /// How many blocks from height `from` on the peer may have, as far as it has not said that it
     /// lacks them.
-    fn has_up_to(&self, supplier: &Supplier, from: u64, now: Now) -> usize {
-        match self.peers.get(&supplier.id) {
+    fn has_up_to(&self, id: PeerId, from: u64, now: Now) -> usize {
+        match self.peers.get(&id) {
             None => 0,
             Some(peer) if peer.is_leaving => 0,
             Some(peer) => match peer.lacks {
-                Some((height, until, has)) if now.mono < until && has == supplier.has => {
+                Some((height, until)) if now.mono < until => {
                     usize::try_from(height.saturating_sub(from)).unwrap_or(usize::MAX)
                 }
                 _ => usize::MAX,
@@ -646,8 +688,22 @@ impl BlockSync {
     /// Whether the first missing block has arrived, or was requested, or can be.
     fn is_alive(&self, path: &Path) -> bool {
         let first = path.missing.ids.first();
-        !path.can.is_empty()
-            || first.is_some_and(|id| self.waiting.contains_key(id) || self.is_asked(id))
+        !path.can.is_empty() || first.is_some_and(|id| self.is_here(id) || self.is_asked(id))
+    }
+
+    /// The blocks that have arrived and are not on disk yet.
+    fn checking(&self) -> impl Iterator<Item = &Hash32> {
+        self.peers.values().filter_map(|p| p.checking.as_ref())
+    }
+
+    /// Whether the block has arrived.
+    fn is_here(&self, id: &Hash32) -> bool {
+        self.waiting.contains_key(id) || self.checking().any(|c| c == id)
+    }
+
+    /// The blocks that have arrived and those that were requested, for G7 and G28.
+    fn expected_blocks(&self) -> usize {
+        self.waiting.len() + self.checking().count() + self.asked()
     }
 
     fn is_asked(&self, id: &Hash32) -> bool {
@@ -672,7 +728,7 @@ impl BlockSync {
         headers.set_received(received);
         // While the node is behind, the best chain can change, and change back. So blocks stay until
         // the place is needed (G28).
-        let is_full = self.waiting.len() + self.asked() >= WINDOW;
+        let is_full = self.expected_blocks() >= WINDOW;
         if self.synced || is_full {
             let paths = paths.iter().enumerate();
             let paths = paths.filter(|(n, _)| !is_full || Some(*n) == lead);
@@ -691,10 +747,11 @@ impl BlockSync {
     /// Asks for the blocks of one chain in height order (§8, "First sync").
     fn download(&mut self, path: &Path, requests: &mut Requests, now: Now) {
         let ids = &path.missing.ids;
-        let asked: HashSet<_> = self.owed().map(|o| o.id).collect();
+        let asked = self.owed().map(|o| &o.id).chain(self.checking());
+        let asked: HashSet<_> = asked.collect();
         // What nobody was asked for, as places in `ids`.
         let is_open =
-            |(_, id): &(usize, &Hash32)| !asked.contains(*id) && !self.waiting.contains_key(*id);
+            |(_, id): &(usize, &Hash32)| !asked.contains(id) && !self.waiting.contains_key(*id);
         let mut open: BTreeSet<usize> = ids
             .iter()
             .enumerate()
@@ -727,9 +784,9 @@ impl BlockSync {
         self.turn = self.turn.wrapping_add(1);
         let first = self.turn % able.len().max(1);
         able.rotate_left(first);
-        let mut asked = self.asked();
+        let (mut asked, mut expected) = (self.asked(), self.expected_blocks());
         for (supplier, part) in able {
-            while asked < MAX_ASKED && self.waiting.len() + asked < WINDOW {
+            while asked < MAX_ASKED && expected < WINDOW {
                 let next = first_in(&open, &part).filter(|_| self.has_room(supplier.id));
                 let Some((at, id)) = next.and_then(|at| Some((at, ids.get(at)?))) else {
                     break;
@@ -737,6 +794,7 @@ impl BlockSync {
                 self.request(supplier.id, *id, requests, now);
                 open.remove(&at);
                 asked += 1;
+                expected += 1;
             }
         }
         // The stall rule starts when the end of the window or of the chain prevents the next request.
@@ -752,7 +810,7 @@ impl BlockSync {
         let Some(id) = path.missing.ids.first() else {
             return;
         };
-        if self.waiting.contains_key(id) {
+        if self.is_here(id) {
             return; // the store is the slow one
         }
         let holders = self.holders(id);
@@ -792,6 +850,19 @@ impl BlockSync {
 
     /// Disconnects a peer that held up the sync for too long.
     fn expire(&mut self, now: Now) {
+        // Silent peers keep their places when the node asks fewer. On a slow line they would soon
+        // have all of them, because C3 ends only the others. The limit for a silent peer with
+        // 16 blocks (C13) is 18 minutes.
+        if self.at_once < MAX_AT_ONCE {
+            let is_silent = |p: &Peer| {
+                let since = p.owes.first().map(|o| o.since.max(p.last_block));
+                since.is_some_and(|since| now.mono >= since + SILENT_FOR)
+            };
+            let silent = self.peers.iter().filter(|(_, p)| is_silent(p));
+            for id in silent.map(|(id, _)| *id).collect::<Vec<_>>() {
+                self.disconnect(id);
+            }
+        }
         if let Some(stall) = self.stall.take_if(|s| now.mono >= s.until) {
             self.disconnect(stall.peer);
             self.stall_time = (self.stall_time * 2).min(STALL_MOST);
@@ -848,11 +919,10 @@ impl BlockSync {
     /// "New blocks").
     fn ask_for_new(&mut self, path: &Path, requests: &mut Requests, now: Now) {
         for (at, id) in path.missing.ids.iter().enumerate() {
-            let asked = self.asked();
-            if asked >= MAX_ASKED || self.waiting.len() + asked >= WINDOW {
+            if self.asked() >= MAX_ASKED || self.expected_blocks() >= WINDOW {
                 return;
             }
-            if self.waiting.contains_key(id) {
+            if self.is_here(id) {
                 continue;
             }
             let holders = self.holders(id);

@@ -5,6 +5,7 @@ use super::blocks::Outcome;
 use super::headers::{first_without, HeaderRules};
 use super::message::MAX_HEADERS;
 use super::network::{Hash, Source};
+use super::served::Charge;
 use super::sync::HeaderSync;
 use crate::chain::{Added, ChainRules, ChainStore};
 use crate::crc32c::crc32c;
@@ -221,12 +222,17 @@ where
 pub(super) struct BlockAnswer {
     pub blocks: Arc<dyn Blocks>,
     pub id: Hash32,
+    pub charge: Charge,
 }
 
 impl Source for BlockAnswer {
     fn read_at(&mut self, offset: u64, part: &mut [u8]) -> io::Result<()> {
         let read = self.blocks.read_part(&self.id, offset, part);
         read.map_err(io::Error::other)
+    }
+
+    fn sent(&mut self, bytes: u64) {
+        self.charge.sent = bytes;
     }
 }
 
