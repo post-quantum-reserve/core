@@ -389,8 +389,8 @@ class RunawayTests(unittest.TestCase):
         (out / "meta.json").write_text('{"pr": "1", "head": "%s", "scope": "rules and diff"}' % HEAD)
         (out / "input.md").write_text("package")
         replies = [{"id": f"gen-1765890000-{i:06d}", "model": model,
-                    "usage": {}, "choices": [{"finish_reason": f,
-                                              "message": {"content": "" if f == "length" else MODEL_OUT}}]}
+                    "usage": {}, "choices": [{"finish_reason": "stop" if f == "empty" else f,
+                                              "message": {"content": MODEL_OUT if f == "stop" else ""}}]}
                    for i, f in enumerate(finishes)]
         with mock.patch.dict(os.environ, {"OPENROUTER_API_KEY": "k"}), \
                 mock.patch.object(ds, "api", side_effect=replies) as api:
@@ -403,6 +403,12 @@ class RunawayTests(unittest.TestCase):
         self.assertEqual(api.call_count, 2)
         self.assertIn("gen-1765890000-000001", body.splitlines()[0])
         self.assertNotIn("temperature", api.call_args.args[2])
+
+    def test_an_answer_with_no_text_is_retried(self):
+        # #647, Dec 25: two runs stopped normally with 34k and 48k tokens, all of them reasoning.
+        api, body = self.run_review(["empty", "stop"])
+        self.assertEqual(api.call_count, 2)
+        self.assertIn("gen-1765890000-000001", body.splitlines()[0])
 
     def test_muse_uses_the_paid_listing_and_counts_as_meta(self):
         # The :free listing had no endpoints on Dec 16 (Gemini pass on 3203f78).
