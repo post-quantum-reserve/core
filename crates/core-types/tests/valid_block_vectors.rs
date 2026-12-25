@@ -12,9 +12,11 @@ mod support;
 use core_types::block::*;
 use core_types::chainwork::{block_work, ChainWork};
 use core_types::codec::{self, *};
-use core_types::spend::{connect_block, Env, SpendError, Utxo, UtxoEntry};
+use core_types::spend::{connect_block, Coins, Env, Failure, SpendError, UtxoEntry};
 use core_types::weight::ExtraSigWeight;
 use core_types::Hash32;
+use std::collections::HashMap;
+use std::convert::Infallible;
 use support::Json;
 
 const VALID_BLOCK_VECTORS: &str = include_str!("../../../vectors/valid_block_vectors.json");
@@ -45,6 +47,21 @@ fn toy_verify(
 ) -> bool {
     let data = [&[scheme.byte()][..], pubkey, message].concat();
     signature[..32] == toy_hash(0xff, &data)
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Utxo(HashMap<OutPoint, UtxoEntry>);
+
+impl Coins for Utxo {
+    type Error = Infallible;
+
+    fn take(&mut self, outpoint: &OutPoint) -> Result<Option<UtxoEntry>, Infallible> {
+        Ok(self.0.remove(outpoint))
+    }
+
+    fn add(&mut self, outpoint: OutPoint, entry: UtxoEntry) -> Result<bool, Infallible> {
+        Ok(self.0.insert(outpoint, entry).is_none())
+    }
 }
 
 /// Every header from genesis to the tip, and the coins after the tip.
@@ -101,8 +118,11 @@ fn connect(
         verify: toy_verify,
         genesis_id,
     };
-    let utxo =
-        connect_block(&env, height, &state.utxo, block.txs.as_slice()).map_err(Fault::Spend)?;
+    let mut utxo = state.utxo.clone();
+    connect_block(&env, height, &mut utxo, block.txs.as_slice()).map_err(|e| match e {
+        Failure::Invalid(e) => Fault::Spend(e),
+        Failure::Local(e) => match e {},
+    })?;
     let mut headers = state.headers.clone();
     headers.push(block.header);
     Ok(State { headers, utxo })
@@ -115,7 +135,7 @@ fn genesis(genesis_id: Hash32, bytes: &[u8]) -> Option<State> {
         && genesis_body_valid(block.txs.as_slice());
     valid.then(|| State {
         headers: vec![block.header],
-        utxo: Utxo::new(),
+        utxo: Utxo(HashMap::new()),
     })
 }
 
@@ -139,9 +159,9 @@ fn utxo(j: &Json) -> Utxo {
         };
         (prevout, entry)
     });
-    let set: Utxo = entries.collect();
+    let set: HashMap<_, _> = entries.collect();
     assert_eq!(set.len(), j.arr().len(), "an OutPoint is listed twice");
-    set
+    Utxo(set)
 }
 
 /// The rule each invalid row breaks, judged from its name and not from the code.
