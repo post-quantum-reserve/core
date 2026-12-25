@@ -1132,6 +1132,20 @@ fn pushes_without_a_place() {
     assert!(!node.push(1));
 }
 
+/// A peer gets one try with each block, also if the first came to nothing.
+#[test]
+fn a_second_push_of_a_block() {
+    let (mut node, chain) = caught_up(20, 3, &[(1, FULL_PEER), (2, FULL_PEER)]);
+    assert!(node.push(1));
+    let now = node.now();
+    let ids = [chain.ids[21]];
+    node.blocks.not_found(&node.headers, PeerId(1), &ids, now);
+    assert!(!node.blocks.is_owed(PeerId(1), &ids[0]));
+    node.peers.insert(PeerId(1), (0, 20));
+    assert!(!node.push(1));
+    assert!(node.push(2));
+}
+
 /// Requests for compact blocks: only from a peer that may not push, and only for the next block.
 #[test]
 fn when_compact_blocks_are_requested() {
@@ -1231,6 +1245,11 @@ fn who_never_finishes_loses_its_place() {
     node.deliver(PeerId(1), chain.ids[21]);
     assert_eq!(node.selected(), [1]);
     assert!(node.push(1));
+    // Useless pushes do not hide that one.
+    for n in 0..20 {
+        let now = node.now();
+        assert!(!node.blocks.pushed(&node.headers, PeerId(1), [n; 32], now));
+    }
     node.peers.insert(PeerId(3), (0, 21));
     assert!(node.push(3));
     node.deliver_as(PeerId(3), chain.ids[22], true);

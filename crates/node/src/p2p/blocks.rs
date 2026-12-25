@@ -114,6 +114,8 @@ struct Owed {
     since: Duration,
     /// Somebody else has delivered it, so it does not count in G6 any more.
     arrived: bool,
+    /// Whether the peer pushed it.
+    is_push: bool,
 }
 
 struct Peer {
@@ -649,6 +651,7 @@ impl BlockSync {
             id: block,
             since: now.mono,
             arrived: false,
+            is_push: true,
         });
         true
     }
@@ -720,7 +723,7 @@ impl BlockSync {
     fn is_too_slow(&self, id: PeerId, now: Now) -> bool {
         self.peers.get(&id).is_some_and(|p| {
             let mut late = p.owes.iter().filter(|o| now.mono >= o.since + ASK_AGAIN);
-            late.any(|o| !o.arrived || p.pushed.contains(&o.id))
+            late.any(|o| !o.arrived || o.is_push)
         })
     }
 
@@ -1247,6 +1250,7 @@ impl BlockSync {
                 id: block,
                 since: now.mono,
                 arrived: false,
+                is_push: false,
             });
             requests.entry(id).or_default().push(block);
         }
