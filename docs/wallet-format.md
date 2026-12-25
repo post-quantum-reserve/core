@@ -12,7 +12,7 @@ Integers are little-endian. `‖` joins bytes. The transaction encoding, the dom
 | --- | --- | --- |
 | Default signature scheme | `SLH-DSA-SHAKE-128s` | Every address already depends on Keccak, so such a coin depends on one hash family instead of two. The price is speed: on a computer with SHA-256 instructions, `SLH-DSA-SHA2-128s` was about 7 times faster. The testnet should measure signing times on phones and small computers before Mainnet wallets settle this |
 | Prefixes `tpqr` and `rpqr` | Test networks only | Mainnet's prefix is chosen with the coin's final name |
-| Salt in each address | None | Undecided, see section 3 |
+| Salt in each address | None | Decided for shared custody (`0x01`), see section 3 |
 | Wallet file | Not encrypted | Test coins have no value. Mainnet wallets need encryption |
 
 ## 2. Keys

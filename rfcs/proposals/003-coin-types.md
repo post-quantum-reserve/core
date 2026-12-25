@@ -36,7 +36,7 @@ One signature for several coins of the same key (`#63`) is not part of this RFC.
 | A joint path in the swap, with the claim key different from the refund key | Decided, 2026-12-24. It may be dropped if it delays this RFC. It does not |
 | Payout list `0x04`: specify now, try on the testnet, decide later | Decided, 2026-12-24 |
 | Wallets refuse swaps with a short refund time | [Decided](https://github.com/post-quantum-reserve/core/issues/105#issuecomment-7999432108), 2026-12-23. The numbers in §6.2 are proposed |
-| **A 32-byte salt in `0x01`** (§4.4) | **Proposed. The maintainer has not ruled on it** |
+| A 32-byte salt in every `0x01` address (§4.4) | Decided, 2026-12-25, after a [second opinion](https://github.com/post-quantum-reserve/core/issues/629). The derivation is proposed |
 | Byte layouts, branch order, error cases | Proposed |
 
 ## 3. Constitutional Compliance Check
@@ -135,7 +135,7 @@ The keys are **not** sorted. Position gives each key its role.
 - The two keys must differ. Otherwise the holder of that one key could use the joint path without the secret and without waiting.
 - The joint path can end a failed swap before `refund_height`. It is safe only in the order that §6.2 rule 6 gives. If the refund side made the secret, the claim side must first have its own coin on the other chain back.
 
-### 4.4 The salt in `0x01` (proposed)
+### 4.4 The salt in `0x01`
 
 Bitcoin signers can derive each other's future public keys from one shared code. SLH-DSA has no such derivation. Without a salt, every new address needs a new key from every device, and each device must check keys that it cannot derive. A dishonest computer could swap one at that point.
 
@@ -242,7 +242,7 @@ The digests are computed. The keys are filler bytes, not real public keys.
 
 1. **Validate before receiving.** Check every rule of §4.2 before showing an address. Warn about a key that no branch names: it is valid, but it can never sign.
 2. **Refuse useless branches.** A branch is useless if every group of keys that can use it can also use some other branch with an equal or shorter wait. With 8 keys there are 255 groups, so a device can check them all. Comparing branches in pairs is not enough: "2 of A, B, C" is useless next to the branches A+B, A+C and B+C, though no single one of them covers it.
-3. **Show every branch in words**, with its keys, families and wait, and name the weakest one.
+3. **Show every branch in words**, with its keys, families and wait, and name the weakest one. A device marks its own keys and warns if fewer devices than signatures can use a branch, because one of them holds several of its keys.
 4. **Compare the policy once, in full.** The screens of all devices show the same 256-bit code, as 64 hexadecimal digits. A shorter code is weaker: whoever passes the keys between devices can search for two policies with the same code, and 64 bits fall to about 2³² tries. The code covers the salt secret, the keys and the branches (`params` after the salt):
 
    ```text
@@ -408,7 +408,6 @@ This RFC makes none of these changes. They come in one re-lock, after the whole-
 
 **These are tests, not proofs.** The draft Lean model mentioned in §5 covered an earlier form that listed exact groups of signers and had no joint path. It does not cover this version. There is no Rust code yet.
 
-## 11. Open Questions
+## 11. Open Question
 
-1. **The salt** (§4.4). Recommended: include it. This is the one open choice that changes the bytes of every `0x01` address.
-2. **The two swap limits** of 4,320 blocks of work on the funding and 6,000 blocks before the refund (§6.2). They are advice, so they can be changed at any time, also after launch.
+**The two swap limits** of 4,320 blocks of work on the funding and 6,000 blocks before the refund (§6.2). They are advice, so they can be changed at any time, also after launch.
