@@ -19,6 +19,7 @@ use crate::archive::{BlockArchive, Position, RecordMark};
 use crate::error::StoreError;
 use crate::fs::ArchiveFs;
 use crate::index::{BlockEntry, CoinChanges, IndexChange, IndexState, OutPoint, UtxoIndex};
+pub use core_types::chain_rules::BlockLink;
 use core_types::chainwork::ChainWork;
 use core_types::Hash32;
 use std::collections::{BTreeMap, HashMap};
@@ -29,16 +30,6 @@ const COINS_PER_COMMIT: usize = 100_000;
 /// How many of the blocks before a new one the rules can see, besides genesis: the median time
 /// rule needs 11 (`rfcs/specs/wave2-tier1-consensus.md` §3.2).
 pub const RECENT_ANCESTORS: usize = 11;
-
-/// How a block links into the tree of blocks, and the header fields that the rules for later
-/// blocks need.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct BlockLink {
-    pub id: Hash32,
-    pub parent: Hash32,
-    pub timestamp: u64,
-    pub n_bits: u32,
-}
 
 /// The consensus rules that storage depends on.
 ///
@@ -534,6 +525,12 @@ impl<F: ArchiveFs, I: UtxoIndex, R: ChainRules> ChainStore<F, I, R> {
             self.insert(entry, parent);
         }
         self.indexed = self.nodes.len();
+        let first = self.nodes.first().map(|node| node.entry.id);
+        if first != Some(self.genesis_id) {
+            return Err(StoreError::IndexCorrupt(
+                "its first block is not the genesis block",
+            ));
+        }
         let last = self.nodes.last().map(|node| node.entry.at);
         if last != Some(state.last_record.start) {
             return Err(StoreError::IndexCorrupt(
