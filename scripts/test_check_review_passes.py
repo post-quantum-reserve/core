@@ -270,7 +270,10 @@ class CheckReviewPassesCategoryTests(unittest.TestCase):
         self.assertIn('gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq \'[.labels[].name] | join(",")\'', gate)
         self.assertIn("pull-requests: read", gate)
         self.assertIn("cancel-in-progress: true", head)
-        self.assertNotIn("\n    if:", build.split("\n    steps:", 1)[0])
+        # The build may be skipped only when scripts/aegis_inputs.py says the whole pull request
+        # cannot reach an Aegis crate. That compares it with main, so it holds for every push.
+        job = build.split("\n  apk:\n", 1)[1].split("\n    steps:", 1)[0]
+        self.assertEqual(re.findall(r"\n    if: (.*)", job), ["needs.inputs.outputs.run == 'true'"])
         # The gate is its own job, so no PR build script runs beside it.
         self.assertIn("needs: apk", gate)
         self.assertNotIn("aegis/android/", gate.replace("table=aegis/android/gradle-licences.json", ""))

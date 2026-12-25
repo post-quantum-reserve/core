@@ -17,6 +17,12 @@ on:
 permissions:
   contents: read
 
+# A newer push to a PR, or a label change, cancels that PR's older run. Every merge queue run has
+# a group of its own, so none is ever cancelled here.
+concurrency:
+  group: ci-gates-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   docs-and-manifests:
     name: Validate Core Docs, RFCs & Agent Manifests
@@ -496,11 +502,26 @@ jobs:
         uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 2
 
       - id: find
         run: |
           set -euo pipefail
           pkgs=$(find lean -mindepth 2 -maxdepth 2 \( -name 'lakefile.lean' -o -name 'lakefile.toml' \) -exec dirname {} \; | sort -u | jq -R . | jq -cs .)
+          # A PR that changes nothing the replay reads replays one package instead of all. The
+          # list is never empty: GitHub refuses an empty matrix. HEAD is the PR merged into main,
+          # so its first parent is main. The required G2 job still builds every package.
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            status=0
+            git diff --quiet HEAD^1 HEAD -- lean scripts .github/workflows/ci-gates.yml \
+              ':(glob)**/.gitattributes' || status=$?
+            case "$status" in
+              0) echo "::notice::No Lean input changed: replaying only lean/CoreLemmas."
+                 pkgs='["lean/CoreLemmas"]' ;;
+              1) ;;
+              *) echo "::error::git diff failed with status $status."; exit 1 ;;
+            esac
+          fi
           echo "pkgs=$pkgs" >> "$GITHUB_OUTPUT"
 
   g2-lake-check:

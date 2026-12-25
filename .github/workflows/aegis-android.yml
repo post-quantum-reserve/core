@@ -47,6 +47,7 @@ on:
       - 'scripts/check_gradle_licences.py'
       - 'deny.toml'
       - '.github/workflows/aegis-android.yml'
+      - '.github/workflows/aegis-inputs.yml'
   workflow_dispatch:
 
 permissions:
@@ -58,8 +59,14 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  inputs:
+    name: Inputs
+    uses: ./.github/workflows/aegis-inputs.yml
+
   apk:
     name: Build debug APK and run the JNI smoke test
+    needs: inputs
+    if: needs.inputs.outputs.run == 'true'
     runs-on: ubuntu-24.04
     outputs:
       shipped_app: ${{ steps.lists.outputs.app }}
