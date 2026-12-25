@@ -821,11 +821,23 @@ impl Sim {
         self.run(5 * MINUTE);
         self.check();
         self.check_payments();
+        // A node may be getting headers at this moment, but each gives its memory back at some time.
+        let mut busy = self.running();
+        for _ in 0..MINUTE {
+            busy.retain(|id| {
+                let node = self.hosts[*id].running.as_ref().unwrap();
+                node.service.network().free_memory() != node.idle
+            });
+            if busy.is_empty() {
+                break;
+            }
+            self.step();
+        }
+        assert!(busy.is_empty(), "nodes {busy:?} keep memory for frames");
         for host in &self.hosts {
             let node = host.running.as_ref().unwrap();
             let who = describe(host);
             assert_eq!(files(&host.dir.join("bodies")).0, 0, "{who}");
-            assert_eq!(node.service.network().free_memory(), node.idle, "{who}");
             assert!(node.service.is_synced(), "{who}");
         }
 
