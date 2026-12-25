@@ -546,7 +546,7 @@ fn stored_intent(o: &Map<String, Value>) -> R<Option<aegis_check::rules::Intende
 }
 
 /// `[name, script, sats]`. Test builds before scripts were kept wrote
-/// `[name, sats]`; such a payment counts by the payee's name alone.
+/// `[name, sats]`; [`paid_outputs`] finds their scripts.
 fn paid_parse(v: &Value) -> R<Paid> {
     let (payee, script, amount) = match v.as_array().map(Vec::as_slice) {
         Some([Value::String(n), Value::String(s), a]) => (n, unhex(s)?, a),
@@ -558,6 +558,22 @@ fn paid_parse(v: &Value) -> R<Paid> {
         script,
         amount: amount.as_u64().ok_or("paid: bad amount")?,
     })
+}
+
+/// The outputs of `p` that paid a payee, for a record without their scripts. An
+/// approved output is the owner's, which the record reserves, or a payee's, and
+/// `brief` lists the payees' ones in the same order, among the owner's.
+fn paid_outputs(a: &ApprovalRecord, brief: &[BriefLine], p: &aegis_check::rules::Psbt) -> Vec<Paid> {
+    let mut lines = brief.iter().filter(|b| a.paid.iter().any(|q| q.payee == b.name));
+    p.outputs
+        .iter()
+        .map(|o| &o.txout)
+        .filter(|t| !a.reserved.contains(&t.script))
+        .filter_map(|t| {
+            let line = lines.find(|b| b.sats == t.value)?;
+            Some(Paid { payee: line.name.clone(), script: t.script.clone(), amount: t.value })
+        })
+        .collect()
 }
 
 fn approval_parse(v: &Value, extra: &mut Extra, version: u64) -> R<ApprovalRecord> {
@@ -632,6 +648,7 @@ fn approval_parse(v: &Value, extra: &mut Extra, version: u64) -> R<ApprovalRecor
         Status::Mined if unexposed => {}
         Status::Mined => verified_exposure()?,
     }
+    a.restore_scripts(paid_outputs(&a, &extra.brief, &p));
     // Only an authenticated explicit null means no instruction. An unreadable
     // or stale binding must not prevent cancelling a demonstrably held record.
     match stored_intent(o) {

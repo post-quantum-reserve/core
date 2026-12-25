@@ -700,7 +700,7 @@ def onName (ctx : Context) (e : Payee) (s : Bytes) : Bool :=
 /-- Approved in the window to this payee: every earlier payment to one of its
 addresses, whatever the payee was called then, and every one made under its
 name, whatever the address was. So removing a payee and adding it again, with
-another name or another address, does not reset its limits. -/
+another name or another address, keeps what was approved. -/
 def payeeWindowTotal (ctx : Context) (p : Psbt) (e : Payee) (len : Nat) : Nat :=
   ((counted ctx p len).map (fun h =>
     ((h.paid.filter (fun q => q.payee == e.name || onName ctx e q.script)).map

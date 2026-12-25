@@ -23,6 +23,7 @@
 //!
 //! [`rules::findings`]: crate::rules::findings
 
+use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -263,6 +264,22 @@ impl ApprovalRecord {
             .iter()
             .filter(|q| q.payee == e.name || e.addresses.iter().any(|a| a.script == q.script))
             .fold(0, |sum, q| sum.saturating_add(q.amount))
+    }
+
+    /// Complete a record from before scripts were kept, which has one total
+    /// per name: `outputs` are the outputs of the same transaction that paid a
+    /// payee, in order. They are taken only if they add up to the same totals.
+    pub fn restore_scripts(&mut self, outputs: Vec<Paid>) {
+        fn totals(paid: &[Paid]) -> BTreeMap<&str, u128> {
+            let mut t = BTreeMap::new();
+            for q in paid {
+                *t.entry(q.payee.as_str()).or_default() += q.amount as u128;
+            }
+            t
+        }
+        if self.paid.iter().all(|q| q.script.is_empty()) && totals(&self.paid) == totals(&outputs) {
+            self.paid = outputs;
+        }
     }
 }
 

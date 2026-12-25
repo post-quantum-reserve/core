@@ -1406,7 +1406,7 @@ fn window_total(ctx: &Context, p: &Psbt, len: u64) -> Amount {
 /// Approved in the window to this payee: every earlier payment to one of its
 /// addresses, whatever the payee was called then, and every one made under its
 /// name, whatever the address was. So removing a payee and adding it again, with
-/// another name or another address, does not reset its limits.
+/// another name or another address, keeps what was approved.
 fn payee_window_total(v: &View, e: &Payee, len: u64) -> Amount {
     counted(v.ctx, v.p, len)
         .map(|h| {

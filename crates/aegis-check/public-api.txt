@@ -1065,6 +1065,7 @@ pub aegis_check::state::ApprovalRecord::status: aegis_check::state::Status
 pub aegis_check::state::ApprovalRecord::txid: aegis_check::rules::Txid
 impl aegis_check::state::ApprovalRecord
 pub fn aegis_check::state::ApprovalRecord::paid_to(&self, &aegis_check::state::PayeeEntry) -> u64
+pub fn aegis_check::state::ApprovalRecord::restore_scripts(&mut self, alloc::vec::Vec<aegis_check::rules::Paid>)
 impl core::clone::Clone for aegis_check::state::ApprovalRecord
 pub fn aegis_check::state::ApprovalRecord::clone(&self) -> Self
 impl core::cmp::Eq for aegis_check::state::ApprovalRecord
