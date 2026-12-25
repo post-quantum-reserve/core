@@ -2,9 +2,11 @@
 //
 // Talks to pow_uart over its two pins. Input, one action per line in hexadecimal: "0 <byte>" sends a
 // byte, "1 <bits>" leaves the line silent for so many bit times, "2 <byte>" sends a byte with a bad
-// stop bit, "3 <quarters>" sets the length of the host's bits in quarters of a clock.
+// stop bit, "3 <quarters>" sets the length of the host's bits in quarters of a clock, "4 <bits>" holds
+// the reset for so many bit times.
 //
-// Output: every byte the board sent, one per line. Files: +in=<path> +out=<path>.
+// Output: every byte the board sent, one per line, and "reset" when a reset ends. A byte cut off by the
+// reset comes before that line, if the reset lasts longer than a byte. Files: +in=<path> +out=<path>.
 //
 // The host's rate differs a little from the board's on real hardware. 64 quarters is exact here.
 
@@ -49,6 +51,11 @@ module tb_uart;
                 host_bit = value;
             end else if (action == 1) begin
                 for (i = 0; i < value; i = i + 1) #(host_bit);
+            end else if (action == 4) begin
+                rst = 1;
+                for (i = 0; i < value; i = i + 1) #(host_bit);
+                $fdisplay(out, "reset");
+                rst = 0;
             end else begin
                 rx = 0;
                 #(host_bit);

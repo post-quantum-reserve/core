@@ -47,6 +47,8 @@ The search starts at the counter in header bytes 24 to 32, counts up and wraps a
 
 Hits before the `0x4a` answer belong to the job before, all later ones to the new job. The host must recompute every hit before it uses it.
 
+If the answer to a job is missing or its value is wrong, keep the line silent for more than `IDLE_CLOCKS` (133 ms by default) before sending the job again. Otherwise the board can take a `0x4a` in the middle of the job for its start.
+
 ## What is checked
 
 ```bash
@@ -57,7 +59,7 @@ cargo test --release -p pow-fpga -- --ignored         # a few minutes
 - 66,560 hashes in Verilator and 384 in Icarus Verilog, bit for bit, against the CPU reference in [`hardware/gpu`](../gpu/README.md), including counters that carry into the high word and wrap at 2⁶⁴. The first is also checked against a known answer from a separate Python program.
 - The comparison with the target against all 99 `pow` rows of [`chain_vectors.json`](../../vectors/chain_vectors.json), which Lean exports from `ChainSpec`, and against 65 pairs that cover each byte of the number.
 - The hits of one and three pipelines against the CPU: jobs loaded back to back, a target equal to a hash and one below it, a host that reads too slowly, and a reset in the middle of a job.
-- The serial link with the host's clock 1.6% fast, exact and 1.6% slow, including noise, a job that stops halfway, a bad stop bit and a flood of hits.
+- The serial link with the host's clock 1.6% fast, exact and 1.6% slow, including noise, a pause inside a job, a job that stops halfway, a bad stop bit, a flood of hits and a reset.
 - Verilator's lint without warnings.
 
 CI has neither simulator, so **CI does not test the design**. Run the command after every change. The tests hash a small fixed number of headers and are fine on a hosted machine.
@@ -69,12 +71,12 @@ Everything here except the cell count is an estimate. **None of it was measured 
 | Figure for one pipeline | Value | Basis |
 | --- | --- | --- |
 | Logic | 131,169 LUTs, 160,091 flip-flops, 384 shift registers, no DSP or block RAM | Counted by Yosys 0.33 for UltraScale+ with [`synth/area.sh`](./synth/area.sh), before placement. Vivado will differ. |
-| Clock | 350 to 500 MHz `[estimate]` | Published [single-round cores](https://doi.org/10.24425/ijet.2026.1716) on Kintex UltraScale+ with the same stages reach 364 MHz (BLAKE3) and 777 MHz (Keccak). A full pipeline can be slower. The upper end needs more stages per quarter round. |
+| Clock | 350 to 500 MHz `[estimate]` | Published [single-round cores](https://doi.org/10.24425/ijet.2026.1716) on Kintex UltraScale+ reach 364 and 488 MHz for BLAKE3 with two and three stages per quarter round, and 777 MHz for Keccak with two per round. This design has four per quarter round and two per Keccak round. A full pipeline can be slower than a single round. |
 | Rate | 0.35 to 0.5 GH/s `[estimate]` | One hash per clock |
-| Power | 30 to 45 W for a whole card `[estimate]` | 66 to 80 nJ per hash from the same paper, plus the idle power of the card |
+| Power | 30 to 45 W for a whole card `[estimate]` | 66 to 80 nJ per hash, calculated from the three-stage and two-stage BLAKE3 cores of the same paper, plus the idle power of the card |
 | Efficiency | about 0.01 GH/J `[estimate]` | The two rows above |
 
-No path through the design has been timed on UltraScale+. As a rough check, the control logic and serial link were placed on another maker's small FPGA with open tools and the hash left out. They ran at 199 MHz there with four pipelines, and two quarter rounds in a row at 253 MHz.
+No path through the design has been timed on UltraScale+. As a rough check, two parts were placed and routed for another maker's small chip, a Lattice ECP5-85 in speed grade 8, with nextpnr 0.6. Its timing report gives 199 MHz for the control logic and serial link with four pipelines and the hash left out, and 253 MHz for two quarter rounds in a row `[estimate]`.
 
 A card that fits is the ALINX AXKU5. Its XCKU5P has 216,960 LUTs, so one pipeline takes about 60%, and the free edition of Vivado supports the chip. This is a suggestion, not a tested setup.
 
@@ -89,7 +91,6 @@ A card that fits is the ALINX AXKU5. Its XCKU5P has 216,960 LUTs, so one pipelin
 The design is written to be read and checked first.
 
 - The first BLAKE3 steps that do not depend on the counter could be computed once per job, and the last Keccak steps that do not reach the first digest word could be left out.
-- More register stages per quarter round allow a higher clock and use less energy per hash in the paper above.
 - Commercial mining cards run the chip below its normal voltage, which saves much of the power.
 - Splitting the pipeline for a chip made of several dies is left to the tools.
 

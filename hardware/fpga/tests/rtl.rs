@@ -425,8 +425,12 @@ fn check_uart(bench: &Bench, host_bit: u64) {
     let (third_job, third_check) = uart_job(&third, &[0xff; 32]);
 
     let mut input = format!("3 {host_bit:x}\n");
-    input += &send(&[0x00, 0x48]); // noise between jobs
-    input += &send(&first_job);
+    // Noise between jobs: every byte but the one that starts a job.
+    input += &send(&(0..=255).filter(|b| *b != 0x4a).collect::<Vec<u8>>());
+    // A pause inside a job, shorter than IDLE_CLOCKS (64 bit times here), does no harm.
+    input += &send(&first_job[..100]);
+    input += "1 28\n";
+    input += &send(&first_job[100..]);
     input += "1 1800\n";
     // A job with a bad stop bit, and right after it a whole one.
     input += &send(&third_job[..100]);
@@ -489,6 +493,48 @@ fn check_uart(bench: &Bench, host_bit: u64) {
         }
     }
     assert_eq!(messages.next(), None, "{host_bit}");
+}
+
+/// After a reset nothing of the time before it may be left: no answer or hit that waits for the line,
+/// and no half job.
+#[test]
+#[ignore = "needs Verilator"]
+fn serial_link_forgets_everything_at_a_reset() {
+    let bench = build(Verilator, "tb_uart", &[("CORES", 2)], "uart-reset");
+    let send = |bytes: &[u8]| -> String { bytes.iter().map(|b| format!("0 {b:x}\n")).collect() };
+    let mut target = [0xff; 32];
+    target[..2].copy_from_slice(&[0, 0x03]);
+    let (flood_job, _) = uart_job(&sample_header(53), &[0xff; 32]);
+    let (job, check) = uart_job(&sample_header(54), &target);
+    let start = u64::from_le_bytes(sample_header(54)[24..32].try_into().expect("8 bytes"));
+
+    let mut input = String::from("3 40\n");
+    // Hits fill the line, and one more waits for it.
+    input += &(send(&flood_job) + "1 400\n4 e\n1 100\n");
+    // The same, with the answer to another job waiting.
+    input += &(send(&flood_job) + "1 400\n" + &send(&job) + "4 e\n1 100\n");
+    // Half a job, and then a whole one.
+    input += &(send(&flood_job[..100]) + "4 e\n" + &send(&job) + "1 1800\n");
+
+    let output = bench.simulate(&input);
+    let parts: Vec<&[String]> = output.split(|line| line == "reset").collect();
+    assert_eq!(parts.len(), 4);
+    // The next message after the first reset answers the next job, and after the second there is none.
+    assert_eq!(parts[1].first().map(String::as_str), Some("4a"));
+    assert!(parts[2].is_empty(), "{:?}", parts[2]);
+    let bytes: Vec<u8> = parts[3]
+        .iter()
+        .map(|line| u8::from_str_radix(line, 16).unwrap_or_else(|_| panic!("{line}")))
+        .collect();
+    let value = |m: &[u8]| u64::from_le_bytes(m[1..].try_into().expect("8 bytes"));
+    let mut messages = bytes.chunks_exact(9);
+    assert_eq!(messages.next().map(value), Some(check));
+    let hits: Vec<u64> = messages.map(value).collect();
+    assert!(hits.len() >= 5, "{} hits", hits.len());
+    for hit in hits {
+        assert!(hit.wrapping_sub(start) < 1 << 20);
+        assert!(pow_hash_at(&sample_header(54), hit) <= target);
+    }
 }
 
 #[test]
