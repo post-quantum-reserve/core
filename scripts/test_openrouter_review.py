@@ -389,8 +389,8 @@ class RunawayTests(unittest.TestCase):
         (out / "meta.json").write_text('{"pr": "1", "head": "%s", "scope": "rules and diff"}' % HEAD)
         (out / "input.md").write_text("package")
         replies = [{"id": f"gen-1765890000-{i:06d}", "model": model,
-                    "usage": {}, "choices": [{"finish_reason": f,
-                                              "message": {"content": "" if f == "length" else MODEL_OUT}}]}
+                    "usage": {}, "choices": [{"finish_reason": "stop" if f == "empty" else f,
+                                              "message": {"content": MODEL_OUT if f == "stop" else ""}}]}
                    for i, f in enumerate(finishes)]
         with mock.patch.dict(os.environ, {"OPENROUTER_API_KEY": "k"}), \
                 mock.patch.object(ds, "api", side_effect=replies) as api:
@@ -403,6 +403,12 @@ class RunawayTests(unittest.TestCase):
         self.assertEqual(api.call_count, 2)
         self.assertIn("gen-1765890000-000001", body.splitlines()[0])
         self.assertNotIn("temperature", api.call_args.args[2])
+
+    def test_an_answer_with_no_text_is_retried(self):
+        # #647, Dec 25: two runs stopped normally with 34k and 48k tokens, all of them reasoning.
+        api, body = self.run_review(["empty", "stop"])
+        self.assertEqual(api.call_count, 2)
+        self.assertIn("gen-1765890000-000001", body.splitlines()[0])
 
     def test_muse_uses_the_paid_listing_and_counts_as_meta(self):
         # The :free listing had no endpoints on Dec 16 (Gemini pass on 3203f78).
@@ -454,7 +460,7 @@ class RunawayTests(unittest.TestCase):
         self.assertEqual(self.api.call_count, 3)
 
     def test_permanent_http_errors_fail_at_once_with_the_reason(self):
-        for code in (400, 401, 402):
+        for code in (400, 401, 402, 403):
             with self.subTest(code=code), self.assertRaises(SystemExit), \
                     mock.patch("sys.stderr", new_callable=io.StringIO) as err:
                 self.review_with(self.http_error(code))
@@ -527,6 +533,14 @@ class LookupTests(unittest.TestCase):
         self.assertIn("one non-empty line", self.call("search", text="a\nb"))
         with mock.patch.object(ds, "MAX_MATCHES", 1):
             self.assertEqual(self.call("search", text="needle"), "other.md:1:needle\n[3 matches, first 1 shown]")
+
+    def test_a_file_named_like_a_pattern_matches_only_itself(self):
+        # Such a name passes the path check, so only --literal-pathspecs stops the pattern.
+        Path("*.rs").write_text("needle\n")
+        subprocess.run(["git", "--literal-pathspecs", "add", "*.rs"], check=True)
+        subprocess.run(["git", "commit", "-qm", "pattern"], check=True)
+        head = subprocess.check_output(["git", "rev-parse", "HEAD"]).decode().strip()
+        self.assertEqual(ds.search(head, "needle", "*.rs"), "*.rs:1:needle")
 
     def test_search_says_where_a_line_was_cut(self):
         with mock.patch.object(ds, "head_files", return_value={}), mock.patch.object(ds.subprocess, "run") as run:
@@ -635,6 +649,32 @@ class LookupTests(unittest.TestCase):
             self.run_review(*[self.asks("two")] * (1 + ds.ATTEMPTS))
         self.assertEqual(len(self.sent), 1 + ds.ATTEMPTS)
         self.assertFalse((self.out / "review.md").exists())
+
+    def test_replies_without_text_end_the_run_after_three(self):
+        # Three in all, also with lookups in between: one that went uncounted would loop at our cost.
+        def empty(text=None):
+            return {"usage": {"cost": 0.01}, "choices": [{"finish_reason": "stop", "message": {
+                "content": text, "reasoning": MODEL_OUT}}]}
+        for replies in ([empty(" \n"), empty(""), empty()],
+                        [self.asks("two"), empty(), self.asks("two"), empty(), self.asks("two"), empty()]):
+            with self.subTest(calls=len(replies)):
+                with self.assertRaises(SystemExit):
+                    self.run_review(*replies, self.ANSWER)
+                self.assertEqual(len(self.sent), len(replies))
+                self.assertFalse((self.out / "review.md").exists())
+
+    def test_a_reply_cut_off_by_the_provider_is_not_posted(self):
+        # OpenRouter returns the text written before the failure, here cut in the last section.
+        for finish in ("error", "content_filter"):
+            cut = {"usage": {}, "choices": [{"finish_reason": finish, "message": {"content": MODEL_OUT[:-4]}}]}
+            with self.subTest(finish):
+                self.assertEqual(len(self.run_review(cut, self.ANSWER)), 2)
+                self.assertIn("gen-1765890000-000002", (self.out / "review.md").read_text())
+
+    def test_text_beside_a_lookup_request_is_not_the_answer(self):
+        ask = self.asks("two")
+        ask["choices"][0]["message"]["content"] = "Let me check."
+        self.assertEqual(len(self.run_review(ask, self.ANSWER)), 2)
 
     def test_a_failed_round_is_retried_without_repeating_lookups(self):
         sent = self.run_review(self.asks("two"), OSError("reset"), self.ANSWER)
