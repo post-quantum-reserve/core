@@ -1591,21 +1591,24 @@ fn shares_cannot_wait_for_the_next_block() {
     assert_eq!(forged.ledger.apply(&late), Err(Fault::Stale));
 }
 
-/// A node at which a share comes in while the pool has its next job checked.
+/// A node at which up to two shares come in each time that the pool has a job checked.
 struct Busy {
     node: SocketAddr,
-    pool: Mutex<Option<Arc<Pool>>>,
-    share: Mutex<Option<Value>>,
+    pool: Mutex<Option<SocketAddr>>,
+    shares: Mutex<Vec<Value>>,
 }
 
 impl Service for Busy {
     fn call(&self, method: &str, params: Params<'_>) -> Result<Box<RawValue>, RpcError> {
         let params: Value = params.read()?;
-        let checks = method == "checktemplate";
-        if let Some(share) = self.share.lock().unwrap().take_if(|_| checks) {
-            let pool = self.pool.lock().unwrap().clone().unwrap();
-            let sent: Value = call(serve(pool), "submitshare", share).unwrap();
-            assert_eq!(sent["shares"], 2);
+        if method == "checktemplate" {
+            let pool = self.pool.lock().unwrap().unwrap();
+            let mut shares = self.shares.lock().unwrap();
+            for _ in 0..2 {
+                if let Some(share) = shares.pop() {
+                    let _: Value = call(pool, "submitshare", share).unwrap();
+                }
+            }
         }
         call(self.node, method, params)
             .map_err(|e| RpcError::new(RpcError::INTERNAL, e.to_string()))
@@ -1613,30 +1616,106 @@ impl Service for Busy {
 }
 
 #[test]
-fn a_share_can_come_while_a_job_is_made() {
+fn shares_can_come_while_a_job_is_made() {
     let net = network("busy");
-    let busy = Arc::new(Busy {
-        node: net.node,
-        pool: Mutex::default(),
-        share: Mutex::default(),
+    // With one usual payee, each check brings more payees than there is room for.
+    let one = Rules {
+        usual_payees: 1,
+        least_payout_atoms: 1,
+        ..RULES
+    };
+    for (rules, count) in [(RULES, 2), (one, 30)] {
+        let busy = Arc::new(Busy {
+            node: net.node,
+            pool: Mutex::default(),
+            shares: Mutex::default(),
+        });
+        let place = net.place.0.join(format!("busy{count}"));
+        let pool = Arc::new(Pool::open(&place, serve(busy.clone()), rules).unwrap());
+        let at = serve(pool.clone());
+        *busy.pool.lock().unwrap() = Some(at);
+        let mut miners: Vec<_> = (1..=count)
+            .map(|i: u8| Miner::new(at, [i; 32], 3, [0; 7]))
+            .collect();
+        let work = miners[0].work().unwrap();
+        let mut shares: Vec<Value> = miners
+            .iter_mut()
+            .map(|miner| {
+                let (payee, nonce) = (Hex(miner.payee), Hex(no_block(miner, &work)));
+                json!({ "job": work.job, "locking_digest": payee, "nonce": nonce })
+            })
+            .collect();
+        let _: Value = call(at, "submitshare", shares.remove(0)).unwrap();
+        *busy.shares.lock().unwrap() = shares;
+        pool.refresh().unwrap();
+        // The new job counts all of them.
+        let page: LogPage = call(at, "getlog", json!({ "from": 0 })).unwrap();
+        let last = parse(page.text.lines().last().unwrap()).unwrap();
+        let counts = matches!(last, Entry::Job { shares, .. } if shares == usize::from(count));
+        assert!(counts, "{last:?}");
+        assert_eq!(audit_now(rules, &page.text, net.node).faults, [""; 0]);
+    }
+}
+
+/// Two copies of a log start with a job for a made-up block far above the chain. The other copy's
+/// block is then below all jobs of this one.
+#[test]
+fn a_high_job_hides_no_blocks() {
+    let net = network("high-job");
+    net.miner([1; 32], 3).work().unwrap();
+    let start = net.log();
+    let mut forged = Forged::new(start[..start.find("{\"job\"").unwrap()].to_owned());
+    let mark = forged.ledger.mark(0).unwrap();
+    let (block, _) = operators_block(net.node, &mark);
+    let mut block = Block::decode(&block).unwrap();
+    block.header.prev_hash = [9; 32];
+    let paid = [([1; 32], subsidy_at_height(50))];
+    let high = with_payments(block, 50, &mark, &paid).unwrap();
+    forged.job(&high, 0, 50);
+    let mut pools = [1, 2].map(|i: u8| {
+        let place = net.place.0.join(format!("copy{i}"));
+        std::fs::create_dir(&place).unwrap();
+        std::fs::write(place.join(LOG_NAME), &forged.log).unwrap();
+        let pool = Arc::new(Pool::open(&place, net.node, RULES).unwrap());
+        Miner::new(serve(pool), [i; 32], 3, [0; 7])
     });
-    let place = net.place.0.join("busy");
-    let pool = Arc::new(Pool::open(&place, serve(busy.clone()), RULES).unwrap());
-    *busy.pool.lock().unwrap() = Some(pool.clone());
-    let at = serve(pool.clone());
-    let mut miners = [1, 2].map(|i: u8| Miner::new(at, [i; 32], 3, [0; 7]));
-    let work = miners[0].work().unwrap();
-    let nonces = miners.each_mut().map(|miner| no_block(miner, &work));
-    let share = |i: usize| json!({ "job": work.job, "locking_digest": Hex(miners[i].payee), "nonce": Hex(nonces[i]) });
-    let _: Value = call(at, "submitshare", share(0)).unwrap();
-    *busy.share.lock().unwrap() = Some(share(1));
+    for miner in &mut pools {
+        while miner.step().unwrap().block.is_none() {}
+    }
+    let page: LogPage = call(pools[1].pool, "getlog", json!({ "from": 0 })).unwrap();
+    let report = audit_now(RULES, &page.text, net.node);
+    assert_eq!((report.not_in_log, report.faults), (vec![1], vec![]));
+}
+
+/// The first miner sends its block to the node itself. The pool starts again before anybody asks for
+/// work, and still finds the block.
+#[test]
+fn a_new_start_before_the_first_share() {
+    let net = network("restart");
+    let work = net.miner([1; 32], 3).work().unwrap();
+    let whole: Value = call(net.at, "getworkblock", json!({ "job": work.job })).unwrap();
+    let mut bytes = decode(&whole).encode();
+    assert!(solve(&mut bytes, &work.check().unwrap().target, 100_000));
+    let sent: Value = call(net.node, "submitblock", json!({ "block": Hex(&bytes) })).unwrap();
+    assert_eq!(sent["status"], "active");
+    let copy = net.place.0.join("copy");
+    std::fs::create_dir(&copy).unwrap();
+    std::fs::write(copy.join(LOG_NAME), net.log()).unwrap();
+    let pool = Arc::new(Pool::open(&copy, net.node, RULES).unwrap());
     pool.refresh().unwrap();
-    // The new job pays both.
-    let paid = pool.work(&[1; 32]).unwrap().check().unwrap().payments;
-    let paid: Vec<_> = paid.iter().map(|(payee, _)| *payee).collect();
-    assert_eq!(paid, [[1; 32], [2; 32]]);
-    let page: LogPage = call(at, "getlog", json!({ "from": 0 })).unwrap();
+    assert!(pool.up_to_date().unwrap());
+    let page: LogPage = call(serve(pool), "getlog", json!({ "from": 0 })).unwrap();
     assert_eq!(audit_now(RULES, &page.text, net.node).faults, [""; 0]);
+}
+
+/// A miner that has done nothing yet does not accept an empty log either.
+#[test]
+fn a_miner_refuses_an_empty_log() {
+    let net = network("empty-log");
+    let miner = net.miner([1; 32], 3);
+    miner.check_log(&net.log()).unwrap();
+    let empty = miner.check_log("").unwrap_err();
+    assert_eq!(empty, "the pool's log is empty");
 }
 
 /// Its log is ten bytes in pages of four, or never ends.

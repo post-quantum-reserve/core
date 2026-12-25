@@ -97,7 +97,7 @@ struct State {
     compared: BTreeSet<(u64, Hash32)>,
     /// Found blocks that the node has not answered for.
     unsent: Vec<Vec<u8>>,
-    /// Who asked for work first. Paid while there are no shares.
+    /// Who asked for work first, also before a new start. Paid while there are no shares.
     first: Option<Hash32>,
     /// The log could not be written, so memory and file may differ.
     broken: bool,
@@ -244,8 +244,7 @@ impl State {
         let (height, reward) = (template.height, template.reward_atoms);
         let shares = self.ledger.book().shares();
         let paid = match self.first {
-            // Before the first share there is nobody to pay but the log's first miner. After a
-            // restart, that need not be the one who asks first.
+            // Before the first share there is nobody to pay but the log's first miner.
             Some(first) if shares == 0 && reward > 0 => {
                 if self.ledger.miners().is_empty() {
                     self.payee_known(&first)?;
@@ -315,6 +314,7 @@ impl Pool {
         std::fs::create_dir_all(directory)?;
         let journal = Journal::open(&directory.join(LOG_NAME), &mut ledger)?;
         let new = journal.length() == 0;
+        let first = ledger.miners().first().copied();
         let pool = Pool {
             node,
             network: spec.network,
@@ -327,7 +327,7 @@ impl Pool {
                 active: Vec::new(),
                 compared: BTreeSet::new(),
                 unsent: Vec::new(),
-                first: None,
+                first,
                 broken: false,
             }),
             making: Mutex::new(()),
@@ -364,11 +364,13 @@ impl Pool {
         let _making = self.making.lock().map_err(failed)?;
         self.send_blocks()?;
         let mut payees = self.state()?.ledger.rules.usual_payees;
-        // Another try is needed when a block arrives in between, or when there are more payees.
-        for _ in 0..10 {
+        // Another try is needed when a block arrives in between, or when there are more payees. Their
+        // number only rises, up to the limit of the rules, so those tries end by themselves.
+        let mut new_tips = 0;
+        while new_tips < 10 {
             match self.try_job(payees)? {
                 Tried::Done => return Ok(()),
-                Tried::NewTip => {}
+                Tried::NewTip => new_tips += 1,
                 Tried::MorePayees(count) => payees = count,
             }
         }

@@ -102,6 +102,9 @@ impl Miner {
     /// Whether the pool's log has every job that this miner worked on, and every share that was
     /// accepted. Only a miner can know this: a pool that hides a job hides what its block pays.
     pub fn check_log(&self, log: &str) -> Result<(), String> {
+        if log.is_empty() {
+            return Err("the pool's log is empty".into());
+        }
         let (mut jobs, mut shares) = (self.jobs.clone(), self.shares.clone());
         let (mut number, mut payees) = (0, Vec::new());
         for line in log.lines() {
