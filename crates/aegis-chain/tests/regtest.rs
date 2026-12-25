@@ -1986,17 +1986,17 @@ fn an_invented_payment_far_out_does_not_widen_later_scans_for_good() {
     assert_eq!(asked(&f, &mut cs, inventing(&f, &far), t + 2), 41);
 
     // A version 3 store had one count for both, and no way to tell why it was
-    // raised. It heals the same way.
+    // raised. It heals the same way. Here an earlier sync had raised it to 45.
     let end = store.len() - 8;
     let at = 8 + 8 + cs.chain().encode().len() + 32 + 8;
     let mut old = store[..end].to_vec();
     old[..8].copy_from_slice(b"AEGISCS3");
-    old[at..at + 8].copy_from_slice(&store[end..]);
+    old[at..at + 4].copy_from_slice(&45u32.to_le_bytes());
     let mut back = read(&old);
     assert!(back.snapshot().used.iter().any(|u| u.index == 40));
     // Written and read again, it still looks once more.
     back = read(&back.encode());
-    assert_eq!(asked(&f, &mut back, honest(), t + 1), 41);
+    assert_eq!(asked(&f, &mut back, honest(), t + 1), 45);
     assert_eq!(asked(&f, &mut back, honest(), t + 2), 19);
     assert_eq!(back.snapshot().highest_used.external, Some(13));
 }
