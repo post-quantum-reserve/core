@@ -41,12 +41,6 @@ def claims : List Claim := [
   ⟨`RulesAeneas.merkle_root_matches, `RulesAeneas.MerkleRootMatchesStmt,
     `core_types.merkle.domain_merkle_root, `RulesAeneas.merkle_root_refuted⟩]
 
-abbrev EnvM := StateM Environment
-
-instance : MonadEnv EnvM where
-  getEnv := get
-  modifyEnv := modify
-
 def moduleOf? (env : Environment) (n : Name) : Option Name :=
   (env.getModuleIdxFor? n).map fun i => env.header.moduleNames[i.toNat]!
 
@@ -74,11 +68,36 @@ def checkClaim (env : Environment) (c : Claim) : IO (List String) := do
         errors := s!"{c.refutation} does not refute {p} for another function" :: errors
     | none => errors := s!"{c.refutation} is not a theorem of the form ¬ {p} f" :: errors
   | _ => errors := s!"{c.stmt} is not a condition applied to one function" :: errors
-  for thm in [c.thm, c.refutation] do
-    let used := ((collectAxioms thm : EnvM (Array Name)).run' env).toList
-    IO.println s!"'{thm}' depends on axioms: {used}"
-    for a in used do
-      unless allowedAxioms.contains a do errors := s!"non-standard axiom {a}" :: errors
+  return errors
+
+/-- Checks every axiom that `names` depend on. `sorry` is one too.
+
+Two modules may both have a theorem `T` with the same type. When Lean imports both, it keeps only one of
+the proofs. So one module could prove `T` with `sorry` and another with `U`, and the same for `U` with
+`T`. Lean could then keep the two that prove each other, and `collectAxioms` finds no axiom. So this
+follows the proofs in all modules, and not only the ones that Lean keeps. -/
+def checkAxioms (env : Environment) (names : List Name) : List String := Id.run do
+  let mut repeated : NameMap (List ConstantInfo) := {}
+  for i in [0:env.header.moduleData.size] do
+    for info in env.header.moduleData[i]!.constants do
+      let some first := env.getModuleIdxFor? info.name | continue
+      if first.toNat != i then
+        let others := (repeated.find? info.name).getD
+          (env.header.moduleData[first.toNat]!.constants.toList.filter (·.name == info.name))
+        repeated := repeated.insert info.name (info :: others)
+  let mut errors : List String := []
+  let mut todo := names.map fun n => (n, n)
+  let mut seen : NameSet := .ofList names
+  while true do
+    let (n, user) :: rest := todo | break
+    todo := rest
+    for info in (repeated.find? n).getD (env.find? n).toList do
+      if info matches .axiomInfo _ then
+        unless allowedAxioms.contains n do errors := s!"{user} uses the axiom {n}" :: errors
+      for used in info.getUsedConstantsAsSet do
+        unless seen.contains used do
+          seen := seen.insert used
+          todo := (used, n) :: todo
   return errors
 
 /-- The namespaces that `Generated.lean` opens, and the empty one. -/
@@ -244,13 +263,13 @@ def main (args : List String) : IO UInt32 := do
   let mut errors := checkNames env
   for c in claims do errors := errors ++ (← checkClaim env c)
   -- Every statement must be proved, and nothing in this package may be assumed.
-  let names := env.constants.map₁.toList.filter fun (n, _) =>
+  let names := env.constants.map₁.toList.map (·.1) |>.filter fun n =>
     ((moduleOf? env n).map (·.getRoot)) == some `RulesAeneas
-  for (n, info) in names do
-    if info matches .axiomInfo _ then errors := s!"{n} is an axiom" :: errors
-    if moduleOf? env n == some `RulesAeneas then
-      errors := s!"{n} is in RulesAeneas.lean, which may only import" :: errors
-    if info.getUsedConstantsAsSet.contains ``sorryAx then errors := s!"{n} uses sorry" :: errors
+  errors := errors ++ checkAxioms env (claims.flatMap (fun c => [c.thm, c.refutation]) ++ names)
+  let top := (env.getModuleIdx? `RulesAeneas).bind (env.header.moduleData[·.toNat]?)
+  if top.any (!·.constNames.isEmpty) then
+    errors := "RulesAeneas.lean may only import, so it may not declare anything" :: errors
+  for n in names do
     if moduleOf? env n == some `RulesAeneas.RustSpec && n.toString.endsWith "Stmt" &&
         !claims.any (·.stmt == n) then
       errors := s!"{n} is not in the list of claims" :: errors

@@ -284,19 +284,38 @@ a pattern in core_types.emission.E.j.match_1 has the variant emission.E.a
 """
 
 
+# Two modules may have the same theorem, and Lean keeps one of the proofs. Imported in this order, it keeps
+# first := second and second := first.
+CIRCLE = {
+    "A": "theorem second : False := sorry\n",
+    "B": "theorem first : False := sorry\n",
+    "C": "import RulesAeneas.B\ntheorem second : False := first\n",
+    "D": "import RulesAeneas.A\ntheorem first : False := second\n",
+}
+
+
 @unittest.skipUnless((REPO_ROOT / PACKAGE / ".lake/build/bin/axioms").exists() and REAL_LEAN,
                      "needs the proofs, built by check.sh")
-class Names(unittest.TestCase):
+class Audit(unittest.TestCase):
+    """check.sh passes on the real package, so here Axioms.lean reads one that has only the mistakes."""
+
     def test_no_name_of_the_rust_hides_another(self) -> None:
-        # check.sh passes on the real translation, so here is one with nothing but such names.
+        found = re.findall(r"^error: (.* (?:hides|has the variant) .*)$", self.audit({"Generated": HIDING}), re.M)
+        self.assertEqual(set(found), set(HIDDEN.splitlines()))
+
+    def test_two_theorems_may_not_prove_each_other(self) -> None:
+        self.assertRegex(self.audit(CIRCLE), r"(?m)^error: (first|second) uses the axiom sorryAx$")
+
+    def audit(self, modules: dict[str, str]) -> str:
+        files = {f"RulesAeneas/{name}": text for name, text in modules.items()}
+        files["RulesAeneas"] = "".join(f"import RulesAeneas.{name}\n" for name in modules)
         with tempfile.TemporaryDirectory() as tmp:
-            for name, text in [("RulesAeneas/Generated", HIDING), ("RulesAeneas", "import RulesAeneas.Generated\n")]:
+            for name, text in files.items():
                 file = Path(tmp) / f"{name}.lean"
                 file.parent.mkdir(exist_ok=True)
                 file.write_text(text, encoding="utf-8")
                 self.lake_env(tmp, "lean", "-R", tmp, "-o", str(file.with_suffix(".olean")), str(file))
-            found = self.lake_env(tmp, "lean", "--run", "Axioms.lean", status=1)
-        self.assertEqual(set(re.findall(r"^error: (.* (?:hides|has the variant) .*)$", found, re.M)), set(HIDDEN.splitlines()))
+            return self.lake_env(tmp, "lean", "--run", "Axioms.lean", status=1)
 
     def lake_env(self, first: str, *command: str, status: int = 0) -> str:
         script = f'LEAN_PATH="{first}:$LEAN_PATH" exec "$@"'
