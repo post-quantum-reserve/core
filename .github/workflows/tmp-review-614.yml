@@ -10,7 +10,7 @@ permissions:
   actions: read
 
 concurrency:
-  group: tmp-review-614-b
+  group: tmp-review-614-c
   cancel-in-progress: true
 
 jobs:
@@ -37,16 +37,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {api: 34, apk: new, steps: 'own,server,cover,pip'}
-          - {api: 34, apk: new, steps: 'server,held,tls,words'}
-          - {api: 34, apk: new, steps: 'broken'}
-          - {api: 36, apk: new, steps: 'own,server,cover,pip'}
-          - {api: 36, apk: new, steps: 'server,held,tls,words'}
-          - {api: 36, apk: new, steps: 'broken'}
-          - {api: 30, apk: new, steps: 'broken'}
-          - {api: 34, apk: old, steps: 'server,cover'}
-          - {api: 34, apk: old, steps: 'server,held,tls,words'}
-          - {api: 34, apk: old, steps: 'broken'}
+          - {api: 30, apk: new, steps: 'server,tls,held'}
+          - {api: 30, apk: old, steps: 'tls'}
+          - {api: 31, apk: new, steps: 'pip2'}
+          - {api: 34, apk: new, steps: 'pip2,tls'}
+          - {api: 36, apk: new, steps: 'pip2,tls'}
+          - {api: 30, apk: new, steps: 'pip2'}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with: {persist-credentials: false}

@@ -37,6 +37,12 @@ def cover(action, **kw):
     time.sleep(1.2)
 
 
+def on_dialog():
+    """Draw over the start of the dialog's text, away from its buttons."""
+    m = max((n for n in d.nodes() if n["package"] == d.PACKAGE), key=lambda n: len(n["text"]))
+    cover("SHOW", w=200, h=60, x=m["at"][0] - 100, y=m["at"][1] - 30)
+
+
 def covering():
     """What the window manager says of the other app's window."""
     out, on = [], False
@@ -200,7 +206,7 @@ def own_message():
 def set_server(srv):
     d.set_server(f"tcp://{d.HOST}:{srv.port}")
     d.find("Use it anyway")
-    cover("SHOW", w=120, h=120, x=0, y=200)
+    on_dialog()
     z("cover window:", covering())
     d.tap(d.shown("Use it anyway")); time.sleep(2.5)
     still = d.shown("Use it anyway") is not None
@@ -237,6 +243,27 @@ def pip():
     d.sh("am force-stop org.example.cover"); time.sleep(1)
 
 
+@step("picture-in-picture, closer")
+def pip2():
+    """Which windows does the input system see over Aegis, and is the tap taken with the small window over its text?"""
+    d.sh("am start -W -n org.example.cover/.Pip"); time.sleep(4)
+    d.sh(f"am start -W -n {d.ACTIVITY}"); time.sleep(3)
+    for i in range(2):
+        d.home() if i else None
+        n = d.shown("Receive")
+        ok, note = tapped(n) if n else (None, "no home page")
+        z("picture-in-picture: tap", "TAKEN" if ok else "IGNORED", note)
+    t = d.sh("dumpsys input"); on = False; out = []
+    for line in t.splitlines():
+        if re.search(r"org\.example\.cover|Pip|pip", line) and "name=" in line: on = True
+        elif re.search(r"^\s+\d+: name=", line): on = "org.continuon.aegis" in line
+        if on: out.append(" ".join(line.split())[:900])
+    for line in out[:14]: z("input:", line)
+    z("window:", [" ".join(l.split()) for l in d.sh("dumpsys window windows").splitlines() if re.search("mBounds=.*pinned|trusted|mTrustedOverlay|ownerUid", l)][:12])
+    shot("pip2")
+    d.sh("am force-stop org.example.cover"); time.sleep(1)
+
+
 def settings_switch(want):
     """In the phone's settings page of this app's notifications: set the main switch."""
     time.sleep(3)
@@ -259,7 +286,12 @@ def held():
         z("switched off:", settings_switch(False)); d.sh("input keyevent KEYCODE_HOME")
     d.home(); d.press("Payee book"); d.press("Add payee by typing"); d.find("New payee")
     d.fill(0, "Bob"); d.fill(1, bech32("bcrt", b"\x11" * 20))
-    d.press("Confirmed with the payee out of band"); d.press("Save (needs unlock)"); d.unlock("Limits for Bob")
+    for i in range(3):
+        if i != 1: d.press("Confirmed with the payee out of band")
+        d.press("Save (needs unlock)"); time.sleep(1)
+        if d.PACKAGE not in d.in_front(): break
+        z("not saved yet:", texts()[-3:])
+    d.unlock("Limits for Bob")
     d.home(); d.press("Create a payment"); d.press("Pay Bob"); d.fill(0, "50000"); d.fill(1, "2"); d.press("Build the payment")
     time.sleep(3); z("summary:", texts()[:6])
     d.press("Confirm and start the hold"); time.sleep(4)
@@ -279,13 +311,13 @@ def tls():
         end = time.time() + 20; got = []
         while time.time() < end:
             t = [n for n in d.nodes() if n["package"] == d.PACKAGE]
-            if any(n["text"].startswith("Same, accept") for n in t): got = [n["text"] for n in t if len(n["text"]) > 3]; break
+            if any(n["text"].lower().startswith("same, accept") for n in t): got = [n["text"] for n in t if len(n["text"]) > 3]; break
             m = [n["text"] for n in t if n["text"].startswith("No connection")]
             if m: got = m; break
         z(f"server with {name}: handshakes {seen}; the app shows: {got or '(nothing in its window)'}")
         if only is None and got:
             shot("certificate")
-            cover("SHOW", w=120, h=120, x=0, y=200); b = d.shown("Same, accept it")
+            on_dialog(); b = d.shown("Same, accept it")
             if b: d.tap(b); time.sleep(2); z("certificate dialog, corner covered: tap", "IGNORED" if d.shown("Same, accept it") else "TAKEN")
             cover("HIDE")
             if d.shown("Cancel"): d.tap(d.shown("Cancel"))
@@ -332,7 +364,7 @@ def broken(srv):
 if __name__ == "__main__":
     srv = Quirky()
     steps = {"own": own_message, "server": lambda: set_server(srv), "cover": covered, "pip": pip, "held": held,
-             "tls": tls, "words": lambda: words(srv), "broken": lambda: broken(srv)}
+             "tls": tls, "words": lambda: words(srv), "broken": lambda: broken(srv), "pip2": pip2}
     setup()
     for n in sys.argv[5].split(","): steps[n]()
     z("crashes:", re.findall(r"FATAL EXCEPTION.*|Process: org.continuon.*", d.adb("logcat", "-d", "-b", "crash"))[:4])
