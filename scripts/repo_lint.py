@@ -118,6 +118,16 @@ SAFE_STD_PROD_MACROS = frozenset(
     }
 )
 
+# What Java may pass to an export. A number other than a handle comes in as JavaTime,
+# whose sign must be checked (crates/aegis-jni/src/java_time.rs).
+JNI_ARG_TYPE_RE = re.compile(r"&?(?:mut\s+)?(?:JNIEnv|JClass|JObject|JString|JByteArray|JavaTime|jboolean|jint)(?:\s*<\s*'\w+\s*>)?$")
+JNI_HANDLE_NAMES = frozenset({"h", "app"})
+JNI_EXPORT_RE = re.compile(r"\bextern\b\s*fn\s+([^\s(<]+)")
+JNI_CAST_RE = re.compile(r"\bas\b(?!\s*(?:\*\s*(?:mut|const)\b|jlong\b))\s*(\S+)")
+JNI_REDEFINED_RE = re.compile(r"\b(?:type|struct|enum|union)\s+(JavaTime|jint|jboolean)\b")
+JAVA_TIME = "crates/aegis-jni/src/java_time.rs"
+KOTLIN_NATIVE = "aegis/android/app/src/main/java/org/continuon/aegis/Native.kt"
+
 L005_PATTERNS = [
     ("sorry", re.compile(r"\bsorry\b")),
     ("sorryAx", re.compile(r"\bsorryAx\b")),
@@ -2328,6 +2338,83 @@ def check_rust_consensus_rules(files_root: Path) -> list[LintFinding]:
     return findings
 
 
+def _jni_findings(rel: str, text: str) -> tuple[int, list[LintFinding]]:
+    """The number of Java exports in one Rust file, and what is wrong with the numbers they take."""
+    prod = extract_rust_prod_code(text)
+    findings: list[LintFinding] = []
+    exports = 0
+    for m in JNI_EXPORT_RE.finditer(prod):
+        exports += 1
+        line = _line_number_at(prod, m.start())
+        open_idx = _skip_rust_generics(prod, m.end())
+        end = _scan_delimited_span(prod, open_idx) if prod[open_idx : open_idx + 1] == "(" else -1
+        if end == -1:
+            findings.append(LintFinding("L012", rel, line, f"Cannot read the arguments of export '{m.group(1)}'."))
+            continue
+        for arg in _split_top_level_args(prod[open_idx + 1 : end - 1]):
+            name, _, kind = (part.strip() for part in arg.partition(":"))
+            name = name.removeprefix("mut ").strip()
+            if JNI_ARG_TYPE_RE.fullmatch(kind) or (kind == "jlong" and name in JNI_HANDLE_NAMES):
+                continue
+            findings.append(
+                LintFinding(
+                    "L012",
+                    rel,
+                    line,
+                    f"Export '{m.group(1)}' takes '{' '.join(arg.split())}'. Take a time or duration as JavaTime, "
+                    "which makes the caller check for a negative number, and name a handle h or app.",
+                )
+            )
+    if rel != JAVA_TIME:
+        for m in JNI_REDEFINED_RE.finditer(prod):
+            findings.append(
+                LintFinding("L012", rel, _line_number_at(prod, m.start()), f"'{m.group(1)}' may not be defined again outside {JAVA_TIME}.")
+            )
+    if exports:
+        for m in JNI_CAST_RE.finditer(prod):
+            findings.append(
+                LintFinding(
+                    "L012",
+                    rel,
+                    _line_number_at(prod, m.start()),
+                    f"Cast 'as {m.group(1)}' next to Java exports: a negative Java number would turn into a huge one. "
+                    "Use try_from. Only handles may be cast, to a pointer or jlong.",
+                )
+            )
+    return exports, findings
+
+
+def _skip_rust_generics(clean: str, idx: int) -> int:
+    """Index after the whitespace and `<...>` at idx."""
+    depth = 0
+    while idx < len(clean) and (depth or clean[idx].isspace() or clean[idx] == "<"):
+        depth += (clean[idx] == "<") - (clean[idx] == ">")
+        idx += 1
+    return idx
+
+
+def check_jni_numbers(files_root: Path) -> list[LintFinding]:
+    """L012: numbers from Java are checked for their sign (#686, F-23)."""
+    root = files_root.resolve()
+    findings: list[LintFinding] = []
+    exports = 0
+    crates = root / "crates"
+    if os.path.lexists(crates):
+        files, walk_findings = _walk_contained_files(root, crates, "L012", suffix=".rs", prune_dirs={"target"})
+        findings.extend(walk_findings)
+        for path in files:
+            text, read_finding = _read_contained_regular_text(root, path, "L012")
+            if read_finding is not None:
+                findings.append(read_finding)
+            elif text is not None:
+                count, found = _jni_findings(path.relative_to(root).as_posix(), text)
+                exports += count
+                findings.extend(found)
+    if not exports and os.path.lexists(root / KOTLIN_NATIVE):
+        findings.append(LintFinding("L012", KOTLIN_NATIVE, 0, "The app has native functions, but no Rust export was found under crates/."))
+    return findings
+
+
 def check_lean_rules(files_root: Path) -> list[LintFinding]:
     root_resolved = files_root.resolve()
     findings: list[LintFinding] = []
@@ -3543,6 +3630,7 @@ def run_lints(
 ) -> list[LintFinding]:
     findings: list[LintFinding] = []
     findings.extend(check_rust_consensus_rules(files_root))
+    findings.extend(check_jni_numbers(files_root))
     findings.extend(check_lean_rules(files_root))
     findings.extend(check_skills_and_bridge(files_root))
     findings.extend(check_leaderboard_parity(files_root, code_root=code_root, skip_leaderboard=skip_leaderboard))
@@ -3630,6 +3718,7 @@ def main(argv: list[str] | None = None) -> int:
 
     groups = [
         ("L001-L003 (Rust consensus bounds, panics & float ban)", check_rust_consensus_rules(files_root)),
+        ("L012 (Numbers from Java are checked for their sign)", check_jni_numbers(files_root)),
         ("L005,L007 (Lean safety & Gate G2 package completeness)", check_lean_rules(files_root)),
         ("L006 (Skills portability, symlinks & CLAUDE.md bridge)", check_skills_and_bridge(files_root)),
         (

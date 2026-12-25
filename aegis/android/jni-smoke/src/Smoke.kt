@@ -77,6 +77,24 @@ fun main() {
     check(JSONObject(Native.appSetRule(h, noAuth, rule, 1_800_000_000, chain, true)).getString("result") == "error", "rule change refused without auth")
     check(JSONObject(Native.appSetRule(h, auth, rule, 1_800_000_000, chain, true)).getString("result") == "ok", "rule change with auth")
     check(JSONObject(Native.appSetRule(h, auth, "{\"kind\":\"nope\"}", 1_800_000_000, chain, true)).getString("result") == "error", "unknown rule is an error")
+    // A clock before 1970 decides nothing, and stops neither the home screen nor a cancel (#686, F-23).
+    val unset = "The phone clock is not set."
+    val at = 1_800_000_000L
+    check(JSONObject(Native.appSetRule(h, auth, """{"kind":"payment_cap","value":2000000000000}""", at, chain, true)).getLong("effective_at") > at, "a loosening waits")
+    for (t in listOf(-1L, Long.MIN_VALUE)) {
+        check(JSONObject(Native.appView(h, t, at + 10 * 86_400)).getJSONArray("pending").length() == 1, "a loosening still waits at clock $t")
+        check(JSONObject(Native.appCheck(h, psbt, chain, t, "")).toString() == """{"decision":"HOLD","findings":["$unset"]}""", "no check at clock $t")
+        check(JSONObject(Native.appConfirm(h, auth, psbt, chain, t, "", "MATCH")).getString("error") == unset, "no confirm at clock $t")
+        check(JSONObject(Native.appRelease(h, auth, "00".repeat(32), chain, t)).getString("error") == unset, "no release at clock $t")
+        check(JSONObject(Native.appAddPayee(h, auth, "Bob", "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080", "scanned", 86400, t, chain)).getString("error") == unset, "no payee at clock $t")
+        check(JSONObject(Native.appSetRule(h, auth, rule, t, chain, true)).getString("error") == unset, "no rule at clock $t")
+        check(Native.appLoosens(h, rule, t, chain) && !Native.freshChain(chain, t), "nothing is fresh at clock $t")
+        val f = JSONObject(Native.appBackupFrame(h, auth, desc, t))
+        check(f.getString("state") == "error" && f.getString("error") == unset, "no backup check at clock $t")
+        check(JSONObject(Native.appCancel(h, auth, "00".repeat(32), t)).getString("error") != unset, "a cancel reads no clock")
+        check(JSONObject(Native.appAddPayee(h, auth, "Bob", "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080", "scanned", t, at, chain)).getString("error").contains("cooling-off"), "no cooling-off of $t")
+    }
+    check(JSONObject(Native.appSetRule(h, auth, rule, at, chain, true)).getString("result") == "ok", "the loosening is taken back")
     // The Receive screen: works without a sync, and each call takes the next address.
     check(JSONObject(Native.appReceive(h, Mem(false, boom = true), "", 1_800_000_000)).getString("result") == "error", "an unsaved receive address is an error")
     val first = JSONObject(Native.appReceive(h, auth, "", 1_800_000_000))

@@ -11,6 +11,7 @@
 //! * [`trezor`] runs one session with a Trezor on USB (`aegis-trezor`); the app
 //!   moves the packets.
 //! * [`describe`] turns findings into the text the screens show.
+//! * [`java_time`] is the only way a time enters from Java.
 //! * [`ffi`] is the hand-written JNI surface of `org.continuon.aegis.Native`.
 //!
 //! The checker decides; this crate only moves bytes and state between the app
@@ -20,5 +21,6 @@ pub mod app;
 pub mod codec;
 pub mod describe;
 pub mod ffi;
+pub mod java_time;
 pub mod sync;
 pub mod trezor;
