@@ -91,7 +91,7 @@ Before adding any permanent L1 consensus rules, second DAAs, or subsidy splits, 
    - **Hardware profile & scope limit:** Small batches fit in `16–24 GB` GDDR VRAM (currently compute-bound: `B200` HBM3e measured ~1.3× `RTX 5090` GDDR7 in RISC Zero), absorbing tens to low hundreds of GPUs rather than gigawatt-scale hyperscaler fleets.
 
 2. **Easy Win B — Official Day-0 Open-Source GPU Kernel for the Cold-Start Window ([Issue #95](https://github.com/post-quantum-reserve/core/issues/95)):**
-   - **How it works:** Under the ratified two-family hash PoW (`SHA3-256(0x07 ‖ BLAKE3(header_144B))`), zero dedicated ASICs exist at launch. Shipping a fast, permissively licensed (`MIT OR Apache-2.0`) CUDA/ROCm reference miner in `#95` lets idle datacenter/HBM GPUs mine the chain directly during the 6–18 month cold-start window — collapsing any private stealth-kernel discount — and naturally hands off to sunk-cost ASICs as value-at-stake grows.
+   - **How it works:** Under the ratified two-family hash PoW (`pow_hash`, `BLAKE3` inside `SHA3-256`, `wave2` §2.2), zero dedicated ASICs exist at launch. Shipping a fast, permissively licensed (`MIT OR Apache-2.0`) CUDA/ROCm reference miner in `#95` lets idle datacenter/HBM GPUs mine the chain directly during the 6–18 month cold-start window — collapsing any private stealth-kernel discount — and naturally hands off to sunk-cost ASICs as value-at-stake grows.
    - **Why it is an easy win:** Zero extra consensus rules, zero second DAA, zero subsidy split, and zero permanent L1 complexity (paired off-consensus with `Stratum V2` local template selection / `Braidpool`-style P2P workshare accounting so cold-start GPU pools cannot censor transactions).
    - **Hardware profile & scope limit:** Temporary cold-start participation (ending once dedicated ASICs dominate); `A1` cold-start rental exposure still applies to the baseline PoW during that window.
 
@@ -151,7 +151,7 @@ It does **not** address the cold start of the SHA3 side (ARCHITECTURE §5 item 2
 
 ### Mechanism
 
-1. **Chain weight stays ASIC-only.** Blocks are found with the baseline hash PoW (ratified as `SHA3-256(0x07 ‖ BLAKE3(header_144B))`). Fork choice is heaviest cumulative *block* work, exactly as today.
+1. **Chain weight stays ASIC-only.** Blocks are found with the baseline hash PoW (ratified as `pow_hash`, `wave2` §2.2). Fork choice is heaviest cumulative *block* work, exactly as today.
 2. **HBM shares.** A separate memory-hard puzzle with cheap asymmetric verification (for example a Cuckatoo-style cycle proof; the choice is open) yields *shares*. Each share commits to a recent block hash (within the last `w` blocks, so it cannot be precomputed and A3 participants are not penalized for latency) and to a payout script. *(Stateless simplification to evaluate: fixing `w = 1` — committing strictly to `header.prev_hash` with canonical intra-block ordering and no duplicates — eliminates all cross-block accepted-share state and reorg rollback accounting at the cost of higher stale-share rate.)*
 3. **Inclusion.** A block may include up to `N_max` shares. Shares add nothing to the block's work or the chain's weight.
 4. **Issuance split.** A fixed fraction `s` of each block's subsidy is paid to included shares, the rest `(1 − s)` plus all fees go to the block producer. Starting range for discussion: `s = 0.20–0.30`.
