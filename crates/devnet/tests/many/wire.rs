@@ -16,6 +16,7 @@ use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
+use std::time::Duration;
 
 /// Number of a host. It is also in its address, and nodes give it as their agent.
 pub type Id = usize;
@@ -226,7 +227,7 @@ impl Wires {
     fn connect(self: &Arc<Self>, a: TcpStream, from: Id, to: Id, first: &[u8]) -> io::Result<()> {
         let address = self.state.lock().unwrap().hosts.get(&to).copied();
         let mut b = dial(from, address.ok_or(io::ErrorKind::ConnectionRefused)?)?;
-        let mut free_at = 0;
+        let mut free_at = self.now();
         let sockets = [a.try_clone()?, b.try_clone()?];
         {
             let state = &mut *self.state.lock().unwrap();
@@ -241,7 +242,7 @@ impl Wires {
         if self.travel(from, to, first.len(), &mut free_at) {
             b.write_all(first)?;
             let (c, d, wires) = (b.try_clone()?, a.try_clone()?, self.clone());
-            spawn(move || wires.carry(to, from, c, d, 0));
+            spawn(move || wires.carry(to, from, c, d, wires.now()));
             self.carry(from, to, a, b, free_at);
         } else {
             close(&[a, b]);
@@ -251,7 +252,19 @@ impl Wires {
 
     fn carry(&self, from: Id, to: Id, mut a: TcpStream, mut b: TcpStream, mut free_at: u64) {
         let mut part = vec![0; 32_768];
-        while let Ok(n @ 1..) = a.read(&mut part) {
+        loop {
+            // What is there already was sent right after the last part, and not when that arrived.
+            // Else a line with a delay would carry only one part in that time.
+            let _ = a.set_read_timeout(Some(Duration::from_millis(1)));
+            let mut read = a.read(&mut part);
+            if matches!(&read, Err(e) if e.kind() == io::ErrorKind::WouldBlock) {
+                let _ = a.set_read_timeout(None);
+                read = a.read(&mut part);
+                free_at = free_at.max(self.now());
+            }
+            let Ok(n @ 1..) = read else {
+                break;
+            };
             self.activity.fetch_add(1, Ordering::SeqCst);
             if !self.travel(from, to, n, &mut free_at) || b.write_all(&part[..n]).is_err() {
                 break;
@@ -261,11 +274,16 @@ impl Wires {
         close(&[a, b]);
     }
 
+    /// The time of the test in milliseconds.
+    fn now(&self) -> u64 {
+        self.state.lock().unwrap().now * 1_000
+    }
+
     /// Waits until this many bytes have arrived. `false` if they never will. `free_at` is when the
-    /// line has sent all earlier ones, in milliseconds.
+    /// line can send them, in milliseconds, and then when it has sent them.
     fn travel(&self, from: Id, to: Id, bytes: usize, free_at: &mut u64) -> bool {
         let mut state = self.state.lock().unwrap();
-        let begin = (state.now * 1_000).max(*free_at);
+        let begin = *free_at;
         loop {
             let line = state.lines.get(&pair(from, to)).copied();
             let line = line.unwrap_or(PERFECT);

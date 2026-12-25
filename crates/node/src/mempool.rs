@@ -26,11 +26,21 @@ pub const MAX_LOST_BLOCKS: usize = 30;
 /// Memory for transactions that wait for their parent to be mined again, in bytes.
 pub const ASIDE_MEMORY: usize = 16 << 20;
 
+/// How many blocks after the next one a transaction can wait for ([`Refused::Early`]). Wallets write
+/// the height of the next block into a payment, and this node may not have the newest one.
+pub const EARLY: u64 = 2;
+
 /// Why a transaction does not wait.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refused {
-    /// It cannot be in the next block. It may become valid later, or be in a block already.
+    /// It cannot be in the next block. It may become valid later.
     Invalid,
+    /// It spends an output that the node does not know, or one that a block has spent already.
+    Unknown,
+    /// It is not valid in the next block, but in one of the [`EARLY`] blocks after that.
+    Early,
+    /// A signature is wrong, and all else is right.
+    Signature,
     /// It is valid, but the node does not keep it.
     Unwanted(Refusal),
     /// It is kept until a transaction that it depends on is in a block again.
@@ -46,7 +56,9 @@ impl From<Refusal> for Refused {
 impl fmt::Display for Refused {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Refused::Invalid => f.write_str("it is not valid in the next block"),
+            Refused::Invalid | Refused::Unknown | Refused::Early | Refused::Signature => {
+                f.write_str("it is not valid in the next block")
+            }
             Refused::Unwanted(refusal) => refusal.fmt(f),
             Refused::Aside => {
                 f.write_str("it waits until the transaction that it spends is in a block again")
@@ -79,6 +91,8 @@ pub struct Mempool {
     aside: Vec<Aside>,
     /// Whether `aside` has to be tried again.
     retry: bool,
+    /// The `wtxid` of what the blocks contain that joined last.
+    mined: Vec<Hash32>,
     /// The latest time that a caller has given. A clock can go back, and this does not.
     now: u64,
 }
@@ -96,6 +110,7 @@ impl Mempool {
             tip,
             aside: Vec::new(),
             retry: false,
+            mined: Vec::new(),
             now: 0,
         }
     }
@@ -103,6 +118,12 @@ impl Mempool {
     /// The transactions that can be in the next block, as of the last call that took the store.
     pub fn pool(&self) -> &Pool {
         &self.pool
+    }
+
+    /// The `wtxid` of each transaction in the blocks that joined the active chain when it changed
+    /// last. None after a reorganization.
+    pub fn mined(&self) -> &[Hash32] {
+        &self.mined
     }
 
     /// How many transactions wait, with those kept aside until their parent is mined again.
@@ -152,7 +173,7 @@ impl Mempool {
             return Ok(Err(refusal.into()));
         }
         if store.resume_block(before)?.add(tx)?.is_none() {
-            return Ok(Err(Refused::Invalid));
+            return Ok(Err(Refused::Signature));
         }
         let added = self.pool.add(payment.clone(), self.now);
         if let Ok(left) = &added {
@@ -195,6 +216,7 @@ impl Mempool {
             let joined = store.active_height(&self.tip)?;
             // Many blocks are faster to check against than to read.
             let joined = joined.filter(|height| store.height() - height <= MAX_LOST_BLOCKS as u64);
+            self.mined.clear();
             match joined {
                 Some(height) => {
                     let mut blocks = Vec::new();
@@ -204,6 +226,7 @@ impl Mempool {
                         }
                     }
                     for (_, block) in blocks {
+                        self.mined.extend(block.iter().map(|p| p.wtxid));
                         let block = block.iter().map(|p| (p.txid, &p.spends[..]));
                         self.pool.confirm(block);
                     }
@@ -335,8 +358,23 @@ impl Mempool {
             }
         }
         let before = next.into_changes();
-        let fee = store.resume_block(before.clone())?.add_unsigned(tx)?;
-        Ok(fee.map(|fee| (fee, before)).ok_or(Refused::Invalid))
+        let mut next = store.resume_block(before.clone())?;
+        if let Some(fee) = next.add_unsigned(tx)? {
+            return Ok(Ok((fee, before)));
+        }
+        if let BaseTx::Spend(spend) = tx.base() {
+            for input in spend.inputs.as_slice() {
+                if !next.has_coin(&input.prevout)? {
+                    return Ok(Err(Refused::Unknown));
+                }
+            }
+        }
+        let is_early = next.later(EARLY).add_unsigned(tx)?.is_some();
+        Ok(Err(if is_early {
+            Refused::Early
+        } else {
+            Refused::Invalid
+        }))
     }
 
     /// Adds the waiting transaction `txid` to `found`, after all that it depends on. `false` if

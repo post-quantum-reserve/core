@@ -113,6 +113,29 @@ pub fn fee_at(rate: u64, weight: u64) -> u64 {
     u64::try_from(fee).unwrap_or(u64::MAX)
 }
 
+/// The chunk of a waiting transaction in its cluster without what depends on the transaction.
+#[derive(Debug, Clone, Copy)]
+pub struct OwnChunk {
+    fee: u64,
+    weight: u64,
+}
+
+impl OwnChunk {
+    pub fn reaches(&self, rate: u64) -> bool {
+        self.fee >= fee_at(rate, self.weight)
+    }
+}
+
+/// The next of 1,000, 1,250, 1,563, 1,954 and so on that is not below `rate`. Nodes tell each other
+/// their lowest rate in these steps, so that it does not identify them.
+pub fn step_from(rate: u64) -> u64 {
+    let mut step = MIN_RATE;
+    while step < rate {
+        step = step.saturating_add(step.div_ceil(4));
+    }
+    step
+}
+
 /// Why a transaction is not kept. None of these makes it invalid, and it can still be mined.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refusal {
@@ -385,8 +408,30 @@ impl Pool {
         worst.map_or(floor, |slot| floor.max(slot.rate.beaten_by()))
     }
 
+    /// Whether a waiting transaction reaches `rate` without what depends on it. This is how another
+    /// node judges it, because the children arrive after it.
+    pub fn reaches(&self, txid: &Hash32, rate: u64) -> bool {
+        self.own_chunk(txid)
+            .is_some_and(|chunk| chunk.reaches(rate))
+    }
+
+    /// What [`Pool::reaches`] compares with a rate. It says nothing any more once the mempool changes.
+    pub fn own_chunk(&self, txid: &Hash32) -> Option<OwnChunk> {
+        let entry = self.entries.get(txid)?;
+        let after = self.with_descendants(HashSet::from([*txid]));
+        let mut members = self.members(&BTreeSet::from([entry.cluster]));
+        members.retain(|member| member.txid == *txid || !after.contains(&member.txid));
+        let chunks = best_chunks(&members);
+        let chunk = chunks.iter().find(|chunk| chunk.txids.contains(txid))?;
+        Some(OwnChunk {
+            fee: chunk.fee,
+            weight: chunk.weight,
+        })
+    }
+
     /// The lowest rate at which a payment is mined within `blocks` blocks, if nothing better comes
-    /// and all miners have the same transactions.
+    /// and all miners have the same transactions. It is not below the rate that nodes tell each other
+    /// ([`step_from`]), or no peer would hear of the payment.
     pub fn rate_within(&self, blocks: u64, now: u64) -> u64 {
         // A block without the payment has no room left for it, so this much is better.
         let mut room = blocks.saturating_mul(W_MAX - RESERVED_WEIGHT - PAYMENT_WEIGHT);
@@ -396,7 +441,7 @@ impl Pool {
             room = room.saturating_sub(chunk.weight);
             !fits
         });
-        let wanted = self.wanted(now);
+        let wanted = step_from(self.wanted(now));
         in_the_way.map_or(wanted, |chunk| wanted.max(chunk.rate().beaten_by()))
     }
 
