@@ -55,13 +55,13 @@ Proposed slices for #86, so work can start before every specification locks:
 
 ### Testnet work list
 
-These items come from the [study of other chains on 2026-12-23](./comparative-chain-canvass.md#part-iii--study-of-2026-12-23). They are planned node and wallet work, not consensus rules. T6, T9 to T11 and T1 for block templates are built. Except for T12's launch condition, the maintainer has not decided them one by one, so each slice can change the details.
+These items come from the [study of other chains on 2026-12-23](./comparative-chain-canvass.md#part-iii--study-of-2026-12-23). They are planned node and wallet work, not consensus rules. T6, T9 to T11, T1 for block templates and the ordering of T3 are built. Except for T12's launch condition, the maintainer has not decided them one by one, so each slice can change the details.
 
 | # | Work | Slice | Done when |
 | --- | --- | --- | --- |
 | T1 | One set of rules for the mempool, block templates and blocks. Every template passes the full block check, except proof of work, before a miner sees it. Built for [block templates](./node-rpc.md), with stand-in spending rules | N1, N3, after #528 | A random test with conflicts, unmet locks, chained spends and reorganizations yields only valid templates, and a planted mismatch is caught |
 | T2 | A signature cache that can never skip a rule: successes only, keyed by scheme, public key, message and signature, with every other rule rerun when the block connects. Zebra removed a similar cache as too risky, so leave it out unless this test passes | N1, N3 | The same blocks give the same answers with the cache on or off and with 1, 2 or many threads |
-| T3 | Mempool policy document (OPEN-7 in the [peer protocol](./p2p-wire.md)): evict the lowest fee rate; a replacement pays a higher total fee plus the relay fee for its own weight | N4 | A full pool of cheap spam still admits a better payment, and a heavy, cheap child cannot block one |
+| T3 | [Mempool policy document](./mempool.md) (OPEN-7 in the [peer protocol](./p2p-wire.md)): evict the lowest fee rate; a replacement pays a higher total fee plus the relay fee for its own weight. The ordering is built and tested, but no node uses it yet | N4 | A full pool of cheap spam still admits a better payment, and a heavy, cheap child cannot block one |
 | T4 | Malformed-byte tests on the release programs as shipped, on x86-64 and ARM64. Extends #478 and #546 | N1 | Old and new builds agree on every case after a decoder change |
 | T5 | Supply check in every block (unspent coins, burned coins and unclaimed rewards equal scheduled supply), and a command that computes a digest of the coin set | N2, N3 | A planted accounting fault trips the check in the next block, and two nodes and a fresh replay give the same digest |
 | T6 | Key derivation, address format with checksum and network prefix, and recovery. Leaves room for a salt in each address, which is undecided. [Built](./wallet-format.md) | N3 | Two independent programs produce the same addresses, and a restore on a clean machine finds every coin |
