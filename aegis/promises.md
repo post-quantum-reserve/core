@@ -1,15 +1,15 @@
 # The Aegis promises
 
-[Continuon Aegis](README.md) · Approved by the project's owner, `@richardmentormatch`, on 25 December 2026
+[Continuon Aegis](README.md) · The promises and their limits were approved by the project's owner, `@richardmentormatch`, on 25 December 2026
 
 Eleven sentences that must always be true of the Aegis Android app, whatever a computer, a server, a scammer or a crash does. Every rule, screen and test is checked against them. A change that breaks a promise does not merge.
 
-**These are requirements, not claims that the app meets them today.** Nine of the eleven are broken on `main` at `eb43d29`. [Where each promise stands](#where-each-promise-stands) lists how, and which parts are proved, tested or neither.
+**These are requirements, not claims that the app meets them today.** Ten of the eleven are broken on `main` at `eb43d29`. [Where each promise stands](#where-each-promise-stands) says how, and which parts are proved, tested or neither.
 
 How to use this page:
 
-- **Changing a promise** or one of its limits needs the owner's explicit approval, recorded in the pull request. Updating the status table does not.
-- **When it disagrees with the [specification](phone-verifier.md)**, the promise wins, and the specification is corrected in the pull request that changes the code. Three promises go further than the specification: 3, 5 and 8, as noted there.
+- **Changing a promise** or one of its limits needs the owner's explicit approval, recorded in the pull request. Updating the status table does not: a pull request that closes a finding edits its row.
+- **When it disagrees with the [specification](phone-verifier.md)**, the promise wins, and the specification is corrected in the pull request that changes the code. Promises 2, 3, 5 and 8 go further than the specification, as noted there. Promises 7, 10 and 11 also cover things it does not mention: an older copy of the files, logs and screenshots, and how an APK is checked.
 - **A pull request that changes how Aegis behaves** says which promises it touches and adds a test that fails if one of them is broken.
 
 ## The promises
@@ -25,27 +25,31 @@ How to use this page:
 
 **A payment to a new payee, a payment over your limits and any loosening of your rules waits at least 24 hours. You can cancel a waiting payment with one tap, without unlocking the phone.** Nothing shortens the wait, including a new name, a restart or a changed clock. (§3.1, §4.2, §4.3, §5.6)
 
+- Goes further than the specification: §3.1 accepts that a phone clock set back, together with a server that hides the newest blocks, can skip the wait. This promise does not, so it counts as broken until that is settled.
 - Limit: Bitcoin's own clock is loose, so a wait can end about one hour early, and seldom close to two.
 - Limit: it delays a payment and does not forbid it. An owner who waits out the day gets the payment.
+- Limit: cancelling without unlocking works from the reminder, so notifications must be on for it.
 
 ### 3. Your limits hold
 
 **A fee above your cap is refused. Everything you approved counts towards your limits until its period ends, whatever happens to the payee's name.** An approval stops counting early only in two cases: you cancelled it before release and it is not known to be on chain, or another payment provably spent the same coins. (§5.2)
 
 - Goes further than the specification: what was approved to an address keeps counting after the payee is removed, renamed or added again.
+- Limit: transfers to yourself do not count. Only the fee cap applies to them.
 - Limit: a payment signed without the phone counts only once the phone sees it on chain.
 
 ### 4. Change comes home
 
 **Change goes only to your own unused change addresses, close enough for any wallet to find again. The fields a signer does not show you, such as time locks, follow the rules.** (§5.2, §5.3)
 
+- Limit: if you raise the change window, other wallets may need the same setting to find your change.
 - Limit: a server that hides a payment can make a used address look unused. The coins stay yours.
 
 ### 5. The signer gets exactly what you approved
 
 **The signer receives the transaction you confirmed, byte for byte. A signed result that differs, is invalid or repeats a secret number the phone has on record is never sent or handed on.** The phone saves its record of a signature before it passes the payment on. (§3.1, §5.4)
 
-- Goes further than the specification: if that record cannot be saved, the payment is not passed on.
+- Goes further than the specification: if that record cannot be saved, the payment is not passed on. A phone with full or broken storage cannot send until that is fixed.
 - Limit: a dishonest signer can leak its seed in ways no phone can see.
 - Limit: a signer that is fed directly from a computer skips the phone.
 
@@ -53,6 +57,7 @@ How to use this page:
 
 **Every screen, notification and report shows exactly what was decided: payee, full address, amount, fee, change, network and time.** Nothing is cut off, hidden, rounded or passed off as something else, whatever a payee name or a server's text contains. What the phone did not verify is marked as not verified. (§6, §7.1)
 
+- Limit: a report leaves out payee names unless you add them, and a reminder shows only the payee, address and amount.
 - Limit: on Android 11 another app can draw over Aegis after your last touch. On Android 12 and later, a small floating video window can cover part of the screen.
 
 ### 7. Failures never say yes
@@ -74,6 +79,7 @@ How to use this page:
 **Every address on the Receive screen belongs to the account you enrolled, and a backup check passes only for that account.** An account description that is incomplete or unclear is refused, the same way everywhere. (§4.1, §4.4, §4.5)
 
 - Limit: an address you send through a computer can be swapped on the way.
+- Limit: with a second signer, the check also passes if the original signer or a computer wallet shows the account, without any restore.
 - Limit: a passed backup check does not show that nobody else has a copy.
 
 ### 10. Your secrets stay yours
@@ -84,7 +90,7 @@ How to use this page:
 
 ### 11. The app you install is the app that was reviewed
 
-**An APK is called ready to install only if anyone can rebuild it from public code and everything in it is on a reviewed list.** Anything the check cannot read or does not recognise is a failure.
+**An APK is called ready to install only if anyone can rebuild it from public code and everything in it is on a reviewed list.** Anything the check cannot read or does not recognise is a failure. (Release gate: [android/README.md](android/README.md), "Safety gate")
 
 - Limit: this does not show that the reviewed code is free of mistakes.
 
@@ -94,20 +100,20 @@ The phone's operating system is not fully compromised, the recovery words have n
 
 ## Where each promise stands
 
-Status at `eb43d29`, 25 December 2026. Findings are from the review in [#686](https://github.com/post-quantum-reserve/core/issues/686). "Rules proved" means proved about the [Lean model](../lean/aegis-checker/README.md). The shipped Rust code is tested against that model, not proved (specification §8.4). No test yet runs random long histories with failed saves, restarts and lying servers together through the real app code.
+Status at `eb43d29`, 25 December 2026. F-numbers are findings from the review in [#686](https://github.com/post-quantum-reserve/core/issues/686). The table also covers the two open clock items in [#631](https://github.com/post-quantum-reserve/core/issues/631). "Rules proved" means proved about the [Lean model](../lean/aegis-checker/README.md). The shipped Rust code is tested against that model, not proved (specification §8.4). No test yet runs random long histories with failed saves, restarts and lying servers together through the real app code.
 
 | Promise | Broken today by | Checked today | Still missing |
 | --- | --- | --- | --- |
-| 1. Payees | F-02 | Rules proved; Rust tests of payments and enrollment | One shared address check for the app, the QR reader and the command line |
-| 2. Waiting | No known break | Rules proved; 6,000 random steps on approvals | Payee and rule changes, failed saves and moved clocks in those histories |
-| 3. Limits | F-16, F-37 | Rules proved, with F-16's mistake in them | Corrected Lean rule; histories that remove and add payees again |
+| 1. Payees | A pasted payment link can make the owner compare the wrong last eight characters (F-02) | Rules proved; Rust tests of payments and enrollment | One shared address check for the app, the QR reader and the command line |
+| 2. Waiting | A phone clock set back, together with a server that hides the newest blocks, dates a new payee, hold or loosening in the past, back to the last honest sync. On a new install it can be any time after the built-in checkpoint. The day is then already over (#631, specification §3.1) | Rules proved for right clocks; 6,000 random steps on approvals | A source of time that someone deceiving the owner cannot change; payee and rule changes, failed saves and moved clocks in those histories |
+| 3. Limits | Adding a payee again under a new name resets its limits (F-16); cancelling a payment already on chain stops it counting until the next sync (F-37) | Rules proved, with F-16's mistake in them | Corrected Lean rule; histories that remove and add payees again |
 | 4. Change | No known break | Rules proved; Rust compared with recorded Bitcoin Core output | Histories in which a server hides payments |
-| 5. Signing | F-07 | Rust tests, published signature cases, a lying signer | A Lean model of the signed check; a failed save after signing |
-| 6. Screen | F-03, F-09, F-10, F-11, F-15, F-35, F-38 | Tests of the summary text and reports | Reading each screen back and comparing it with the decision |
-| 7. Failures | F-05, F-23, F-24 | Lean model of approvals; restart test on Android | The app's real storage code, with a save failing at every step |
-| 8. Servers | F-06, F-12, part of F-35 | Tests with a lying server | Return to an honest server after every lie |
-| 9. Account | F-13 | Tests against known addresses; backup check tests | One reader for account descriptions |
-| 10. Secrets | F-14, part of F-38 | Leak test for reports | Dialogs, notifications and files |
-| 11. Release | F-04, F-17 to F-22, F-31 | Release checks with tests | Harmful test APKs that must fail |
+| 5. Signing | A payment is passed on even if the record of its signature was not saved (F-07) | Rust tests, published signature cases, a lying signer | A Lean model of the signed check; a failed save after signing |
+| 6. Screen | A line break in a payee's name can hide the amount and address in a notification (F-03); smaller faults in warnings, dates, very large numbers, unverified amounts and server text (F-09, F-10, F-11, F-15, F-35, F-38) | Tests of the summary text and reports | Reading each screen back and comparing it with the decision |
+| 7. Failures | The clock case of promise 2; recovery continues before its data is saved (F-05); two odd clock settings are misread (F-23, F-24) | Lean model of approvals; restart test on Android | The app's real storage code, with a save failing at every step |
+| 8. Servers | One fake payment can block Receive, change and moving coins for good (F-06); old data can pass as fresh (F-12, F-35); after a sync with the phone clock far ahead and blocks from the future, an honest sync does not put things right (#631) | Tests with a lying server | Return to an honest server after every lie |
+| 9. Account | Three parts of Aegis accept different account descriptions (F-13) | Tests against known addresses; backup check tests | One reader for account descriptions |
+| 10. Secrets | Dialogs can be screenshotted (F-14); one report shows an address it should leave out (F-38) | Leak test for reports | Dialogs, notifications and files |
+| 11. Release | The check skips some code, files and settings (F-04, F-17 to F-22, F-31) | Release checks with tests | Harmful test APKs that must fail |
 
-F-28, F-29, F-30, F-32, F-33, F-34 and F-36 are open too, but break no promise.
+The other findings of #686 break no promise. F-28, F-29, F-30, F-32, F-33, F-34 and F-36 are open and still get fixed: none can cost coins, hide something or release a payment. F-01 is fixed (#687). F-08, F-25, F-26 and F-27 work as reported, but are documented limits or cannot be reached.
