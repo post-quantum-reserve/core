@@ -520,15 +520,28 @@ class LookupTests(unittest.TestCase):
         # Fixed strings and literal paths, never options or patterns.
         self.assertEqual(self.call("search", text="-needle"), "src/b.rs:1:-needle")
         self.assertEqual(self.call("search", text="n.*e"), "No matches at the PR head.")
-        self.assertEqual(self.call("search", text="needle", path=":(exclude)src"), "No matches at the PR head.")
+        # A path that names nothing is not evidence that the text is absent.
+        for path in (":(exclude)src", "src/*.rs", "*.rs", "source", "src/a", "../src", "/etc", "\ud83d"):
+            self.assertIn("Not searched", self.call("search", text="needle", path=path), path)
+        self.assertEqual(self.call("search", text="needle", path="src/"), self.call("search", text="needle", path="src"))
         self.assertIn("one non-empty line", self.call("search", text="a\nb"))
         with mock.patch.object(ds, "MAX_MATCHES", 1):
             self.assertEqual(self.call("search", text="needle"), "other.md:1:needle\n[3 matches, first 1 shown]")
 
-    def test_an_oversized_argument_is_answered(self):
-        # DeepSeek pass on 4db380b: over 128 KiB, Linux refuses to start git (E2BIG).
+    def test_search_says_where_a_line_was_cut(self):
+        with mock.patch.object(ds, "head_files", return_value={}), mock.patch.object(ds.subprocess, "run") as run:
+            run.return_value = mock.Mock(returncode=0, stdout=(f"{self.head}:a:1:" + "x" * 300 + "needle\n").encode())
+            self.assertRegex(self.call("search", text="needle"), r"^a:1:x+ \[line cut")
+
+    def test_arguments_git_or_json_cannot_take_are_answered(self):
+        # DeepSeek and Opus passes on 4db380b: each of these ended the run without a review.
         for args in ({"text": "a" * 200_000}, {"text": "a", "path": "b" * 200_000}):
             self.assertIn("too long", self.call("search", **args))
+        with mock.patch.object(ds, "MAX_ARGUMENT_CHARS", 10**6):
+            self.assertEqual(self.call("search", text="a" * 131_072), "Lookup failed: OSError.")
+        self.assertEqual(self.call("search", text="\ud83d"), "Lookup failed: UnicodeEncodeError.")
+        for raw in ('{"path": "src/a.rs", "start_line": ' + "1" * 5000 + "}", "[" * 200_000):
+            self.assertIn("not valid JSON", ds.look_up(self.head, {"function": {"name": "read_file", "arguments": raw}}))
 
     def test_bad_calls_are_answered(self):
         for function in ({"name": "run", "arguments": "{}"}, {"name": "read_file", "arguments": "{"},
@@ -592,6 +605,15 @@ class LookupTests(unittest.TestCase):
         big = self.asks("two")
         big["usage"]["prompt_tokens"] = ds.MAX_LOOKUP_PROMPT_TOKENS
         self.assert_lookups_end(self.run_review(big, self.ANSWER))
+
+    def test_cost_and_size_add_up_over_rounds(self):
+        with mock.patch.object(ds, "MAX_LOOKUP_COST", 0.1):
+            sent = self.run_review(self.asks("two", cost=0.06), self.asks("two", cost=0.06), self.ANSWER)
+        self.assertEqual([r["tool_choice"] for r in sent], ["auto", "auto", "none"])
+        with mock.patch.object(ds, "MAX_LOOKUP_CHARS", 30):  # each result has 21 characters
+            sent = self.run_review(self.asks("two"), self.asks("two", "two"), self.ANSWER)
+        self.assertEqual([r["tool_choice"] for r in sent], ["auto", "auto", "none"])
+        self.assertIn("limit is reached", sent[2]["messages"][-2]["content"])
 
     def test_a_nearly_used_up_key_lowers_the_cost_limit(self):
         # $3 a day for the key: with 2 cents left, one cent may go to lookups.

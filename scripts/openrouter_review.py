@@ -486,12 +486,16 @@ def read_file(head: str, path: str, start_line: int = 1, end_line: int | None = 
 def search(head: str, text: str, path: str = "") -> str:
     if not text.strip() or "\n" in text or "\0" in text + path:
         return "Give one non-empty line of text to search for."
+    path = path.rstrip("/")
+    if path and not any(p == path or p.startswith(path + "/") for p in head_files(head)):
+        return f"Not searched: no file or directory {json.dumps(path[:300])} at the PR head. Patterns such as * do not work."
     # Literal pathspecs and -e: nothing the model sends is read as an option or a pattern.
     run = subprocess.run(["git", "--literal-pathspecs", "grep", "-n", "-I", "-F", "-e", text, head, "--",
                           *([path] if path else [])], capture_output=True)
     if run.returncode > 1:
         return "Search failed: " + run.stderr.decode("utf-8", "replace")[:300]
-    found = [line.removeprefix(head + ":")[:300] for line in run.stdout.decode("utf-8", "replace").split("\n")[:-1]]
+    found = [line if len(line) <= 300 else line[:300] + " [line cut, use read_file]" for line in (
+        raw.removeprefix(head + ":") for raw in run.stdout.decode("utf-8", "replace").split("\n")[:-1])]
     if not found:
         return "No matches at the PR head."
     return "\n".join(found[:MAX_MATCHES]) + (f"\n[{len(found)} matches, first {MAX_MATCHES} shown]"
@@ -504,7 +508,7 @@ def look_up(head: str, call: dict) -> str:
     name = function.get("name")
     try:
         args = json.loads(function.get("arguments") or "{}")
-    except (TypeError, json.JSONDecodeError):
+    except (TypeError, ValueError, RecursionError):
         return "The arguments are not valid JSON."
     allowed = {"read_file": {"path": str, "start_line": int, "end_line": int}, "search": {"text": str, "path": str}}
     if name not in allowed:
@@ -518,7 +522,10 @@ def look_up(head: str, call: dict) -> str:
     if any(isinstance(v, str) and len(v) > MAX_ARGUMENT_CHARS for v in args.values()):
         return f"Argument too long: at most {MAX_ARGUMENT_CHARS} characters."
     print(f"Lookup: {name} {json.dumps(args)[:300]}", flush=True)
-    return (read_file if name == "read_file" else search)(head, **args)
+    try:
+        return (read_file if name == "read_file" else search)(head, **args)
+    except (OSError, ValueError) as exc:  # too long for a command line, or not encodable
+        return f"Lookup failed: {type(exc).__name__}."
 
 
 def lookup_budget() -> float:
