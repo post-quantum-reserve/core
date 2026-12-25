@@ -1922,7 +1922,7 @@ mod tests { fn t() { let _ = -1i64 as u64; } }
         self.assertEqual(len(self.lint(self.GOOD.replace("now: JavaTime", "now: jlong"), "crates/aegis-new/src/deep/x.rs")), 1)
 
     def test_refuses_casts_beside_exports(self):
-        for cast in ("x as u64", "x as\n u64", "x as usize as u64", "(x) as _", "x as Secs", "x/**/as/**/u64", "x.max(0) as u64", "x as jint"):
+        for cast in ("x as u64", "x as\n u64", "x as usize as u64", "(x) as _", "x as Secs", "x/**/as/**/u64", "x.max(0) as u64", "x as jint", "x.cast_unsigned()", "x\n.cast_unsigned ()", "i64::cast_unsigned(x)"):
             self.assertTrue(self.lint(self.GOOD + f"fn f(x: i64) {{ let _ = {cast}; }}\n"), cast)
         self.assertEqual(self.lint("fn f(x: i64) { let _ = x as u64; }\n", "crates/core-types/src/lib.rs", kotlin=False), [])
 

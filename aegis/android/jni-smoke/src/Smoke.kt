@@ -91,6 +91,22 @@ fun main() {
         check(Native.appLoosens(h, rule, t, chain) && !Native.freshChain(chain, t), "nothing is fresh at clock $t")
         val f = JSONObject(Native.appBackupFrame(h, auth, desc, t))
         check(f.getString("state") == "error" && f.getString("error") == unset, "no backup check at clock $t")
+        val id = "00".repeat(32)
+        val trezor = Native.trezorNew()
+        for ((what, answer) in listOf(
+            "appEnroll" to Native.appEnroll(h, auth, desc, "regtest", t),
+            "appRedisplay" to Native.appRedisplay(h, auth, id, chain, t),
+            "appObserve" to Native.appObserve(h, auth, chain, t),
+            "appReceive" to Native.appReceive(h, auth, chain, t),
+            "appExposure" to Native.appExposure(h, chain, t),
+            "appBuild" to Native.appBuild(h, "{}", chain, t),
+            "trezorSign" to Native.trezorSign(trezor, h, auth, id, chain, t),
+            "trezorSave" to Native.trezorSave(trezor, h, auth, t),
+        )) check(JSONObject(answer).getString("error") == unset, "$what refuses clock $t")
+        Native.trezorFree(trezor)
+        for (answer in listOf(Native.appReview(h, id, chain, t), Native.appCheckSigned(h, auth, id, psbt, chain, t)))
+            check(JSONObject(answer).getJSONArray("findings").getString(0) == unset, "no review of a payment at clock $t")
+        check(JSONObject(Native.appRemovePayee(h, auth, "Nobody", t)).getString("error") != unset, "removing a payee reads no clock")
         check(JSONObject(Native.appCancel(h, auth, "00".repeat(32), t)).getString("error") != unset, "a cancel reads no clock")
         check(JSONObject(Native.appAddPayee(h, auth, "Bob", "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080", "scanned", t, at, chain)).getString("error").contains("cooling-off"), "no cooling-off of $t")
     }
