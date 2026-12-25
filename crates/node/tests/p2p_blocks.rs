@@ -7,17 +7,18 @@ mod common;
 mod header_chain;
 
 use block_chain::{Blocks, Disk, Store};
-use common::Fault;
-use core_types::codec::{Block, BlockHeader, Wire};
+use common::{open_headers, Fault};
+use core_types::codec::{Block, BlockHeader};
 use core_types::Hash32;
 use header_chain::{TestRules, START};
 use node::chain::Added;
 use node::p2p::finder::{self, Finder, Now, Seed};
 use node::p2p::frame::{encode, magic, FrameHeader, HEADER_BYTES};
+use node::p2p::headers::HeaderTree;
 use node::p2p::message::*;
 use node::p2p::network::{Clock, Config};
 use node::p2p::service;
-use node::p2p::storage::Bodies;
+use node::p2p::storage::{load_headers, Bodies};
 use node::p2p::sync::HeaderSync;
 use node::rules::sha3;
 use std::io::{Read, Write};
@@ -94,16 +95,14 @@ impl Node {
             wants_transactions: false,
         };
         let rules = TestRules { min_work: 0 };
-        let mut headers = HeaderSync::new(header_chain::genesis(), rules, sha3, now);
+        // Without a cache, so that every read can fail.
+        let tree = open_headers(&disk.headers, 0).unwrap();
+        let tree = HeaderTree::open(tree, header_chain::genesis(), sha3).unwrap();
+        let mut headers = HeaderSync::new(tree, rules, sha3, now);
         let store = disk.open();
         {
             let store = store.lock().unwrap();
-            for height in 1..=store.height() {
-                let id = store.active_block(height).unwrap().id;
-                let block = store.block(&id).unwrap().unwrap();
-                assert!(headers.add_own(Block::decode(&block).unwrap().header));
-            }
-            headers.activate(store.tip()).unwrap();
+            load_headers(&mut headers, &store).unwrap();
         }
         let storage = Some(disk.storage(store.clone()));
         let service = Service::start(config, finder, headers, storage, sha3, time.clock()).unwrap();
@@ -501,7 +500,7 @@ fn a_directory_that_is_gone_for_a_while() {
 /// If this node's disk fails, the block is tried again after a while. No peer is to blame.
 #[test]
 fn a_disk_that_fails_once() {
-    let chain = Blocks::new().grow(3, b"a");
+    let chain = Blocks::new().grow(40, b"a");
     let time = Time::new();
     let source = Node::with(&time, &chain);
     // The first operation after the store was opened.
@@ -518,6 +517,17 @@ fn a_disk_that_fails_once() {
     assert_eq!(node.tip(), genesis_id());
     assert!(!node.is_invalid(&chain.ids[1]));
     assert_eq!(node.service.network().connections(), 1);
+    // The header disk does not get another chance, so its failure goes first.
+    let before = node.service.last_failure();
+    let of_headers = |h: &mut HeaderSync<_>| {
+        node.disk.headers.fail_next_read("headers.redb");
+        h.tree().height(&chain.ids[1]);
+        h.failure().map(|e| e.to_string())
+    };
+    let failure = node.service.with_headers(of_headers);
+    assert!(failure.is_some());
+    assert_ne!(failure, before);
+    assert_eq!(node.service.last_failure(), failure);
 }
 
 /// Blocks that wait for their parent are gone after a restart, and are requested again. What is in
@@ -572,6 +582,23 @@ fn a_node_stops_while_it_checks_a_block() {
     stop.join().unwrap();
     assert_eq!(store.lock().unwrap().height(), 1);
     assert_eq!(raw.next(), None);
+}
+
+/// A node whose header disk fails is not in sync, and tells its operator.
+#[test]
+fn the_header_disk_fails() {
+    let chain = Blocks::new().grow(30, b"a");
+    let (time, node, mut raw, _socket, ids) = asked_by_hand(&chain);
+    raw.send(&Message::Block(chain.find(&ids[0]).unwrap()));
+    until(&time, &[&node], || node.tip() == chain.ids[1]);
+    assert_eq!(node.service.last_failure(), None);
+    node.disk.headers.fail_next_read("headers.redb");
+    for _ in 0..3 {
+        time.pass(1);
+        node.service.network().tick();
+    }
+    assert!(node.service.last_failure().is_some());
+    assert!(!node.service.is_synced(), "it has 1 of 30 blocks");
 }
 
 /// The directory for waiting blocks: only its own files go, and damage is a local failure.
