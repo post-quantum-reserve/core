@@ -51,7 +51,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{BuildHasher, Hasher};
 use std::io;
 use std::net::{SocketAddr, TcpListener};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::thread::{self, JoinHandle};
 
@@ -130,6 +130,8 @@ struct Joined<R: HeaderRules> {
     counter: AtomicU64,
     /// The relay of transactions. `None` for a node that has no mempool or does not want any.
     payments: Option<Mutex<relay::Relay>>,
+    /// Whether a [`Job::Check`] waits already. So a block never waits for more than two checks.
+    check_waits: AtomicBool,
     /// The last failure of this node's own disk.
     failure: Mutex<Option<String>>,
 }
@@ -297,6 +299,7 @@ impl<R: HeaderRules> Service<R> {
             random: RandomState::new(),
             counter: AtomicU64::new(0),
             payments,
+            check_waits: AtomicBool::new(false),
             failure: Mutex::new(None),
         };
         let network = Arc::new(Network::new(config, joined, hash, clock)?);
@@ -527,12 +530,16 @@ impl<R: HeaderRules> Joined<R> {
     /// Has a transaction checked once the blocks before it are done.
     fn send_check(&self) {
         if let Some(jobs) = self.jobs.as_ref().filter(|_| self.payments.is_some()) {
-            let _ = jobs.send(Job::Check);
+            if !self.check_waits.swap(true, Ordering::SeqCst) {
+                let _ = jobs.send(Job::Check);
+            }
         }
     }
 
     /// Checks the next transaction. Runs on the thread that gives blocks to the store.
     fn check_payment(&self) {
+        // Whatever arrives from now on needs another one.
+        self.check_waits.store(false, Ordering::SeqCst);
         let Some((waiting, payments)) = self.payments() else {
             return;
         };
@@ -1019,7 +1026,6 @@ impl<R: HeaderRules> Joined<R> {
         self.follow();
     }
 
-    /// The answer to a request for a block. A node gives only blocks of its validated chain.
     /// A transaction that was announced to this peer and still waits.
     fn payment_answer(&self, peer: PeerId, id: &Hash32) -> Answer {
         let Some((waiting, payments)) = self.payments() else {
@@ -1048,6 +1054,7 @@ impl<R: HeaderRules> Joined<R> {
         }
     }
 
+    /// The answer to a request for a block. A node gives only blocks of its validated chain.
     fn block_answer(&self, peer: PeerId, id: &Hash32) -> Option<Answer> {
         let blocks = &self.storage.as_ref()?.blocks;
         if !self.chains().headers.tree().is_active(id) {
@@ -1434,8 +1441,27 @@ mod tests {
             random: RandomState::new(),
             counter: AtomicU64::new(0),
             payments: None,
+            check_waits: AtomicBool::new(false),
             failure: Mutex::new(None),
         })
+    }
+
+    /// A block waits for one check at most, however many transactions have come before it.
+    #[test]
+    fn a_block_does_not_wait_for_many_checks() {
+        let (jobs, todo) = mpsc::channel();
+        let mut joined = joined();
+        let inner = Arc::get_mut(&mut joined).unwrap();
+        inner.jobs = Some(jobs);
+        let new = relay::Relay::new(|_, _| [0; 32], [0; 32], inner.now());
+        inner.payments = Some(Mutex::new(new));
+        for _ in 0..3 {
+            for _ in 0..100 {
+                joined.send_check();
+            }
+            assert_eq!(todo.try_iter().count(), 1);
+            joined.check_payment();
+        }
     }
 
     /// The network calls these two while its table or the finder is locked, so one that waits for

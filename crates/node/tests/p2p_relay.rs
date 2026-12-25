@@ -317,6 +317,53 @@ fn the_first_to_announce_has_no_advantage() {
 }
 
 #[test]
+fn the_choice_is_random_among_outbound_peers() {
+    let mut node = Node::new();
+    let inbound = node.inbound(4);
+    let outbound = [1, 2, 3].map(|n| node.outbound(n));
+    let txs = txs(0..100);
+    let mut last = BTreeSet::new();
+    for tx in &txs {
+        // The first one is asked at once and does not have it.
+        for peer in outbound.into_iter().chain([inbound]) {
+            node.announce(peer, std::slice::from_ref(tx));
+        }
+        assert_eq!(node.requests(), [(1, vec![id(tx)])]);
+        node.pass(20);
+        node.not_found(outbound[0], tx);
+        let requests = node.requests();
+        let [(peer, _)] = requests[..] else {
+            panic!("{requests:?}");
+        };
+        last.insert(peer);
+        node.arrive(PeerId(peer), tx);
+        node.check();
+        node.relay.take_out();
+    }
+    assert_eq!(last, BTreeSet::from([2, 3]));
+}
+
+/// Each gets its 60 s.
+#[test]
+fn one_after_the_other_is_asked() {
+    let mut node = Node::new();
+    let peers = [1, 2, 3].map(|n| node.outbound(n));
+    let tx = simple(1);
+    for peer in peers {
+        node.announce(peer, std::slice::from_ref(&tx));
+    }
+    let mut asked = Vec::new();
+    for _ in 0..3 {
+        asked.extend(node.requests().into_iter().map(|(peer, _)| peer));
+        node.pass(599);
+        assert_eq!(node.requests(), []);
+        node.pass(1);
+    }
+    asked.sort();
+    assert_eq!(asked, [1, 2, 3]);
+}
+
+#[test]
 fn sixteen_at_a_time_in_order() {
     let mut node = Node::new();
     let peer = node.outbound(1);
@@ -418,7 +465,7 @@ fn announcements_are_limited() {
     for part in many.chunks(1_000) {
         node.relay.announced(peer, part, &node.pool, at(node.now));
     }
-    // 2,000 beside the 16 that were requested at once.
+    // 1,000 beside the 16 that were requested at once.
     let mut asked = 0;
     loop {
         let requests = node.requests();
@@ -429,7 +476,7 @@ fn announcements_are_limited() {
         let ids = ids.clone();
         node.relay.not_found(peer, &ids, &node.pool, at(node.now));
     }
-    assert_eq!(asked, 2_016);
+    assert_eq!(asked, 1_016);
 }
 
 #[test]
@@ -448,6 +495,11 @@ fn a_node_that_syncs_requests_nothing() {
 
 /// The peer sends transactions that the node refuses until it is asked for no more. Returns how many.
 fn useless(node: &mut Node, peer: PeerId, first: u64) -> usize {
+    deliver_40(node, peer, first, Outcome::Refused)
+}
+
+/// The same with any outcome, and at most 40.
+fn deliver_40(node: &mut Node, peer: PeerId, first: u64, outcome: Outcome) -> usize {
     let txs: Vec<_> = (first..first + 40).map(heavy).collect();
     node.announce(peer, &txs);
     node.pass(20);
@@ -460,7 +512,7 @@ fn useless(node: &mut Node, peer: PeerId, first: u64) -> usize {
         for tx in txs.iter().filter(|tx| asked.contains(&id(tx))) {
             node.arrive(peer, tx);
             let check = node.take().unwrap();
-            node.end(check, Outcome::Refused, 0);
+            node.end(check, outcome, 0);
             sent += 1;
         }
     }
@@ -536,6 +588,90 @@ fn inbound_peers_share_a_budget_for_useless_ones() {
     // An outbound peer is not affected.
     let peer = node.outbound(9);
     assert_eq!(useless(&mut node, peer, 3_000), 17);
+}
+
+/// Useful transactions, and those that the node could not check, count for neither the peer nor its
+/// address group nor all inbound peers.
+#[test]
+fn only_useless_ones_count() {
+    let mut node = Node::new();
+    let useful = |node: &mut Node, n: u64, ip, outcome| {
+        let peer = node.connect(n, false, ip);
+        deliver_40(node, peer, n * 100, outcome)
+    };
+    for n in 1..=4 {
+        let ip = [20, 1, 0, n as u8];
+        let outcome = [Outcome::Added, Outcome::Failed][n as usize % 2];
+        assert_eq!(useful(&mut node, n, ip, outcome), 40);
+    }
+    // These were 42 MB. The 16 MiB of all inbound peers are still there: a group that has used up its
+    // own MiB goes on.
+    for n in 5..=6 {
+        let peer = node.connect(n, false, [20, 2, 0, n as u8]);
+        assert_eq!(useless(&mut node, peer, n * 100), 17);
+    }
+    for n in 7..=9 {
+        let peer = node.inbound(n);
+        assert_eq!(useless(&mut node, peer, n * 100), 17);
+    }
+    let peer = node.connect(10, false, [20, 2, 0, 10]);
+    assert_eq!(useless(&mut node, peer, 1_000), 0);
+    // They are used up now, and the first group has its own MiB.
+    assert_eq!(useful(&mut node, 11, [20, 1, 0, 11], Outcome::Added), 40);
+    assert_eq!(useful(&mut node, 12, [20, 1, 0, 12], Outcome::Added), 40);
+
+    // After an hour the group has a new one, also when the 16 MiB are used up again.
+    node.pass(36_000);
+    for n in 13..=17 {
+        let peer = node.inbound(n);
+        assert_eq!(useless(&mut node, peer, n * 100), 17);
+    }
+    let peer = node.connect(18, false, [20, 2, 0, 18]);
+    assert_eq!(useless(&mut node, peer, 1_800), 17);
+    let peer = node.connect(19, false, [20, 2, 0, 19]);
+    assert_eq!(useless(&mut node, peer, 1_900), 0);
+}
+
+/// Mined while they waited for a check.
+#[test]
+fn mined_transactions_are_not_charged() {
+    let mut node = Node::new();
+    let peer = node.inbound(1);
+    assert_eq!(fill(&mut node, peer, 0, 16), 16);
+    let mined: Vec<_> = (0..16).map(heavy).collect();
+    node.tip(&mined);
+    assert!(node.take().is_none());
+    assert_eq!(useless(&mut node, peer, 100), 17);
+}
+
+/// The same for orphans.
+#[test]
+fn mined_orphans_are_not_charged() {
+    let mut node = Node::new();
+    let peer = node.inbound(1);
+    assert_eq!(fill(&mut node, peer, 0, 12), 12);
+    while let Some(check) = node.take() {
+        node.end(check, Outcome::Later, 0);
+    }
+    let mined: Vec<_> = (0..12).map(heavy).collect();
+    node.tip(&mined);
+    assert!(node.take().is_none());
+    assert_eq!(useless(&mut node, peer, 100), 17);
+}
+
+#[test]
+fn outbound_and_inbound_signatures_are_counted_apart() {
+    let mut node = Node::new();
+    let (outbound, inbound) = (node.outbound(1), node.inbound(2));
+    node.deliver(outbound, &heavy(1));
+    let tx = heavy(3);
+    node.announce(inbound, std::slice::from_ref(&tx));
+    node.pass(20);
+    node.arrive(inbound, &tx);
+    let check = node.take().unwrap();
+    assert_eq!(check.wtxid, id(&heavy(1)));
+    node.end(check, Outcome::Refused, 1_000);
+    assert_eq!(node.check(), Some((id(&tx), Outcome::Added)));
 }
 
 #[test]
@@ -628,6 +764,36 @@ fn whoever_has_most_waiting_loses_the_last() {
     assert_eq!(others.iter().sum::<usize>(), 29);
     assert!(others.iter().all(|n| (9..=10).contains(n)), "{others:?}");
     assert_eq!(of(500..516), 16);
+}
+
+/// 16 MiB have room for 63 of them.
+#[test]
+fn all_that_waits_is_limited() {
+    let mut node = Node::new();
+    for n in 1..=5 {
+        let peer = node.outbound(n);
+        assert_eq!(fill(&mut node, peer, n * 100, 16), 16);
+    }
+    let mut waiting = 0;
+    while let Some(check) = node.take() {
+        waiting += 1;
+        node.end(check, Outcome::Refused, 0);
+    }
+    assert_eq!(waiting, 63);
+}
+
+/// Four of them are more than 1 MiB.
+#[test]
+fn nothing_is_requested_while_much_waits() {
+    let mut node = Node::new();
+    let peer = node.outbound(1);
+    assert_eq!(fill(&mut node, peer, 0, 4), 4);
+    let more = simple(5_000);
+    node.announce(peer, std::slice::from_ref(&more));
+    node.pass(20);
+    assert_eq!(node.requests(), []);
+    node.check();
+    assert_eq!(node.requests(), [(1, vec![id(&more)])]);
 }
 
 #[test]
@@ -900,6 +1066,43 @@ fn a_filter_holds_back_and_lets_go() {
     assert_eq!(node.announcements(), [(1, ids(&[old, parent, child]))]);
 }
 
+/// The node has asked this peer for no transactions, so a filter would tell it nothing.
+#[test]
+fn a_peer_for_blocks_gets_no_filter() {
+    let mut node = Node::new();
+    let new = NewPeer {
+        id: PeerId(1),
+        outbound: true,
+        ip: IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1)),
+        takes: false,
+        gives: false,
+        budgets: Arc::new(Mutex::new(Budgets::new(node.now))),
+    };
+    node.relay.connected(new, at(node.now));
+    node.pass(100);
+    assert_eq!(node.filters(), []);
+}
+
+/// The filter falls just when something is in the queue. Neither that nor what was held is lost.
+#[test]
+fn a_falling_filter_keeps_the_queue() {
+    let mut node = Node::new();
+    let peer = node.outbound(1);
+    node.relay.filter(peer, 50 * FEE * 1_000 / 8_000);
+    let low = simple(1);
+    node.own(&low);
+    node.pass(6_000);
+    assert_eq!(node.announcements(), []);
+    let high = payment(&[coin(2)], 100 * FEE, 1);
+    node.own(&high);
+    // The same payment again, as when its owner sends it twice.
+    node.relay.announce_again(&id(&high));
+    node.relay.filter(peer, 0);
+    node.pass(600);
+    let sent = node.announcements().into_iter().flat_map(|a| a.1);
+    assert_eq!(sent.collect::<Vec<_>>(), ids(&[low, high]));
+}
+
 #[test]
 fn peers_hear_the_lowest_rate() {
     let mut node = Node::new();
@@ -973,6 +1176,167 @@ fn a_message_that_was_not_sent_comes_again() {
         assert_eq!(node.relay.serve(peer, &id(&parent)), None);
     }
     assert!(filters >= 3);
+}
+
+/// While nothing can be sent, more than one message is due. Then each comes in its place.
+#[test]
+fn messages_that_were_not_sent_keep_their_order() {
+    let mut node = Node::new();
+    node.outbound(1);
+    let parent = simple(0);
+    let mut own = vec![parent.clone()];
+    own.extend(txs(1..1_000));
+    own.push(child_of(&parent, FEE));
+    own.iter().for_each(|tx| node.own(tx));
+    let mut sent = Vec::new();
+    for step in 0..600 {
+        node.pass(1);
+        for action in node.relay.take_out() {
+            match action {
+                Action::Send(to, message @ Message::TxInv(_)) if step < 300 => {
+                    node.relay.unsent(to, &message, at(node.now));
+                }
+                Action::Send(_, Message::TxInv(ids)) => {
+                    assert!(ids.len() <= MAX_TXINV_IDS);
+                    sent.extend(ids);
+                }
+                _ => {}
+            }
+        }
+    }
+    assert_eq!(sent, ids(&own));
+}
+
+/// Lets a minute pass in which the peer `honest` delivers `tx` if it is asked, and everything is
+/// checked.
+fn delivers(node: &mut Node, honest: PeerId, tx: &Transaction) -> bool {
+    let mut was_asked = false;
+    for _ in 0..600 {
+        node.pass(1);
+        for (peer, ids) in node.requests() {
+            if PeerId(peer) == honest && ids.contains(&id(tx)) {
+                was_asked = true;
+                node.arrive(honest, tx);
+            }
+        }
+        while node.check().is_some() {}
+    }
+    was_asked
+}
+
+/// A peer delivers a payment before its parent is known. Then it sends so many orphans that the
+/// payment is dropped. The honest peer has announced it meanwhile, and will not do so again.
+#[test]
+fn a_peer_cannot_make_the_node_drop_a_payment_as_an_orphan() {
+    let mut node = Node::new();
+    let (spy, honest) = (node.inbound(1), node.outbound(2));
+    let parent = simple(1);
+    let child = child_of(&parent, FEE);
+    node.announce(spy, std::slice::from_ref(&child));
+    node.pass(20);
+    node.arrive(spy, &child);
+    assert_eq!(node.check(), Some((id(&child), Outcome::Later)));
+    node.announce(honest, std::slice::from_ref(&child));
+    for n in 0..MAX_ORPHANS as u64 {
+        let orphan = child_of(&simple(1_000 + n), FEE);
+        node.announce(spy, std::slice::from_ref(&orphan));
+        node.pass(20);
+        node.arrive(spy, &orphan);
+        while node.check().is_some() {}
+    }
+    assert!(delivers(&mut node, honest, &child));
+    node.own(&parent);
+    while node.check().is_some() {}
+    assert!(node.pool.by_wtxid(&id(&child)).is_some());
+}
+
+/// The same for a payment that waits for its check when G15 is reached, and for one that the node
+/// could not check.
+#[test]
+fn a_payment_that_was_dropped_unchecked_is_requested_from_others() {
+    let mut node = Node::new();
+    let (spy, honest) = (node.inbound(1), node.outbound(2));
+    let wanted = simple(1);
+    let mut number = 1_000;
+    let mut fill = |node: &mut Node, peer| {
+        for _ in 0..3 {
+            let tx = heavy(number);
+            number += 1;
+            node.announce(peer, std::slice::from_ref(&tx));
+            node.pass(21);
+            node.arrive(peer, &tx);
+        }
+    };
+    fill(&mut node, spy);
+    node.announce(spy, std::slice::from_ref(&wanted));
+    node.pass(20);
+    node.arrive(spy, &wanted);
+    node.announce(honest, std::slice::from_ref(&wanted));
+    for n in 10..40 {
+        let peer = node.inbound(n);
+        fill(&mut node, peer);
+    }
+    assert!(delivers(&mut node, honest, &wanted));
+
+    let mut node = Node::new();
+    let (first, second) = (node.outbound(1), node.outbound(2));
+    node.announce(first, std::slice::from_ref(&wanted));
+    node.arrive(first, &wanted);
+    node.announce(second, std::slice::from_ref(&wanted));
+    let check = node.take().unwrap();
+    node.end(check, Outcome::Failed, 0);
+    assert!(delivers(&mut node, second, &wanted));
+}
+
+/// While the disk of this node fails, it asks each peer for a payment once and not again and again.
+#[test]
+fn a_failing_disk_does_not_repeat_requests() {
+    let mut node = Node::new();
+    let peers: Vec<_> = (1..=4).map(|n| node.outbound(n)).collect();
+    let txs = txs(0..16);
+    for peer in &peers {
+        node.announce(*peer, &txs);
+    }
+    let mut asked = BTreeSet::new();
+    for _ in 0..100 {
+        node.pass(1);
+        for (peer, ids) in node.requests() {
+            for wtxid in ids {
+                assert!(asked.insert((peer, wtxid)), "asked {peer} again");
+                let tx = txs.iter().find(|tx| id(tx) == wtxid).unwrap();
+                node.arrive(PeerId(peer), tx);
+            }
+        }
+        while let Some(check) = node.take() {
+            node.end(check, Outcome::Failed, 0);
+        }
+    }
+    assert_eq!(asked.len(), 4 * 16);
+}
+
+/// The filters of all peers fall at the same time. The node looks through its mempool for one of
+/// them in each step, because that takes tens of milliseconds when it is full.
+#[test]
+fn one_look_at_the_mempool_in_each_step() {
+    let mut node = Node::new();
+    let peers: Vec<_> = (1..=112).map(|n| node.inbound(n)).collect();
+    for peer in &peers {
+        node.relay.filter(*peer, u64::MAX);
+    }
+    let tx = simple(1);
+    node.own(&tx);
+    node.pass(6_000);
+    assert_eq!(node.announcements(), []);
+    for peer in &peers {
+        node.relay.filter(*peer, 0);
+    }
+    let mut told = BTreeSet::new();
+    for step in 1..=1_200 {
+        node.pass(1);
+        told.extend(node.announcements().into_iter().map(|(peer, _)| peer));
+        assert!(told.len() <= step, "{} after {step} steps", told.len());
+    }
+    assert_eq!(told.len(), 112);
 }
 
 /// Honest nodes pass on every payment to all, each asks for it once, and nobody is disconnected.

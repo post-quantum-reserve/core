@@ -253,6 +253,10 @@ struct Raw(TcpStream);
 
 impl Raw {
     fn connect(node: &Peer) -> Self {
+        Raw::with_flags(node, WANTS_TRANSACTIONS)
+    }
+
+    fn with_flags(node: &Peer, flags: u8) -> Self {
         let socket = TcpStream::connect(node.address).unwrap();
         socket
             .set_read_timeout(Some(Duration::from_secs(20)))
@@ -265,7 +269,7 @@ impl Raw {
             services: 0,
             nonce: u64::from(raw.0.local_addr().unwrap().port()),
             height: 0,
-            flags: WANTS_TRANSACTIONS,
+            flags,
             agent: String::new(),
         }));
         raw.send(&Message::Ready);
@@ -277,7 +281,21 @@ impl Raw {
         self.0.write_all(&frame).unwrap();
     }
 
-    /// The next message about transactions. `None` once the node has closed the connection.
+    /// Transactions that the node has announced or asks for in the messages before it answers a ping.
+    /// It handles the messages of a peer in their order.
+    fn heard(&mut self) -> Vec<Message> {
+        self.send(&Message::Ping(7));
+        let mut heard = Vec::new();
+        loop {
+            match self.next().unwrap() {
+                Message::Pong(7) => return heard,
+                Message::FeeFilter(_) => {}
+                message => heard.push(message),
+            }
+        }
+    }
+
+    /// The next message about transactions, or the answer to a ping. `None` once the node has closed the connection.
     fn next(&mut self) -> Option<Message> {
         loop {
             let mut head = [0; HEADER_BYTES];
@@ -298,7 +316,8 @@ impl Raw {
                 | Message::GetTx(_)
                 | Message::Tx(_)
                 | Message::NotFound(_)
-                | Message::FeeFilter(_)) => return Some(message),
+                | Message::FeeFilter(_)
+                | Message::Pong(_)) => return Some(message),
                 _ => {}
             }
         }
@@ -375,4 +394,171 @@ fn what_a_peer_sees() {
     while peer.next().is_some() {}
     assert_eq!(node.len(), 4);
     time.until(&all, || node.service.network().connections() == 0);
+}
+
+/// Waits for the node, while its clock stands still.
+fn settle(what: impl Fn() -> bool) {
+    for _ in 0..2_000 {
+        if what() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    panic!("it does not happen without the clock");
+}
+
+fn ids(txs: &[&Transaction]) -> Vec<[u8; 32]> {
+    txs.iter().map(|tx| wtxid(&sha3, tx)).collect()
+}
+
+#[test]
+fn what_a_peer_says_reaches_the_relay() {
+    let miner = TestNode::new("says-miner");
+    let blocks = miner.grow(&owner(), 730);
+    let coin = coins(&blocks);
+    let time = Time::new();
+    let node = Peer::new(&time, "says", &blocks, &[]);
+    let all = [&node];
+    let connections = |n| {
+        time.until(&all, || node.service.network().connections() == n);
+        time.pass(&all, 2);
+    };
+    let (mut first, mut second) = (Raw::connect(&node), Raw::connect(&node));
+    connections(2);
+
+    // Who does not have it, or leaves, is replaced at once.
+    let tx = spend(&[coin[0]], FEE, 1, SOUND);
+    let offer = Message::TxInv(ids(&[&tx]));
+    let request = Message::GetTx(ids(&[&tx]));
+    for peer in [&mut first, &mut second] {
+        peer.send(&offer);
+        // Inbound peers are asked only after 2 s.
+        assert_eq!(peer.heard(), []);
+    }
+    time.pass(&all, 3);
+    if first.heard().is_empty() {
+        std::mem::swap(&mut first, &mut second);
+        assert_eq!(first.heard(), std::slice::from_ref(&request));
+    } else {
+        assert_eq!(second.heard(), []);
+    }
+    first.send(&Message::NotFound(NotFound::Transactions(ids(&[&tx]))));
+    assert_eq!(second.next(), Some(request.clone()));
+    first.send(&offer);
+    assert_eq!(first.heard(), []);
+    drop(second);
+    assert_eq!(first.next(), Some(request));
+    first.send(&Message::Tx(tx.clone()));
+    settle(|| node.has(&tx));
+
+    // One hears of payments, one has not asked for them, and one wants a higher rate.
+    let mut hears = Raw::connect(&node);
+    let mut mute = Raw::with_flags(&node, 0);
+    let mut picky = Raw::connect(&node);
+    connections(4);
+    picky.send(&Message::FeeFilter(1_000_000));
+    assert_eq!(picky.heard(), []);
+    let own = spend(&[coin[1]], FEE, 1, SOUND);
+    let offer = Message::TxInv(ids(&[&own]));
+    for again in [false, true] {
+        let known = Err(Refused::Unwanted(Refusal::Known));
+        assert_eq!(node.pay(&own), if again { known } else { Ok(()) });
+        time.pass(&all, 90);
+        assert_eq!(hears.heard(), std::slice::from_ref(&offer));
+        assert_eq!(mute.heard(), []);
+        assert_eq!(picky.heard(), []);
+    }
+
+    // Nobody is asked for what a block contains.
+    let mined = spend(&[coin[2]], FEE, 1, SOUND);
+    assert!(miner.send(&mined));
+    let (block, _) = miner.mine(&owner());
+    node.service.add_block(&block).unwrap();
+    hears.send(&Message::TxInv(ids(&[&mined])));
+    time.pass(&all, 5);
+    assert_eq!(hears.heard(), []);
+    let next = spend(&[coin[3]], FEE, 1, SOUND);
+    assert_eq!(miner.submit(&block), "active");
+    assert!(miner.send(&next));
+    let (block, _) = miner.mine(&owner());
+    node.service.add_block(&block).unwrap();
+    let mempool = node.waiting.mempool.lock().unwrap();
+    assert_eq!(mempool.mined(), ids(&[&next]));
+}
+
+/// A peer has 64 signatures at once and 8 more in a second, and only those that the node has
+/// verified count.
+#[test]
+fn verified_signatures_are_counted() {
+    let blocks = TestNode::new("counts-miner").grow(&owner(), 850);
+    let coin = coins(&blocks);
+    let time = Time::new();
+    let node = Peer::new(&time, "counts", &blocks, &[]);
+    let all = [&node];
+    let mut peer = Raw::connect(&node);
+    time.until(&all, || node.service.network().connections() == 1);
+    time.pass(&all, 2);
+    let heavy = |n: usize, stranger| {
+        let twist = Twist { stranger, ..SOUND };
+        spend(&coin[33 * n..33 * (n + 1)], 33 * FEE, 1, twist)
+    };
+    let txs: Vec<_> = [true, false]
+        .into_iter()
+        .flat_map(|stranger| (0..3).map(move |n| (n, stranger)))
+        .map(|(n, stranger)| heavy(n, stranger))
+        .collect();
+    peer.send(&Message::TxInv(ids(&txs.iter().collect::<Vec<_>>())));
+    time.pass(&all, 3);
+    assert!(matches!(&peer.heard()[..], [Message::GetTx(ids)] if ids.len() == 6));
+    txs.into_iter().for_each(|tx| peer.send(&Message::Tx(tx)));
+    settle(|| node.len() == 2);
+    assert_eq!(peer.heard(), []);
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(node.len(), 2);
+    time.until(&all, || node.len() == 3);
+}
+
+/// What waits for a block is checked right after it, and the node knows for which blocks to wait.
+#[test]
+fn payments_for_later_blocks() {
+    let blocks = TestNode::new("later-miner").grow(&owner(), 732);
+    let coin = coins(&blocks);
+    let time = Time::new();
+    // The next block is number 731.
+    let node = Peer::new(&time, "later", &blocks[..730], &[]);
+    let all = [&node];
+    let from = |min_spend_height| {
+        let twist = Twist {
+            min_spend_height,
+            ..SOUND
+        };
+        spend(&[coin[1]], FEE, 1, twist)
+    };
+    let pay = |tx| node.service.add_payment(&tx).unwrap().unwrap();
+    assert_eq!(pay(from(734)), Err(Refused::Invalid));
+    assert_eq!(pay(from(733)), Err(Refused::Early));
+    assert_eq!(pay(from(732)), Err(Refused::Early));
+    let parent = spend(&[coin[2]], FEE, 1, SOUND);
+    let inputs = [coin[0], created(&parent)[0]];
+    assert_eq!(
+        pay(spend(&inputs, 2 * FEE, 1, SOUND)),
+        Err(Refused::Unknown)
+    );
+    assert_eq!(pay(from(731)), Ok(()));
+
+    let mut peer = Raw::connect(&node);
+    time.until(&all, || node.service.network().connections() == 1);
+    time.pass(&all, 2);
+    let twist = Twist {
+        min_spend_height: 732,
+        ..SOUND
+    };
+    let early = spend(&[coin[3]], FEE, 1, twist);
+    assert_eq!(peer.heard(), []);
+    peer.offer(&early, &time, &node);
+    time.pass(&all, 1);
+    assert_eq!(peer.heard(), []);
+    assert!(!node.has(&early));
+    node.service.add_block(&blocks[730]).unwrap();
+    settle(|| node.has(&early));
 }

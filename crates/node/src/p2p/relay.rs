@@ -24,9 +24,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 /// Announced transactions of one peer that wait to be requested (C15).
-pub const MAX_OFFERS: usize = 2_000;
+pub const MAX_OFFERS: usize = 1_000;
 /// Transactions remembered as known to one peer (C17), and at most waiting to be announced to it.
-pub const MAX_KNOWN: usize = 4_096;
+pub const MAX_KNOWN: usize = 2_048;
 /// Bytes that wait for a check, and how many of them may be from inbound peers (G15). Each
 /// transaction counts [`OVERHEAD`] on top.
 pub const MAX_WAITING: usize = 16 << 20;
@@ -206,8 +206,10 @@ impl<T> Ids<T> {
 /// How a peer has come to know a transaction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Known {
-    /// It announced or sent it.
+    /// It announced it.
     Theirs,
+    /// It sent it, and this node had it from nobody else. It is not asked a second time.
+    Delivered,
     /// This node announced it, and has not sent it yet.
     Announced,
     Sent,
@@ -235,12 +237,20 @@ struct Peer {
     told: Option<(u64, Duration)>,
 }
 
+#[derive(Debug, Clone, Copy)]
+struct Offer {
+    peer: PeerId,
+    is_outbound: bool,
+    /// Its place in [`Peer::offers`].
+    place: u64,
+}
+
 /// A transaction that somebody has announced and nobody has delivered.
 #[derive(Debug, Default)]
 struct Want {
     first: Duration,
-    /// Who can be asked, with its place in [`Peer::offers`].
-    from: Vec<(PeerId, u64)>,
+    /// Who can be asked.
+    from: Vec<Offer>,
     /// Who was asked and has not answered, and when.
     asked: Vec<(PeerId, Duration)>,
 }
@@ -261,7 +271,8 @@ pub struct Relay {
     peers: BTreeMap<PeerId, Peer>,
     /// Counts what peers announce.
     counter: u64,
-    wanted: HashMap<Hash32, Want>,
+    /// A tree, because a table takes a third more memory while it grows.
+    wanted: BTreeMap<Hash32, Want>,
     /// In the order they arrived.
     waiting: VecDeque<Check>,
     held: HashMap<Owner, usize>,
@@ -325,7 +336,7 @@ impl Relay {
             is_ready: false,
             peers: BTreeMap::new(),
             counter: 0,
-            wanted: HashMap::new(),
+            wanted: BTreeMap::new(),
             waiting: VecDeque::new(),
             held: HashMap::new(),
             orphans: VecDeque::new(),
@@ -396,7 +407,7 @@ impl Relay {
     /// The peer cannot, or can no longer, deliver this.
     fn forget_from(&mut self, id: PeerId, wtxid: &Hash32) {
         if let Some(want) = self.wanted.get_mut(wtxid) {
-            want.from.retain(|(peer, _)| *peer != id);
+            want.from.retain(|offer| offer.peer != id);
             want.asked.retain(|(peer, _)| *peer != id);
             if want.from.is_empty() && want.asked.is_empty() {
                 self.wanted.remove(wtxid);
@@ -418,7 +429,11 @@ impl Relay {
                     peer.sender.refund(ASKED_BYTES, now.mono);
                     if let Some(want) = self.wanted.get_mut(wtxid) {
                         want.asked.retain(|(peer, _)| *peer != id);
-                        want.from.push((id, place));
+                        want.from.push(Offer {
+                            peer: id,
+                            is_outbound: peer.sender.is_outbound(),
+                            place,
+                        });
                         peer.offers.insert(place, *wtxid);
                     }
                 }
@@ -452,25 +467,46 @@ impl Relay {
             if self.has(wtxid, pool) {
                 continue;
             }
-            let Some(peer) = self.peers.get_mut(&id) else {
-                return;
-            };
-            if peer.asked.contains_key(wtxid) {
-                continue;
-            }
-            if peer.offers.len() >= MAX_OFFERS {
-                break;
-            }
-            let want = self.wanted.entry(*wtxid).or_insert_with(|| Want {
-                first: now.mono,
-                ..Want::default()
-            });
-            if !want.from.iter().any(|(from, _)| *from == id) {
-                want.from.push((id, self.counter));
-                peer.offers.insert(self.counter, *wtxid);
-                self.counter += 1;
-            }
+            self.add_offer(id, wtxid, now.mono);
             self.ask(wtxid, pool, now.mono);
+        }
+    }
+
+    /// Notes that this peer can be asked, unless it has been, or has too many offers.
+    fn add_offer(&mut self, id: PeerId, wtxid: &Hash32, now: Duration) {
+        let Some(peer) = self.peers.get_mut(&id) else {
+            return;
+        };
+        if peer.asked.contains_key(wtxid) || peer.offers.len() >= MAX_OFFERS {
+            return;
+        }
+        let want = self.wanted.entry(*wtxid).or_insert_with(|| Want {
+            first: now,
+            // Most are announced by few.
+            from: Vec::with_capacity(1),
+            ..Want::default()
+        });
+        if !want.from.iter().any(|offer| offer.peer == id) {
+            want.from.push(Offer {
+                peer: id,
+                is_outbound: peer.sender.is_outbound(),
+                place: self.counter,
+            });
+            peer.offers.insert(self.counter, *wtxid);
+            self.counter += 1;
+        }
+    }
+
+    /// The node has dropped this for want of room, or could not check it. The others that have
+    /// announced it can still deliver it, and will not announce it again. Each does so once at most.
+    /// Else a node whose disk fails would download the same transactions without end.
+    fn offer_again(&mut self, check: &Check, now: Duration) {
+        let others = self.peers.iter().filter(|(_, peer)| {
+            peer.gives && peer.known.notes.get(&check.wtxid) == Some(&Known::Theirs)
+        });
+        let others: Vec<_> = others.map(|(id, _)| *id).collect();
+        for id in others {
+            self.add_offer(id, &check.wtxid, now);
         }
     }
 
@@ -495,15 +531,16 @@ impl Relay {
             return;
         }
         let is_early = now < want.first + WAIT_FOR_OUTBOUND;
-        let mut from: Vec<_> = want.from.iter().map(|(id, _)| *id).collect();
-        from.retain(|id| self.may_ask(*id, now));
-        let (outbound, mut inbound): (Vec<_>, Vec<_>) =
-            from.into_iter().partition(|id| self.is_outbound(*id));
-        if is_early {
-            inbound.clear();
-        }
-        let chosen = self.rng.choose(&outbound);
-        let Some(id) = chosen.or_else(|| self.rng.choose(&inbound)) else {
+        let (outbound, inbound): (Vec<_>, Vec<_>) = want
+            .from
+            .iter()
+            .filter(|offer| offer.is_outbound || !is_early)
+            .partition(|offer| offer.is_outbound);
+        let mut choose = |mut from: Vec<Offer>| {
+            from.retain(|offer| self.may_ask(offer.peer, now));
+            self.rng.choose(&from)
+        };
+        let Some(Offer { peer: id, .. }) = choose(outbound).or_else(|| choose(inbound)) else {
             return;
         };
         if self.has(wtxid, pool) {
@@ -513,19 +550,14 @@ impl Relay {
         let (Some(peer), Some(want)) = (self.peers.get_mut(&id), self.wanted.get_mut(wtxid)) else {
             return;
         };
-        let place = want.from.iter().position(|(from, _)| *from == id);
-        if let Some((_, place)) = place.map(|i| want.from.remove(i)) {
+        let place = want.from.iter().position(|offer| offer.peer == id);
+        if let Some(Offer { place, .. }) = place.map(|i| want.from.remove(i)) {
             peer.offers.remove(&place);
             peer.asked.insert(*wtxid, place);
         }
         want.asked.push((id, now));
         peer.sender.charge(ASKED_BYTES, now);
         self.requests.entry(id).or_default().push(*wtxid);
-    }
-
-    fn is_outbound(&self, id: PeerId) -> bool {
-        let peer = self.peers.get(&id);
-        peer.is_some_and(|peer| peer.sender.is_outbound())
     }
 
     /// Whether one more transaction may be requested from this peer.
@@ -571,9 +603,9 @@ impl Relay {
     /// Nobody has to be asked for this any more. Who was asked still owes it.
     fn unwanted(&mut self, wtxid: &Hash32) {
         let from = self.wanted.remove(wtxid).map(|want| want.from);
-        for (id, place) in from.unwrap_or_default() {
-            if let Some(peer) = self.peers.get_mut(&id) {
-                peer.offers.remove(&place);
+        for offer in from.unwrap_or_default() {
+            if let Some(peer) = self.peers.get_mut(&offer.peer) {
+                peer.offers.remove(&offer.place);
             }
         }
     }
@@ -625,9 +657,13 @@ impl Relay {
         // Somebody else may have been faster.
         if !self.has(&id_of_tx, pool) {
             self.unwanted(&id_of_tx);
+            let peer = self.peers.get_mut(&id);
+            if let Some(known) = peer.and_then(|peer| peer.known.notes.get_mut(&id_of_tx)) {
+                *known = Known::Delivered;
+            }
             *self.held.entry(check.sender.owner).or_default() += check.memory();
             self.waiting.push_back(check);
-            self.make_room();
+            self.make_room(now.mono);
         }
         self.ask_from(id, pool, now.mono);
     }
@@ -676,7 +712,7 @@ impl Relay {
 
     /// Keeps G15. Whoever has the most waiting loses what came last, so that nobody can take the
     /// place of the others.
-    fn make_room(&mut self) {
+    fn make_room(&mut self, now: Duration) {
         loop {
             let sum = |outbound: bool| {
                 let held = self.held.iter();
@@ -696,7 +732,9 @@ impl Relay {
             let Some(place) = self.waiting.iter().rposition(last) else {
                 return;
             };
-            self.take_waiting(place);
+            if let Some(check) = self.take_waiting(place) {
+                self.offer_again(&check, now);
+            }
         }
     }
 
@@ -760,7 +798,10 @@ impl Relay {
                 self.refused.insert(check.wtxid, ());
                 self.out.push(Action::Disconnect(id));
             }
-            Outcome::Failed => self.refund(&check, mono),
+            Outcome::Failed => {
+                self.refund(&check, mono);
+                self.offer_again(&check, mono);
+            }
         }
         self.ask_from(id, pool, mono);
     }
@@ -789,7 +830,9 @@ impl Relay {
             let Some((place, _)) = theirs.min_by_key(|(_, orphan)| orphan.since) else {
                 return;
             };
-            self.orphans.remove(place);
+            if let Some(orphan) = self.orphans.remove(place) {
+                self.offer_again(&orphan.check, now);
+            }
         }
     }
 
@@ -801,7 +844,15 @@ impl Relay {
             self.refused.insert(*wtxid, ());
             self.unwanted(wtxid);
         }
-        self.orphans.retain(|o| !mined.contains(&o.check.wtxid));
+        while let Some(place) = self
+            .orphans
+            .iter()
+            .position(|o| mined.contains(&o.check.wtxid))
+        {
+            if let Some(orphan) = self.orphans.remove(place) {
+                self.refund(&orphan.check, now.mono);
+            }
+        }
         for orphan in &mut self.orphans {
             orphan.is_ready = true;
         }
@@ -852,13 +903,13 @@ impl Relay {
     /// time. `None` if the node has not announced it on this connection, or has forgotten that.
     pub fn serve(&mut self, id: PeerId, wtxid: &Hash32) -> Option<bool> {
         let known = self.peers.get_mut(&id)?.known.notes.get_mut(wtxid)?;
-        match std::mem::replace(known, Known::Sent) {
-            Known::Announced => Some(true),
-            Known::Sent => Some(false),
-            Known::Theirs => {
-                *known = Known::Theirs;
-                None
+        match *known {
+            Known::Announced => {
+                *known = Known::Sent;
+                Some(true)
             }
+            Known::Sent => Some(false),
+            Known::Theirs | Known::Delivered => None,
         }
     }
 
@@ -875,6 +926,14 @@ impl Relay {
         if inbound_is_due {
             self.announce_inbound_at = mono + random_delay(&mut self.rng, DELAY_INBOUND);
         }
+        // One peer in each step, because it takes tens of milliseconds with a full mempool, and the
+        // filters of all peers fall at about the same time.
+        let mut peers = self.peers.values_mut();
+        let next = peers.find(|peer| peer.held_above.is_some() && mono >= peer.look_again_at);
+        if let Some(peer) = next {
+            peer.look_again(pool);
+            peer.look_again_at = mono + FILTER_AGAIN;
+        }
         for (id, peer) in &mut self.peers {
             if peer.gives && self.is_ready && peer.has_to_hear(wanted, mono) {
                 peer.told = Some((wanted, mono));
@@ -888,13 +947,9 @@ impl Relay {
                 continue;
             }
             peer.announce_at = mono + random_delay(&mut self.rng, DELAY_OUTBOUND);
-            if peer.held_above.is_some() && mono >= peer.look_again_at {
-                peer.look_again(pool);
-                peer.look_again_at = mono + FILTER_AGAIN;
-            }
-            for wtxids in peer.take_announcements(pool).chunks(MAX_TXINV_IDS) {
-                let message = Message::TxInv(wtxids.to_vec());
-                self.out.push(Action::Send(*id, message));
+            let wtxids = peer.take_announcements(pool);
+            if !wtxids.is_empty() {
+                self.out.push(Action::Send(*id, Message::TxInv(wtxids)));
             }
         }
     }
@@ -916,11 +971,15 @@ impl Peer {
         })
     }
 
-    /// Takes the queue, without what has left the mempool, what the peer knows, and what it has no
-    /// use for: a transaction below its filter, or one whose parent it does not know.
+    /// Takes one message from the front of the queue, without what has left the mempool, what the
+    /// peer knows, and what it has no use for: a transaction below its filter, or one whose parent it
+    /// does not know. One message at a time, so that [`Relay::unsent`] can put it back in its place.
     fn take_announcements(&mut self, pool: &Pool) -> Vec<Hash32> {
         let mut chosen = Vec::new();
-        for wtxid in std::mem::take(&mut self.queue) {
+        while chosen.len() < MAX_TXINV_IDS {
+            let Some(wtxid) = self.queue.pop_front() else {
+                break;
+            };
             let Some(payment) = pool.by_wtxid(&wtxid) else {
                 continue;
             };

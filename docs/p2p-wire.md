@@ -530,9 +530,9 @@ A limit shared by several peers can itself be a weapon, if hostile peers use it 
 | C12 | Full blocks requested and not yet received | 16 | Do not send |
 | C13 | Time for a set of outstanding requests | `deadline(sum of their maximum answers)` | Disconnect |
 | C14 | Transactions requested and not yet received | 16 | Do not send |
-| C15 | Announced transactions remembered but not yet requested | 2,000 | Ignore the extra IDs |
+| C15 | Announced transactions remembered but not yet requested | 1,000 | Ignore the extra IDs |
 | C16 | Signatures verified for unconfirmed transactions from this peer | 64 burst, then 8 per second | Keep the transaction waiting, and request no more from this peer until it is checked |
-| C17 | IDs remembered as known to this peer | 4,096 | Forget the oldest |
+| C17 | IDs remembered as known to this peer | 2,048 | Forget the oldest |
 | C18 | Requests from this peer waiting for an answer | 40 | Stop reading until one is answered |
 | C19 | Answer bytes waiting to be sent | 256 KiB. Large answers are read from disk in parts | Stop producing until the peer reads |
 | C20 | Deferred future headers from this peer | 32 | Evict that peer's latest timestamp |
@@ -589,7 +589,7 @@ A new inbound peer needs a place in G1 only once its handshake is complete, so a
 
 **Implemented:** all rows of the tables but G22, in [`crates/node/src/p2p`](../crates/node/src/p2p/mod.rs). G22 is not checked yet, because most of what it adds up does not exist.
 
-G22 leaves room for the other memory rows at the same time. G4, G5, G8, G15, G17, G20 and G26 add up to 180 MiB. C15, C17 and C19 take about 54 MiB for 123 peers at 32 bytes per ID, C18 at most 39 MiB, if every request is a `getblocktxn` of full length, and C24 31 MiB. In our node G27 takes at most 22 MiB and G29 less than 15 MiB (`crates/node/tests/p2p_memory.rs`). Together that is 341 MiB, before container overhead `[computed]`. G22 was 320 MiB in earlier drafts, which left out C18, C24 and G29. The header index stays outside of G22: its cache of 32 MiB is there without peers too, and to evict peers would not make it smaller. The list that G21 makes for a moment comes on top (section 7.3).
+G22 leaves room for the other memory rows at the same time. G4, G5, G8, G15, G17, G20 and G26 add up to 180 MiB. C19 takes 31 MiB for 123 peers, C18 at most 39 MiB, if every request is a `getblocktxn` of full length, and C24 31 MiB. In our node G27 takes at most 22 MiB, G29 less than 15 MiB, and C15 and C17 with all that belongs to them less than 66 MiB (`crates/node/tests/p2p_memory.rs`). Together that is 384 MiB, before container overhead `[computed]`. G22 was 320 MiB in earlier drafts, which left out C18, C24 and G29. The header index stays outside of G22: its cache of 32 MiB is there without peers too, and to evict peers would not make it smaller. The list that G21 makes for a moment comes on top (section 7.3).
 
 G25 does not count the first copy of a recent block, because new blocks have to spread. Every further copy counts. To tell them apart, a node remembers up to 20,000 pairs of recent block and address, and counts everything once that table is full. An address group is a /16 for IPv4 and a /32 for IPv6, as in section 10.1. The value of G25, about 3 MiB per second on average, is the operator's to change.
 
