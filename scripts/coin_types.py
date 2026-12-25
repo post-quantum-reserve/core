@@ -333,22 +333,20 @@ def max_open_inputs_per_block() -> int:
     return full * 1024 + max(n for n in range(1024) if n == 0 or weight(n) <= rest)
 
 
-REFUND_BLOCKS = 3_600  # RFC §6.2 rule 4: blocks left when the secret is first shown
-FUNDING_DEPTH = 4_320  # RFC §6.2 rule 3: work on top of the funding, in normal blocks
+ATTACK_WORK = 4_320  # RFC §6.2: 3 times the usual hashrate for two days, in normal blocks
+FUNDING_DEPTH = ATTACK_WORK  # rule 3: work on top of the funding
+REFUND_BLOCKS = 6_000  # rule 4: blocks left when the secret is first shown
 
 
-def blocks_mined_alone(speed: float) -> int:
-    """Blocks an attacker mines alone in two days, with `speed` times the
-    hashrate the difficulty was set for (smooth ASERT, two-day half-life).
+def private_blocks(work: float) -> int:
+    """The most blocks an attacker gets on a private branch from `work` normal
+    blocks of work, if the branch must still win (smooth ASERT, two-day half-life).
 
-    The attacker gives every block a time just before publication, so difficulty
-    starts at half. With honest times it would be 1,440 * log2(1 + speed)."""
-    return round(1440 * math.log2(1 + 2 * math.log(2) * speed))
-
-
-def speed_covered(blocks: int) -> float:
-    """The inverse of `blocks_mined_alone`."""
-    return (2 ** (blocks / 1440) - 1) / (2 * math.log(2))
+    They may stop mining and hold the branch until the public chain has done the
+    same work, `work / 1,440` half-lives after the fork. Every block carries the
+    publication time, so difficulty starts at 2^-(work / 1,440)."""
+    w = work / 1440
+    return round(1440 * math.log2(1 + math.log(2) * w * 2**w))
 
 
 def days_for_blocks(blocks: int, speed: float) -> float:
@@ -444,11 +442,16 @@ def quotes() -> list[str]:
         f"`locking_digest = {EX_SWAP.digest().hex()}`",
         f"`salt = {wallet_salt(EX_SALT_SECRET, 1, 0, 7).hex()}`",
         f"`policy_code = {policy_code(EX_SALT_SECRET, EX_CUSTODY).hex()}`",
-        f"The funding is under the work of at least **{n(FUNDING_DEPTH)} normal blocks**",
+        f"under the work of at least **{n(FUNDING_DEPTH)} normal blocks**",
         f"At least **{n(REFUND_BLOCKS)} blocks** are left before `refund_height`",
         f"3 times the hashrate for two days is the work of {n(3 * 1440)} normal blocks",
-        *(f"| {speed} | {n(blocks_mined_alone(speed))} |" for speed in (1, 2, 3, 10)),
-        f"{n(REFUND_BLOCKS)} covers `s` up to about {speed_covered(REFUND_BLOCKS):.1f}",
+        *(
+            f"| {speed} times, two days | {n(speed * 1440)} | {n(private_blocks(speed * 1440))} |"
+            for speed in (1, 2, 3, 10)
+        ),
+        f"The limit is rounded up to {n(REFUND_BLOCKS)}",
+        f"limits** of {n(FUNDING_DEPTH)} blocks of work on the funding "
+        f"and {n(REFUND_BLOCKS)} blocks before the refund",
         f"these {n(FUNDING_DEPTH + REFUND_BLOCKS)} blocks take about {lock_days:.0f} days",
         f"`params` is {32 + 33 + 8} bytes",
         f"sweep_height(8)`, which is {UNFOLD_WITNESS} bytes",

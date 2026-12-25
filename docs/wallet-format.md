@@ -51,7 +51,7 @@ Addresses and seeds are [Bech32m](https://github.com/bitcoin/bips/blob/master/bi
 
 A reader accepts lower case or upper case, but no mixture. It refuses a wrong checksum, an unknown prefix, another network, another version, another length and a spare last bit that is not 0. The checksum finds every error in up to 4 characters, and misses other errors about once in a billion.
 
-A **salt** would let one key stand behind several addresses that nobody can link. It would come with a new coin type, whose locking digest covers the salt. An address would still be a 32-byte digest, so this format would not change, and a wallet could take the salt from bytes 48 onwards of the same `SHAKE256` output, so existing seeds would still recover everything.
+A **salt** would let one key stand behind several addresses that nobody can link. It would come with a new coin type, whose locking digest covers the salt. An address would still be a 32-byte digest, so this format would not change. The [draft RFC for coin types](../rfcs/proposals/003-coin-types.md) proposes that type (`0x01`) and one derivation for the salt in its §4.4. That derivation also holds for a policy with one key.
 
 ## 4. Signing requests
 

@@ -68,10 +68,11 @@ class Figures(unittest.TestCase):
         self.assertEqual(ct.spend_weight([ct.SINGLE_WITNESS]), 8458)
         self.assertEqual(ct.spend_weight([ct.SINGLE_WITNESS], 2), 8970)
 
-    def test_blocks_mined_alone_against_integer_asert(self):
+    def test_refund_limit_against_integer_asert(self):
         """Block by block with the exact rule of wave 2 §3.3.1. The attacker
-        leaves an on-schedule chain and stamps every block two days later."""
-        anchor, fork, end = 1 << 200, 10_000, 10_000 * 120 + 172_800
+        leaves an on-schedule chain, spends a fixed amount of work and stamps
+        every block with the time of publication, which they are free to choose."""
+        anchor, fork = 1 << 200, 10_000
 
         def target(height_delta, time_delta):
             q, r = divmod(time_delta - 120 * height_delta, 172_800)
@@ -80,18 +81,23 @@ class Figures(unittest.TestCase):
             scaled = anchor * ((1 << 16) + ((cubic + (1 << 47)) >> 48)) >> 16
             return scaled << q if q >= 0 else scaled >> -q
 
-        self.assertEqual(target(5, 600 + 3 * 172_800), 1 << 203)
-        for speed in (1, 2, 3, 10):
+        def branch(work, published):  # `published`: seconds after the fork
             spent = blocks = 0
             parent_time = 120 * fork
             while True:
-                spent += 120 * anchor / target(fork + blocks, parent_time) / speed
-                if spent > 172_800:
-                    break
+                spent += anchor / target(fork + blocks, parent_time)
+                if spent > work:
+                    return blocks
                 blocks += 1
-                parent_time = end
-            self.assertLess(abs(blocks - ct.blocks_mined_alone(speed)), 0.01 * blocks)
-        self.assertEqual(ct.blocks_mined_alone(ct.speed_covered(3_600)), 3_600)
+                parent_time = 120 * fork + published
+
+        self.assertEqual(target(5, 600 + 3 * 172_800), 1 << 203)
+        for work in (1_440, 2_880, 4_320):
+            # The branch wins until the public chain has done the same work.
+            counts = [branch(work, 120 * work * k // 8) for k in range(1, 9)]
+            self.assertEqual(max(counts), counts[-1])
+            self.assertLess(abs(counts[-1] - ct.private_blocks(work)), 0.01 * counts[-1])
+        self.assertLess(max(counts), ct.REFUND_BLOCKS)
 
     def test_wallet_derivations_from_bytes_written_out(self):
         def h(text, hexa):
