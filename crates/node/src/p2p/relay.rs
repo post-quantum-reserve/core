@@ -1,0 +1,968 @@
+//! Transaction relay (`docs/p2p-wire.md` §9, `docs/mempool.md` §7): which transactions to request
+//! from which peer, in which order to check them, and when to announce them to whom (limits C14 to
+//! C17, C21, G15 to G18 and G23).
+//!
+//! Nothing here opens a socket or reads a clock, and it does not check a transaction. The caller
+//! gives it what peers send, takes the next [`Check`] whenever it has time for one, and reports the
+//! [`Outcome`]. [`Relay::go_on`] must be called about once a second too. After each call, the
+//! caller takes the [`Action`]s from [`Relay::take_out`].
+//!
+//! Status: not joined with [`super::service`] yet.
+
+use super::budget::{Bucket, Budgets, Payer};
+use super::finder::{Now, Rng};
+use super::message::{Message, MAX_TXINV_IDS, MAX_TX_BYTES};
+use super::peers::{Group, PeerId};
+use super::session::MAX_TXS_ASKED;
+use super::table::HashFn;
+use crate::pool::{Payment, Pool};
+use core_types::codec::{txid, wtxid, BaseTx, Transaction, Wire};
+use core_types::Hash32;
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::net::IpAddr;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+/// Announced transactions of one peer that wait to be requested (C15).
+pub const MAX_OFFERS: usize = 2_000;
+/// Transactions remembered as known to one peer (C17), and at most waiting to be announced to it.
+pub const MAX_KNOWN: usize = 4_096;
+/// Bytes that wait for a check, and how many of them may be from inbound peers (G15). Each
+/// transaction counts [`OVERHEAD`] on top.
+pub const MAX_WAITING: usize = 16 << 20;
+pub const MAX_WAITING_INBOUND: usize = 8 << 20;
+pub const OVERHEAD: usize = 1_024;
+/// A peer with this many bytes waiting for a check is asked for nothing more.
+pub const ENOUGH_WAITING: usize = 1 << 20;
+/// Transactions that wait for a parent or for the next blocks, their bytes, and how long (G17).
+pub const MAX_ORPHANS: usize = 100;
+pub const ORPHAN_BYTES: usize = 4 << 20;
+pub const ORPHAN_FOR: Duration = Duration::from_secs(300);
+/// Refused transactions that are remembered until the best block changes (G18).
+pub const MAX_REFUSED: usize = 16_384;
+/// How long the node waits for an outbound peer to announce a transaction too.
+pub const WAIT_FOR_OUTBOUND: Duration = Duration::from_secs(2);
+/// How long a peer may take before the node also asks another one.
+pub const ASK_AGAIN: Duration = Duration::from_secs(60);
+/// The mean delay before an announcement (OPEN-9).
+pub const DELAY_OUTBOUND: Duration = Duration::from_secs(2);
+pub const DELAY_INBOUND: Duration = Duration::from_secs(5);
+/// The shortest time between two `feefilter`, unless the rate has risen by a third. A lower filter
+/// of a peer is also looked at no more often than this.
+pub const FILTER_AGAIN: Duration = Duration::from_secs(600);
+/// What an inbound address group may use of G23 in an hour once G23 is used up.
+pub const GROUP_BYTES: u64 = 1 << 20;
+const HOUR: Duration = Duration::from_secs(3_600);
+/// Address groups whose use of G23 is counted. More would need that many different networks.
+const MAX_GROUPS: usize = 20_000;
+/// What a requested transaction counts in C21 until it arrives.
+const ASKED_BYTES: u64 = MAX_TX_BYTES as u64;
+
+/// What the caller has to do, in this order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Action {
+    /// If it cannot be sent, [`Relay::unsent`] has to follow.
+    Send(PeerId, Message),
+    /// The peer sent a transaction that no honest node passes on.
+    Disconnect(PeerId),
+    /// The peer delivered a transaction that the node keeps.
+    WasUseful(PeerId),
+}
+
+/// A peer whose handshake has ended.
+pub struct NewPeer {
+    pub id: PeerId,
+    pub outbound: bool,
+    pub ip: IpAddr,
+    /// It wants to hear of transactions (bit 0 of its `flags`).
+    pub takes: bool,
+    /// This node has asked it to announce transactions.
+    pub gives: bool,
+    /// Shared by all inbound connections of one address.
+    pub budgets: Arc<Mutex<Budgets>>,
+}
+
+/// Who shares what a node keeps for its peers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Owner {
+    Outbound(PeerId),
+    Inbound(Payer, Group),
+}
+
+/// Who sent a transaction. The connection may have ended since.
+#[derive(Debug, Clone)]
+struct Sender {
+    peer: PeerId,
+    owner: Owner,
+    budgets: Arc<Mutex<Budgets>>,
+}
+
+impl Sender {
+    fn budgets(&self) -> MutexGuard<'_, Budgets> {
+        self.budgets.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Charges bytes in C21.
+    fn charge(&self, bytes: u64, now: Duration) {
+        self.budgets().transactions.charge(bytes, now);
+    }
+
+    fn refund(&self, bytes: u64, now: Duration) {
+        self.budgets().transactions.refund(bytes, now);
+    }
+
+    fn is_outbound(&self) -> bool {
+        matches!(self.owner, Owner::Outbound(_))
+    }
+}
+
+/// A transaction to check on top of the active chain and the waiting ones.
+#[derive(Debug)]
+pub struct Check {
+    pub wtxid: Hash32,
+    /// The encoded transaction.
+    pub bytes: Arc<[u8]>,
+    txid: Hash32,
+    /// The transactions that it spends outputs of.
+    parents: Vec<Hash32>,
+    sender: Sender,
+    /// Since when it is an orphan.
+    orphan_since: Option<Duration>,
+}
+
+impl Check {
+    fn memory(&self) -> usize {
+        self.bytes.len() + OVERHEAD
+    }
+
+    fn length(&self) -> u64 {
+        self.bytes.len() as u64
+    }
+}
+
+/// What came out of a [`Check`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    /// It waits for a block now.
+    Added,
+    /// An input is unknown, or it becomes valid one or two blocks after the next one.
+    Later,
+    /// The node does not want it, and the sender could not know that.
+    Refused,
+    /// It can never be valid: a key or a signature is wrong, for example.
+    Broken,
+    /// This node could not check it.
+    Failed,
+}
+
+/// The last IDs, each with a note.
+#[derive(Debug)]
+struct Ids<T> {
+    limit: usize,
+    notes: HashMap<Hash32, T>,
+    order: VecDeque<Hash32>,
+}
+
+impl<T> Ids<T> {
+    fn new(limit: usize) -> Self {
+        Ids {
+            limit,
+            notes: HashMap::new(),
+            order: VecDeque::new(),
+        }
+    }
+
+    fn contains(&self, id: &Hash32) -> bool {
+        self.notes.contains_key(id)
+    }
+
+    /// Adds an ID, unless it is there.
+    fn insert(&mut self, id: Hash32, note: T) {
+        if self.contains(&id) {
+            return;
+        }
+        if self.order.len() >= self.limit {
+            if let Some(oldest) = self.order.pop_front() {
+                self.notes.remove(&oldest);
+            }
+        }
+        self.notes.insert(id, note);
+        self.order.push_back(id);
+    }
+
+    fn remove(&mut self, ids: &[Hash32]) {
+        for id in ids {
+            self.notes.remove(id);
+        }
+        self.order.retain(|id| self.notes.contains_key(id));
+    }
+
+    fn clear(&mut self) {
+        self.notes.clear();
+        self.order.clear();
+    }
+}
+
+/// How a peer has come to know a transaction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Known {
+    /// It announced or sent it.
+    Theirs,
+    /// This node announced it, and has not sent it yet.
+    Announced,
+    Sent,
+}
+
+struct Peer {
+    sender: Sender,
+    takes: bool,
+    gives: bool,
+    /// What it has announced and was not asked for, in that order.
+    offers: BTreeMap<u64, Hash32>,
+    /// What it was asked for, with the place that it had in `offers`.
+    asked: HashMap<Hash32, u64>,
+    known: Ids<Known>,
+    /// What to announce to it next, parents first.
+    queue: VecDeque<Hash32>,
+    /// Its `feefilter`.
+    filter: u64,
+    /// The filter was this high when its queue was filled, and has fallen since.
+    held_above: Option<u64>,
+    look_again_at: Duration,
+    /// When to announce next. Inbound peers have one time for all.
+    announce_at: Duration,
+    /// The last `feefilter` that it got, and when.
+    told: Option<(u64, Duration)>,
+}
+
+/// A transaction that somebody has announced and nobody has delivered.
+#[derive(Debug, Default)]
+struct Want {
+    first: Duration,
+    /// Who can be asked, with its place in [`Peer::offers`].
+    from: Vec<(PeerId, u64)>,
+    /// Who was asked and has not answered, and when.
+    asked: Vec<(PeerId, Duration)>,
+}
+
+struct Orphan {
+    check: Check,
+    since: Duration,
+    /// Something has changed, so it has to be checked again.
+    is_ready: bool,
+}
+
+/// Transactions on their way between this node and its peers.
+pub struct Relay {
+    hash: HashFn,
+    rng: Rng,
+    /// Whether the node has caught up with the chain. Until then it cannot check transactions.
+    is_ready: bool,
+    peers: BTreeMap<PeerId, Peer>,
+    /// Counts what peers announce.
+    counter: u64,
+    wanted: HashMap<Hash32, Want>,
+    /// In the order they arrived.
+    waiting: VecDeque<Check>,
+    held: HashMap<Owner, usize>,
+    /// The oldest first.
+    orphans: VecDeque<Orphan>,
+    /// What the caller is checking.
+    checking: Option<Hash32>,
+    refused: Ids<()>,
+    /// G16, for inbound and for outbound peers.
+    signatures: [Bucket; 2],
+    /// G23, and what each address group has used since when.
+    useless: Bucket,
+    groups: HashMap<Group, (u64, Duration)>,
+    announce_inbound_at: Duration,
+    /// What to request with the next [`Relay::take_out`].
+    requests: BTreeMap<PeerId, Vec<Hash32>>,
+    out: Vec<Action>,
+}
+
+/// A random time with this mean, distributed exponentially, so that the time since the last
+/// announcement says nothing about the next one.
+fn random_delay(rng: &mut Rng, mean: Duration) -> Duration {
+    // For a uniform u = 2^-(zeros + 1) * m with m from 1 to 2, it is -ln(u) = ln 2 * -log2(u), and
+    // each squaring of m gives the next binary digit of log2(m).
+    let drawn = rng.draw() | 1;
+    let zeros = drawn.leading_zeros();
+    let mut m = u128::from(drawn << zeros);
+    let mut log = 0u64;
+    for _ in 0..16 {
+        m = (m * m) >> 63;
+        log <<= 1;
+        if m >> 64 != 0 {
+            m >>= 1;
+            log |= 1;
+        }
+    }
+    let minus_log = (u64::from(zeros) + 1) * 65_536 - log;
+    // ln 2 = 0.693147, and at most 64 * 65,536 * 693,147 fits.
+    let millionths = minus_log * 693_147 / 65_536;
+    Duration::from_nanos((mean.as_nanos() as u64 / 1_000_000).saturating_mul(millionths))
+}
+
+/// The next of 1,000, 1,250, 1,563, 1,954 and so on that is not below `rate`, so that a `feefilter`
+/// does not identify the node.
+fn rounded(rate: u64) -> u64 {
+    let mut step = crate::pool::MIN_RATE;
+    while step < rate {
+        step = step.saturating_add(step.div_ceil(4));
+    }
+    step
+}
+
+impl Relay {
+    /// `random` must be 32 fresh random bytes from the operating system at every start.
+    pub fn new(hash: HashFn, random: Hash32, now: Now) -> Self {
+        let now = now.mono;
+        let signatures = || Bucket::new(64, 640, now);
+        Relay {
+            hash,
+            rng: Rng::new(hash, random),
+            is_ready: false,
+            peers: BTreeMap::new(),
+            counter: 0,
+            wanted: HashMap::new(),
+            waiting: VecDeque::new(),
+            held: HashMap::new(),
+            orphans: VecDeque::new(),
+            checking: None,
+            refused: Ids::new(MAX_REFUSED),
+            signatures: [signatures(), signatures()],
+            useless: Bucket::new(16 << 20, 2_621_440, now),
+            groups: HashMap::new(),
+            announce_inbound_at: now,
+            requests: BTreeMap::new(),
+            out: Vec::new(),
+        }
+    }
+
+    pub fn take_out(&mut self) -> Vec<Action> {
+        let requests = std::mem::take(&mut self.requests).into_iter();
+        let requests = requests.map(|(id, wtxids)| Action::Send(id, Message::GetTx(wtxids)));
+        self.out.extend(requests);
+        std::mem::take(&mut self.out)
+    }
+
+    /// Whether the node has caught up with the chain. It requests nothing before.
+    pub fn set_ready(&mut self, is_ready: bool) {
+        self.is_ready = is_ready;
+    }
+
+    // ------------------------------------------------------------ peers
+
+    pub fn connected(&mut self, new: NewPeer, now: Now) {
+        let now = now.mono;
+        let owner = match new.outbound {
+            true => Owner::Outbound(new.id),
+            false => Owner::Inbound(Payer::of(new.ip), Group::of(new.ip)),
+        };
+        let peer = Peer {
+            sender: Sender {
+                peer: new.id,
+                owner,
+                budgets: new.budgets,
+            },
+            takes: new.takes,
+            gives: new.gives,
+            offers: BTreeMap::new(),
+            asked: HashMap::new(),
+            known: Ids::new(MAX_KNOWN),
+            queue: VecDeque::new(),
+            filter: 0,
+            held_above: None,
+            look_again_at: now + FILTER_AGAIN,
+            announce_at: now + random_delay(&mut self.rng, DELAY_OUTBOUND),
+            told: None,
+        };
+        self.peers.insert(new.id, peer);
+    }
+
+    /// The connection has ended. What the peer still owes stays charged to its address, and what it
+    /// has sent is still checked.
+    pub fn closed(&mut self, id: PeerId, pool: &Pool, now: Now) {
+        let Some(peer) = self.peers.remove(&id) else {
+            return;
+        };
+        for wtxid in peer.offers.into_values().chain(peer.asked.into_keys()) {
+            self.forget_from(id, &wtxid);
+            self.ask(&wtxid, pool, now.mono);
+        }
+    }
+
+    /// The peer cannot, or can no longer, deliver this.
+    fn forget_from(&mut self, id: PeerId, wtxid: &Hash32) {
+        if let Some(want) = self.wanted.get_mut(wtxid) {
+            want.from.retain(|(peer, _)| *peer != id);
+            want.asked.retain(|(peer, _)| *peer != id);
+            if want.from.is_empty() && want.asked.is_empty() {
+                self.wanted.remove(wtxid);
+            }
+        }
+    }
+
+    /// A message could not be sent.
+    pub fn unsent(&mut self, id: PeerId, message: &Message, now: Now) {
+        let Some(peer) = self.peers.get_mut(&id) else {
+            return;
+        };
+        match message {
+            Message::GetTx(wtxids) => {
+                for wtxid in wtxids {
+                    let Some(place) = peer.asked.remove(wtxid) else {
+                        continue;
+                    };
+                    peer.sender.refund(ASKED_BYTES, now.mono);
+                    if let Some(want) = self.wanted.get_mut(wtxid) {
+                        want.asked.retain(|(peer, _)| *peer != id);
+                        want.from.push((id, place));
+                        peer.offers.insert(place, *wtxid);
+                    }
+                }
+            }
+            Message::TxInv(wtxids) => {
+                peer.known.remove(wtxids);
+                let room = MAX_KNOWN.saturating_sub(peer.queue.len());
+                for wtxid in wtxids.iter().rev().take(room) {
+                    peer.queue.push_front(*wtxid);
+                }
+            }
+            Message::FeeFilter(_) => peer.told = None,
+            _ => {}
+        }
+    }
+
+    // ------------------------------------------------------------ requests
+
+    /// A `txinv` has come.
+    pub fn announced(&mut self, id: PeerId, wtxids: &[Hash32], pool: &Pool, now: Now) {
+        let Some(peer) = self.peers.get_mut(&id) else {
+            return;
+        };
+        for wtxid in wtxids {
+            peer.known.insert(*wtxid, Known::Theirs);
+        }
+        if !self.is_ready || !peer.gives {
+            return;
+        }
+        for wtxid in wtxids {
+            if self.has(wtxid, pool) {
+                continue;
+            }
+            let Some(peer) = self.peers.get_mut(&id) else {
+                return;
+            };
+            if peer.asked.contains_key(wtxid) {
+                continue;
+            }
+            if peer.offers.len() >= MAX_OFFERS {
+                break;
+            }
+            let want = self.wanted.entry(*wtxid).or_insert_with(|| Want {
+                first: now.mono,
+                ..Want::default()
+            });
+            if !want.from.iter().any(|(from, _)| *from == id) {
+                want.from.push((id, self.counter));
+                peer.offers.insert(self.counter, *wtxid);
+                self.counter += 1;
+            }
+            self.ask(wtxid, pool, now.mono);
+        }
+    }
+
+    /// Whether the node has this transaction, or knows that it does not want it.
+    fn has(&self, wtxid: &Hash32, pool: &Pool) -> bool {
+        pool.by_wtxid(wtxid).is_some()
+            || self.refused.contains(wtxid)
+            || self.checking == Some(*wtxid)
+            || self.waiting.iter().any(|check| check.wtxid == *wtxid)
+            || self.orphans.iter().any(|o| o.check.wtxid == *wtxid)
+    }
+
+    /// Requests a transaction from somebody who has announced it, if it is time and somebody may be
+    /// asked: an outbound peer if possible, and else a random one, so that nobody gains control by
+    /// announcing first.
+    fn ask(&mut self, wtxid: &Hash32, pool: &Pool, now: Duration) {
+        let Some(want) = self.wanted.get(wtxid) else {
+            return;
+        };
+        let last = want.asked.iter().map(|(_, at)| *at).max();
+        if last.is_some_and(|at| now < at + ASK_AGAIN) {
+            return;
+        }
+        let is_early = now < want.first + WAIT_FOR_OUTBOUND;
+        let mut from: Vec<_> = want.from.iter().map(|(id, _)| *id).collect();
+        from.retain(|id| self.may_ask(*id, now));
+        let (outbound, mut inbound): (Vec<_>, Vec<_>) =
+            from.into_iter().partition(|id| self.is_outbound(*id));
+        if is_early {
+            inbound.clear();
+        }
+        let chosen = self.rng.choose(&outbound);
+        let Some(id) = chosen.or_else(|| self.rng.choose(&inbound)) else {
+            return;
+        };
+        if self.has(wtxid, pool) {
+            self.unwanted(wtxid);
+            return;
+        }
+        let (Some(peer), Some(want)) = (self.peers.get_mut(&id), self.wanted.get_mut(wtxid)) else {
+            return;
+        };
+        let place = want.from.iter().position(|(from, _)| *from == id);
+        if let Some((_, place)) = place.map(|i| want.from.remove(i)) {
+            peer.offers.remove(&place);
+            peer.asked.insert(*wtxid, place);
+        }
+        want.asked.push((id, now));
+        peer.sender.charge(ASKED_BYTES, now);
+        self.requests.entry(id).or_default().push(*wtxid);
+    }
+
+    fn is_outbound(&self, id: PeerId) -> bool {
+        let peer = self.peers.get(&id);
+        peer.is_some_and(|peer| peer.sender.is_outbound())
+    }
+
+    /// Whether one more transaction may be requested from this peer.
+    fn may_ask(&mut self, id: PeerId, now: Duration) -> bool {
+        let Some(peer) = self.peers.get(&id) else {
+            return false;
+        };
+        let held = self.held.get(&peer.sender.owner).copied().unwrap_or(0);
+        if peer.asked.len() >= MAX_TXS_ASKED || held >= ENOUGH_WAITING {
+            return false;
+        }
+        let budgets = &mut *peer.sender.budgets();
+        if !budgets.transactions.is_open(now) || held > 0 && !budgets.signatures.is_open(now) {
+            return false;
+        }
+        match peer.sender.owner {
+            Owner::Outbound(_) => true,
+            Owner::Inbound(_, group) => {
+                self.useless.is_open(now)
+                    || self
+                        .groups
+                        .get(&group)
+                        .is_none_or(|(used, since)| *used < GROUP_BYTES || now >= *since + HOUR)
+            }
+        }
+    }
+
+    /// Requests what this peer has announced, as far as it may be asked.
+    fn ask_from(&mut self, id: PeerId, pool: &Pool, now: Duration) {
+        if !self.may_ask(id, now) {
+            return;
+        }
+        let peer = self.peers.get(&id);
+        let offers = peer.map(|peer| peer.offers.values().copied().collect::<Vec<_>>());
+        for wtxid in offers.unwrap_or_default() {
+            self.ask(&wtxid, pool, now);
+            if !self.may_ask(id, now) {
+                return;
+            }
+        }
+    }
+
+    /// Nobody has to be asked for this any more. Who was asked still owes it.
+    fn unwanted(&mut self, wtxid: &Hash32) {
+        let from = self.wanted.remove(wtxid).map(|want| want.from);
+        for (id, place) in from.unwrap_or_default() {
+            if let Some(peer) = self.peers.get_mut(&id) {
+                peer.offers.remove(&place);
+            }
+        }
+    }
+
+    /// A `notfound` for transactions has come.
+    pub fn not_found(&mut self, id: PeerId, wtxids: &[Hash32], pool: &Pool, now: Now) {
+        for wtxid in wtxids {
+            let Some(peer) = self.peers.get_mut(&id) else {
+                return;
+            };
+            if peer.asked.remove(wtxid).is_none() {
+                continue;
+            }
+            peer.sender.refund(ASKED_BYTES, now.mono);
+            self.forget_from(id, wtxid);
+            self.ask(wtxid, pool, now.mono);
+        }
+        self.ask_from(id, pool, now.mono);
+    }
+
+    // ------------------------------------------------------------ checks
+
+    /// A `tx` has come that this peer was asked for.
+    pub fn arrived(&mut self, id: PeerId, tx: &Transaction, pool: &Pool, now: Now) {
+        let id_of_tx = wtxid(&self.hash, tx);
+        let Some(peer) = self.peers.get_mut(&id) else {
+            return;
+        };
+        if peer.asked.remove(&id_of_tx).is_none() {
+            return;
+        }
+        peer.known.insert(id_of_tx, Known::Theirs);
+        let BaseTx::Spend(spend) = tx.base() else {
+            self.out.push(Action::Disconnect(id));
+            return;
+        };
+        let parents = spend.inputs.as_slice().iter().map(|i| i.prevout.txid);
+        let check = Check {
+            wtxid: id_of_tx,
+            bytes: tx.encode().into(),
+            txid: txid(&self.hash, tx.base()),
+            parents: parents.collect(),
+            sender: peer.sender.clone(),
+            orphan_since: None,
+        };
+        let unused = ASKED_BYTES.saturating_sub(check.length());
+        check.sender.refund(unused, now.mono);
+        self.charge_useless(&check, now.mono);
+        // Somebody else may have been faster.
+        if !self.has(&id_of_tx, pool) {
+            self.unwanted(&id_of_tx);
+            *self.held.entry(check.sender.owner).or_default() += check.memory();
+            self.waiting.push_back(check);
+            self.make_room();
+        }
+        self.ask_from(id, pool, now.mono);
+    }
+
+    /// Counts a transaction in G23 until the mempool has it.
+    fn charge_useless(&mut self, check: &Check, now: Duration) {
+        let Owner::Inbound(_, group) = check.sender.owner else {
+            return;
+        };
+        self.useless.charge(check.length(), now);
+        if self.groups.len() >= MAX_GROUPS && !self.groups.contains_key(&group) {
+            self.groups.retain(|_, (_, since)| now < *since + HOUR);
+            if self.groups.len() >= MAX_GROUPS {
+                return;
+            }
+        }
+        let used = self.groups.entry(group).or_insert((0, now));
+        if now >= used.1 + HOUR {
+            *used = (0, now);
+        }
+        used.0 += check.length();
+    }
+
+    /// The transaction was useful, or it was this node's fault that it was not.
+    fn refund(&mut self, check: &Check, now: Duration) {
+        check.sender.refund(check.length(), now);
+        if let Owner::Inbound(_, group) = check.sender.owner {
+            self.useless.refund(check.length(), now);
+            if let Some((used, _)) = self.groups.get_mut(&group) {
+                *used = used.saturating_sub(check.length());
+            }
+        }
+    }
+
+    /// Takes a transaction out of those that wait for a check.
+    fn take_waiting(&mut self, place: usize) -> Option<Check> {
+        let check = self.waiting.remove(place)?;
+        if let Some(held) = self.held.get_mut(&check.sender.owner) {
+            *held = held.saturating_sub(check.memory());
+            if *held == 0 {
+                self.held.remove(&check.sender.owner);
+            }
+        }
+        Some(check)
+    }
+
+    /// Keeps G15. Whoever has the most waiting loses what came last, so that nobody can take the
+    /// place of the others.
+    fn make_room(&mut self) {
+        loop {
+            let sum = |outbound: bool| {
+                let held = self.held.iter();
+                let held = held.filter(|(o, _)| matches!(o, Owner::Outbound(_)) == outbound);
+                held.map(|(_, bytes)| *bytes).sum::<usize>()
+            };
+            let (inbound, outbound) = (sum(false), sum(true));
+            let from_outbound = match (inbound, outbound) {
+                (i, _) if i > MAX_WAITING_INBOUND => false,
+                (i, o) if i + o > MAX_WAITING => true,
+                _ => return,
+            };
+            let owners = self.waiting.iter().map(|check| check.sender.owner);
+            let owners = owners.filter(|o| matches!(o, Owner::Outbound(_)) == from_outbound);
+            let most = owners.max_by_key(|owner| self.held.get(owner));
+            let last = |check: &Check| Some(check.sender.owner) == most;
+            let Some(place) = self.waiting.iter().rposition(last) else {
+                return;
+            };
+            self.take_waiting(place);
+        }
+    }
+
+    /// The next transaction to check, if a budget for signatures allows one. Its [`Outcome`] has to
+    /// follow before the next call.
+    pub fn next_check(&mut self, now: Now) -> Option<Check> {
+        let now = now.mono;
+        let is_open = [0, 1].map(|class| self.signatures[class].is_open(now));
+        let is_open = |sender: &Sender| {
+            is_open[usize::from(sender.is_outbound())] && sender.budgets().signatures.is_open(now)
+        };
+        let mut orphans = self.orphans.iter();
+        let orphan = orphans.position(|o| o.is_ready && is_open(&o.check.sender));
+        let check = match orphan {
+            Some(place) => self.orphans.remove(place).map(|orphan| Check {
+                orphan_since: Some(orphan.since),
+                ..orphan.check
+            }),
+            None => {
+                let place = self.waiting.iter().position(|c| is_open(&c.sender))?;
+                self.take_waiting(place)
+            }
+        };
+        self.checking = check.as_ref().map(|check| check.wtxid);
+        check
+    }
+
+    /// The end of a check, which has verified this many signatures. `pool` has the transaction if it
+    /// was [`Outcome::Added`].
+    pub fn checked(
+        &mut self,
+        check: Check,
+        outcome: Outcome,
+        signatures: usize,
+        pool: &Pool,
+        now: Now,
+    ) {
+        let mono = now.mono;
+        self.checking = None;
+        let class = usize::from(check.sender.is_outbound());
+        let signatures = signatures as u64;
+        self.signatures[class].charge(signatures, mono);
+        check.sender.budgets().signatures.charge(signatures, mono);
+        let id = check.sender.peer;
+        match outcome {
+            Outcome::Added => {
+                self.refund(&check, mono);
+                self.out.push(Action::WasUseful(id));
+                self.accepted(&check.wtxid, &check.txid);
+            }
+            Outcome::Later => {
+                self.orphans.push_back(Orphan {
+                    since: check.orphan_since.unwrap_or(mono),
+                    is_ready: false,
+                    check,
+                });
+                self.drop_orphans(mono);
+            }
+            Outcome::Refused => self.refused.insert(check.wtxid, ()),
+            Outcome::Broken => {
+                self.refused.insert(check.wtxid, ());
+                self.out.push(Action::Disconnect(id));
+            }
+            Outcome::Failed => self.refund(&check, mono),
+        }
+        self.ask_from(id, pool, mono);
+    }
+
+    /// Keeps G17. Whoever has the most orphans loses the oldest one.
+    fn drop_orphans(&mut self, now: Duration) {
+        self.orphans
+            .retain(|orphan| now < orphan.since + ORPHAN_FOR);
+        loop {
+            let mut held: HashMap<Owner, usize> = HashMap::new();
+            for Orphan { check, .. } in &self.orphans {
+                *held.entry(check.sender.owner).or_default() += check.memory();
+            }
+            let bytes: usize = held.values().sum();
+            if self.orphans.len() <= MAX_ORPHANS && bytes <= ORPHAN_BYTES {
+                return;
+            }
+            let owners = self.orphans.iter().map(|o| o.check.sender.owner);
+            let most = owners.max_by_key(|owner| held.get(owner));
+            let is_theirs = |o: &Orphan| Some(o.check.sender.owner) == most;
+            let theirs = self
+                .orphans
+                .iter()
+                .enumerate()
+                .filter(|(_, o)| is_theirs(o));
+            let Some((place, _)) = theirs.min_by_key(|(_, orphan)| orphan.since) else {
+                return;
+            };
+            self.orphans.remove(place);
+        }
+    }
+
+    /// The best block has changed. `mined` are the transactions of the blocks that joined.
+    pub fn new_tip(&mut self, mined: &[Hash32], now: Now) {
+        self.refused.clear();
+        for wtxid in mined {
+            // Others may still announce it.
+            self.refused.insert(*wtxid, ());
+            self.unwanted(wtxid);
+        }
+        self.orphans.retain(|o| !mined.contains(&o.check.wtxid));
+        for orphan in &mut self.orphans {
+            orphan.is_ready = true;
+        }
+        while let Some(place) = self.waiting.iter().position(|c| mined.contains(&c.wtxid)) {
+            if let Some(check) = self.take_waiting(place) {
+                self.refund(&check, now.mono);
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ announcements
+
+    /// The mempool has a new transaction, from a peer or from the node's own user. It is announced to
+    /// every peer that does not know it.
+    pub fn accepted(&mut self, wtxid: &Hash32, txid: &Hash32) {
+        self.unwanted(wtxid);
+        for orphan in &mut self.orphans {
+            orphan.is_ready |= orphan.check.parents.contains(txid);
+        }
+        for peer in self.peers.values_mut() {
+            if peer.takes && !peer.known.contains(wtxid) {
+                peer.add_to_queue(*wtxid);
+            }
+        }
+    }
+
+    /// The node's own user has sent a waiting transaction again.
+    pub fn announce_again(&mut self, wtxid: &Hash32) {
+        for peer in self.peers.values_mut().filter(|peer| peer.takes) {
+            peer.known.remove(&[*wtxid]);
+            if !peer.queue.contains(wtxid) {
+                peer.add_to_queue(*wtxid);
+            }
+        }
+    }
+
+    /// A `feefilter` has come.
+    pub fn filter(&mut self, id: PeerId, rate: u64) {
+        if let Some(peer) = self.peers.get_mut(&id) {
+            if rate < peer.filter {
+                peer.held_above = Some(peer.held_above.map_or(peer.filter, |h| h.max(peer.filter)));
+            }
+            peer.filter = rate;
+        }
+    }
+
+    /// Whether this peer may have a transaction that it asks for, and whether it is for the first
+    /// time. `None` if the node has not announced it on this connection, or has forgotten that.
+    pub fn serve(&mut self, id: PeerId, wtxid: &Hash32) -> Option<bool> {
+        let known = self.peers.get_mut(&id)?.known.notes.get_mut(wtxid)?;
+        match std::mem::replace(known, Known::Sent) {
+            Known::Announced => Some(true),
+            Known::Sent => Some(false),
+            Known::Theirs => {
+                *known = Known::Theirs;
+                None
+            }
+        }
+    }
+
+    /// Takes the steps that are due.
+    pub fn go_on(&mut self, pool: &Pool, now: Now) {
+        let mono = now.mono;
+        self.drop_orphans(mono);
+        let ids: Vec<_> = self.peers.keys().copied().collect();
+        for id in ids {
+            self.ask_from(id, pool, mono);
+        }
+        let wanted = rounded(pool.wanted(now.unix));
+        let inbound_is_due = mono >= self.announce_inbound_at;
+        if inbound_is_due {
+            self.announce_inbound_at = mono + random_delay(&mut self.rng, DELAY_INBOUND);
+        }
+        for (id, peer) in &mut self.peers {
+            if peer.gives && self.is_ready && peer.has_to_hear(wanted, mono) {
+                peer.told = Some((wanted, mono));
+                self.out.push(Action::Send(*id, Message::FeeFilter(wanted)));
+            }
+            let is_due = match peer.sender.is_outbound() {
+                true => mono >= peer.announce_at,
+                false => inbound_is_due,
+            };
+            if !is_due {
+                continue;
+            }
+            peer.announce_at = mono + random_delay(&mut self.rng, DELAY_OUTBOUND);
+            if peer.held_above.is_some() && mono >= peer.look_again_at {
+                peer.look_again(pool);
+                peer.look_again_at = mono + FILTER_AGAIN;
+            }
+            for wtxids in peer.take_announcements(pool).chunks(MAX_TXINV_IDS) {
+                let message = Message::TxInv(wtxids.to_vec());
+                self.out.push(Action::Send(*id, message));
+            }
+        }
+    }
+}
+
+impl Peer {
+    fn add_to_queue(&mut self, wtxid: Hash32) {
+        if self.queue.len() >= MAX_KNOWN {
+            self.queue.pop_front();
+        }
+        self.queue.push_back(wtxid);
+    }
+
+    /// Whether it needs a `feefilter` with this rate now.
+    fn has_to_hear(&self, rate: u64, now: Duration) -> bool {
+        self.told.is_none_or(|(told, at)| {
+            let has_risen = u128::from(rate) * 3 >= u128::from(told) * 4;
+            has_risen || rate != told && now >= at + FILTER_AGAIN
+        })
+    }
+
+    /// Takes the queue, without what has left the mempool, what the peer knows, and what it has no
+    /// use for: a transaction below its filter, or one whose parent it does not know.
+    fn take_announcements(&mut self, pool: &Pool) -> Vec<Hash32> {
+        let mut chosen = Vec::new();
+        for wtxid in std::mem::take(&mut self.queue) {
+            let Some(payment) = pool.by_wtxid(&wtxid) else {
+                continue;
+            };
+            let knows_parents = waiting_parents(pool, payment).all(|id| self.known.contains(&id));
+            if !self.known.contains(&wtxid)
+                && knows_parents
+                && pool.reaches(&payment.txid, self.filter)
+            {
+                self.known.insert(wtxid, Known::Announced);
+                chosen.push(wtxid);
+            }
+        }
+        chosen
+    }
+
+    /// Puts what a higher filter has held back into the queue, and what depends on it. That can
+    /// include something from before the peer came, which does no harm.
+    fn look_again(&mut self, pool: &Pool) {
+        let Some(before) = self.held_above.take() else {
+            return;
+        };
+        let mut queue: HashSet<_> = self.queue.iter().copied().collect();
+        let mut in_order = VecDeque::new();
+        for (_, payment) in pool.arrivals(None) {
+            let is_new = !self.known.contains(&payment.wtxid);
+            let was_held = || {
+                waiting_parents(pool, payment).any(|id| queue.contains(&id))
+                    || pool.reaches(&payment.txid, self.filter)
+                        && !pool.reaches(&payment.txid, before)
+            };
+            if queue.contains(&payment.wtxid) || is_new && was_held() {
+                queue.insert(payment.wtxid);
+                in_order.push_back(payment.wtxid);
+            }
+        }
+        in_order.truncate(MAX_KNOWN);
+        self.queue = in_order;
+    }
+}
+
+/// The `wtxid` of each waiting transaction that `payment` spends outputs of.
+fn waiting_parents<'a>(pool: &'a Pool, payment: &'a Payment) -> impl Iterator<Item = Hash32> + 'a {
+    let parents = payment.spends.iter();
+    parents.filter_map(|coin| Some(pool.get(&coin.txid)?.wtxid))
+}

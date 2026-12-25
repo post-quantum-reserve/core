@@ -1037,14 +1037,14 @@ impl PassedOn {
 }
 
 /// Random numbers nobody outside can predict, from one random seed.
-struct Rng {
+pub(super) struct Rng {
     hash: HashFn,
     seed: Hash32,
     drawn: u64,
 }
 
 impl Rng {
-    fn new(hash: HashFn, seed: Hash32) -> Self {
+    pub(super) fn new(hash: HashFn, seed: Hash32) -> Self {
         Rng {
             hash,
             seed,
@@ -1052,7 +1052,7 @@ impl Rng {
         }
     }
 
-    fn draw(&mut self) -> u64 {
+    pub(super) fn draw(&mut self) -> u64 {
         self.drawn += 1;
         keyed(
             self.hash,
@@ -1063,7 +1063,7 @@ impl Rng {
     }
 
     /// A number below `n`, which is not 0. The bias is below 2⁻⁴⁰ for the sizes used here.
-    fn below(&mut self, n: usize) -> usize {
+    pub(super) fn below(&mut self, n: usize) -> usize {
         (self.draw() % n as u64) as usize
     }
 
@@ -1072,7 +1072,7 @@ impl Rng {
         Duration::from_secs(self.below(time.as_secs() as usize) as u64)
     }
 
-    fn choose<T: Copy>(&mut self, from: &[T]) -> Option<T> {
+    pub(super) fn choose<T: Copy>(&mut self, from: &[T]) -> Option<T> {
         if from.is_empty() {
             return None;
         }

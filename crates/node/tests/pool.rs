@@ -1264,3 +1264,22 @@ fn the_rate_is_enough_in_an_ordinary_queue() {
         assert!(mined <= blocks, "wanted within {blocks}, mined in {mined}");
     }
 }
+
+#[test]
+fn a_transaction_is_judged_without_its_children() {
+    let mut pool = pool();
+    // A grandparent pays 1,000, its child 4,000, and a grandchild 9,000. Another child pays 1,500.
+    put(&mut pool, light(1, &[coin(1)], 1_000, 1_000));
+    put(&mut pool, light(2, &[out(1, 0)], 1_000, 4_000));
+    put(&mut pool, light(3, &[out(2, 0)], 1_000, 9_000));
+    put(&mut pool, light(4, &[out(1, 1)], 1_000, 1_500));
+    let highest = |n| (0..20_000).rev().find(|rate| pool.reaches(&id(n), *rate));
+    assert_eq!(highest(1), Some(1_000));
+    // With what it needs: (1,000 + 4,000) / 2 and (1,000 + 4,000 + 9,000) / 3.
+    assert_eq!(highest(2), Some(2_500));
+    assert_eq!(highest(3), Some(4_666));
+    // Together with the first alone it would pay 1,250. The others pay for the first, and then it
+    // has its own 1,500.
+    assert_eq!(highest(4), Some(1_500));
+    assert_eq!(highest(5), None);
+}

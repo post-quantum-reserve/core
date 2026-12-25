@@ -385,6 +385,20 @@ impl Pool {
         worst.map_or(floor, |slot| floor.max(slot.rate.beaten_by()))
     }
 
+    /// Whether a waiting transaction reaches `rate` without what depends on it. This is how another
+    /// node judges it, because the children arrive after it.
+    pub fn reaches(&self, txid: &Hash32, rate: u64) -> bool {
+        let Some(entry) = self.entries.get(txid) else {
+            return false;
+        };
+        let after = self.with_descendants(HashSet::from([*txid]));
+        let mut members = self.members(&BTreeSet::from([entry.cluster]));
+        members.retain(|member| member.txid == *txid || !after.contains(&member.txid));
+        let chunks = best_chunks(&members);
+        let chunk = chunks.iter().find(|chunk| chunk.txids.contains(txid));
+        chunk.is_some_and(|chunk| chunk.fee >= fee_at(rate, chunk.weight))
+    }
+
     /// The lowest rate at which a payment is mined within `blocks` blocks, if nothing better comes
     /// and all miners have the same transactions.
     pub fn rate_within(&self, blocks: u64, now: u64) -> u64 {
