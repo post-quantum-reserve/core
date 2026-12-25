@@ -41,7 +41,7 @@ Verdict: COMMENT (minor)
 class AssembleTests(unittest.TestCase):
     def body(self, text=MODEL_OUT, model="deepseek/deepseek-v3.2"):
         return ds.assemble(text, "github-actions[bot]", model, "gen-1765890000-AbCdEf", HEAD,
-                           "https://github.com/o/r/actions/runs/1", "full")
+                           "https://github.com/o/r/actions/runs/1", "rules and diff")
 
     def test_counts_as_one_deepseek_pass_from_the_bot(self):
         p = counter.parse_pass(self.body(), "u", "github-actions[bot]", "t")
@@ -51,7 +51,7 @@ class AssembleTests(unittest.TestCase):
     def test_muse_counts_as_one_meta_pass_from_the_bot(self):
         for model in ("meta/muse-ember-1.1:free", "meta/muse-ember-1.1"):
             body = ds.assemble(MODEL_OUT, "github-actions[bot]", model, "gen-1765890000-AbCdEf", HEAD,
-                               "https://x/1", "full", "high", family="meta")
+                               "https://x/1", "rules and diff", "high", family="meta")
             p = counter.parse_pass(body, "u", "github-actions[bot]", "t")
             self.assertEqual((p.kind, p.family, p.sha, p.verdict), ("ai", "meta", HEAD, "COMMENT"))
             self.assertEqual(p.problems, [])
@@ -61,7 +61,7 @@ class AssembleTests(unittest.TestCase):
         # A stacked diff omits main..base, so the pass must not count if the PR is
         # later retargeted to main with the same head (Gemini pass on bd36761).
         body = ds.assemble(MODEL_OUT, "github-actions[bot]", "deepseek/deepseek-v4.1-flash-1214",
-                           "gen-1765890000-AbCdEf", HEAD, "https://x/1", "full", stacked=True)
+                           "gen-1765890000-AbCdEf", HEAD, "https://x/1", "rules and diff", stacked=True)
         self.assertIsNone(counter.parse_pass(body, "u", "github-actions[bot]", "t"))
         self.assertIn("does not count", body.splitlines()[0])
         self.assertIn(HEAD, body)
@@ -201,18 +201,6 @@ class PrepareTests(unittest.TestCase):
         with self.assertRaises(SystemExit):
             ds.prepare("1", base, head, str(out))
 
-    def test_binary_file_is_refused_after_a_size_refusal_too(self):
-        old = ds.review_package.LIMIT
-        ds.review_package.LIMIT = 10
-        self.addCleanup(setattr, ds.review_package, "LIMIT", old)
-
-        def change():
-            Path("a.py").write_text("x = 1\n" * 10)
-            Path("blob.bin").write_bytes(b"\0\1\2")
-        base, head, out = self.repo(change)
-        with self.assertRaises(SystemExit):
-            ds.prepare("1", base, head, str(out))
-
     def test_stacked_pr_diffs_against_its_own_base(self):
         run = lambda *a: subprocess.check_output(["git", *a]).decode().strip()  # noqa: E731
 
@@ -227,28 +215,178 @@ class PrepareTests(unittest.TestCase):
         ds.prepare("2", base, head, str(out), self.lower)
         text = (out / "input.md").read_text()
         self.assertIn("upper.py", text)
-        self.assertNotIn("lower.py", text)
+        self.assertNotIn("lower = 1", text.split("## Every file", 1)[0])
         self.assertIn("Stacked PR", text)
         self.assertIn('"stacked": true', (out / "meta.json").read_text())
 
-    def test_size_refusal_falls_back_to_rules_and_diff(self):
-        old = ds.review_package.LIMIT
-        ds.review_package.LIMIT = 10
-        self.addCleanup(setattr, ds.review_package, "LIMIT", old)
-        base, head, out = self.repo(lambda: Path("a.py").write_text("x = 1\n"))
+    def test_an_oversized_file_does_not_push_out_the_others(self):
+        # PR #609 (Dec 25): one large vectors file, and the model lost every changed file.
+        small, big = "small.py", "vectors/big.json"
+
+        def change():
+            for name, line in ((small, "kept = 1\n"), (big, "[1, 2, 3]\n")):
+                Path(name).parent.mkdir(exist_ok=True)
+                Path(name).write_text(line * 400)
+            subprocess.run(["git", "add", "-A"], check=True)
+            subprocess.run(["git", "commit", "-qm", "main"], check=True)
+            self.main = subprocess.check_output(["git", "rev-parse", "HEAD"]).decode().strip()
+            for name in (small, big):
+                with open(name, "a") as f:
+                    f.write("changed\n")
+        _, head, out = self.repo(change)
+        with mock.patch.object(ds, "MAX_INPUT_CHARS", 10_000):
+            ds.prepare("1", self.main, head, str(out))
+        text = (out / "input.md").read_text()
+        self.assertLessEqual(len(text), 10_000)
+        self.assertIn(f'M "{small}": in full below', text)
+        self.assertEqual(text.count("kept = 1"), 400 + 4)  # the file, plus the diff's context
+        self.assertIn(f'M "{big}": NOT shown in full (no room), diff only', text)
+        self.assertIn("(1 changed files only as a diff", json.loads((out / "meta.json").read_text())["scope"])
+        with mock.patch.object(ds, "SMALL_DATA_CHARS", 10):
+            ds.prepare("1", self.main, head, str(out))
+        self.assertIn(f'M "{big}": in full below', (out / "input.md").read_text())
+
+    def test_rules_and_diff_over_the_limit_are_refused(self):
+        base, head, out = self.repo(lambda: Path("a.py").write_text("x = 1\n" * 3000))
+        with mock.patch.object(ds, "MAX_INPUT_CHARS", 10_000), self.assertRaises(SystemExit):
+            ds.prepare("1", base, head, str(out))
+        self.assertFalse((out / "input.md").exists())
+
+    def crowded(self, path, limit, **patches):
+        """One edited file, a locked spec and two related files (the callee ranks first)."""
+        pad = "// edit\n" * 300
+        def change():
+            for name, body in {path: "fn edited() {}\n" + pad, "lean/p/P/BigSpec.lean": "-- locked spec\n" * 200,
+                               "src/callee.rs": "fn first_choice() {}\n" + "// callee\n" * 300,
+                               "src/mention.rs": "fn go() { first_choice() }\n" + "// mention\n" * 300,
+                               **{f"f/{i}.rs": "\n" for i in range(30)}}.items():
+                Path(name).parent.mkdir(parents=True, exist_ok=True)
+                Path(name).write_text(body)
+            subprocess.run(["git", "add", "-A"], check=True)
+            subprocess.run(["git", "commit", "-qm", "main"], check=True)
+            self.main = subprocess.check_output(["git", "rev-parse", "HEAD"]).decode().strip()
+            Path(path).write_text("fn edited() { first_choice() }\n" + pad)
+        _, head, out = self.repo(change)
+        with mock.patch.multiple(ds, MAX_INPUT_CHARS=limit, **patches):
+            ds.prepare("1", self.main, head, str(out))
+        text = (out / "input.md").read_text()
+        self.assertLessEqual(len(text), limit)
+        return text, json.loads((out / "meta.json").read_text())["scope"]
+
+    def test_related_files_stop_at_their_cap_best_first(self):
+        text, scope = self.crowded("src/edit.rs", 100_000, MAX_RELATED_CHARS=4_000)
+        self.assertIn('Related file "src/callee.rs"', text)
+        self.assertNotIn('Related file "src/mention.rs"', text)
+        self.assertIn("1 related files", scope)
+
+    def test_a_locked_spec_without_room_is_named(self):
+        # Opus review of 89adc4d: 13 of 58 past PRs lost locked specs without a word.
+        spec, left_out = "## Base main / lean/p/P/BigSpec.lean", 'main\'s "lean/p/P/BigSpec.lean": NOT shown (no room)'
+        text, scope = self.crowded("src/edit.rs", 15_500)
+        self.assertNotIn(spec, text)
+        self.assertIn(left_out, text)
+        self.assertIn("1 of main's specs and registries left out", scope)
+        # With room it is there, and nothing is reported.
+        text, scope = self.crowded("src/edit.rs", 100_000)
+        self.assertIn(spec, text)
+        self.assertIn('Related file "src/mention.rs"', text)
+        self.assertNotIn("NOT shown", text)
+        self.assertNotIn("left out", scope)
+        # A change to the rules is judged against the specs, so they come first.
+        text, _ = self.crowded("crates/core-types/src/edit.rs", 15_500)
+        self.assertIn(spec, text)
+        self.assertNotIn('Related file "src/mention.rs"', text)
+
+    def test_other_root_documents_keep_related_files_first(self):
+        # #614 touches AGENTS.md only there, and lost all 12 of its related files.
+        self.assertTrue(ds.RULE_CHANGE.search("ARCHITECTURE.md"))
+        self.assertTrue(ds.RULE_CHANGE.search("lean/p/P/BigSpec.lean"))
+        for path in ("AGENTS.md", "docs/ARCHITECTURE.md", "crates/node/src/lib.rs"):
+            self.assertIsNone(ds.RULE_CHANGE.search(path), path)
+
+    def test_a_missing_file_list_is_named(self):
+        text, _ = self.crowded("src/edit.rs", 4_400)
+        self.assertNotIn("## Every file", text)
+        self.assertIn("The list of every file at the PR head: NOT shown", text)
+
+    def test_a_small_changed_data_file_comes_before_related_files(self):
+        # #614: a changed 2.3 KB AndroidManifest.xml was cut while unchanged files went in.
+        text, _ = self.crowded("app/Manifest.xml", 9_500)
+        self.assertIn('M "app/Manifest.xml": in full below', text)
+
+    def test_a_package_over_the_limit_is_refused(self):
+        with mock.patch.object(ds, "package", return_value=("x" * 11, "")), \
+                mock.patch.object(ds, "MAX_INPUT_CHARS", 10), tempfile.TemporaryDirectory() as d:
+            with self.assertRaises(SystemExit):
+                ds.prepare("1", "a", "b", d)
+            self.assertFalse((Path(d) / "input.md").exists())
+
+    def related_package(self):
+        """main holds a library, its caller, its test and unrelated code; the PR edits one user of it."""
+        files = {
+            "crates/q/src/fountain.rs": "pub struct FountainDecoder;\nimpl FountainDecoder { fn check_len() {} }\n",
+            "crates/q/src/limits.rs": "pub fn within_budget(n: usize) -> bool { n < 9 }\n",
+            "crates/q/src/caller.rs": "fn go() { within_budget(1); }\n",
+            "crates/q/tests/replay.rs": "// replays vectors/m.json\n#[test] fn t() { within_budget(2); }\n",
+            "crates/q/src/unrelated.rs": "fn nothing_here() {}\n",
+            "vectors/m.json": "[]\n",
+            **{f"crates/q/src/filler{i}.rs": f"fn filler_{i}() {{}}\n" for i in range(30)},
+        }
+
+        def change():
+            for name, body in files.items():
+                Path(name).parent.mkdir(parents=True, exist_ok=True)
+                Path(name).write_text(body)
+            subprocess.run(["git", "add", "-A"], check=True)
+            subprocess.run(["git", "commit", "-qm", "main"], check=True)
+            self.main = subprocess.check_output(["git", "rev-parse", "HEAD"]).decode().strip()
+            Path("crates/q/src/limits.rs").write_text(
+                "pub fn within_budget(n: usize) -> bool { FountainDecoder::check_len(); n < 10 }\n")
+        _, head, out = self.repo(change)
+        ds.prepare("1", self.main, head, str(out))
+        return (out / "input.md").read_text()
+
+    def test_callees_callers_and_tests_of_the_change_are_included(self):
+        # #371 and #339 (Dec 22): findings were wrong because fountain.rs and the
+        # vector replay test were not in the package.
+        text = self.related_package()
+        for path in ("src/fountain.rs", "src/caller.rs", "tests/replay.rs"):
+            self.assertIn(f'## Related file "crates/q/{path}" (head, not changed by this PR)', text)
+        self.assertNotIn('Related file "crates/q/src/unrelated.rs"', text)
+        self.assertNotIn('Related file "crates/q/src/limits.rs"', text)
+
+    def test_every_head_file_is_listed(self):
+        text = self.related_package()
+        self.assertIn('"crates/q/src/unrelated.rs"', text)
+        self.assertIn("If it does not, do not report a", ds.SYSTEM_PROMPT)
+
+    def test_new_files_appear_once(self):
+        base, head, out = self.repo(lambda: Path("a.py").write_text("only_in_the_diff = 1\n"))
         ds.prepare("1", base, head, str(out))
-        self.assertIn('"mode": "reduced"', (out / "meta.json").read_text())
-        self.assertIn("Base main / LESSONS.md", (out / "input.md").read_text())
+        text = (out / "input.md").read_text()
+        self.assertEqual(text.count("only_in_the_diff"), 1)
+        self.assertIn('A "a.py": new, complete in the diff', text)
+
+    def test_definitions_in_each_language(self):
+        source = ("pub(crate) const fn div_rem() {}\npub const LIMIT: u8 = 1;\nenum Verdict {}\ntheorem Codec.round_trip : True\n"
+                  "MAX_TRIES = 3\nLIMIT_BYTES: int = 4\nfun MainActivity.render() {}\nrun_all() {\n")
+        self.assertEqual(ds.definitions(source), {"div_rem", "LIMIT", "Verdict", "round_trip", "MAX_TRIES", "LIMIT_BYTES",
+                                                  "render", "run_all"})
 
 
 class RunawayTests(unittest.TestCase):
     """Dec 16: 4 of 9 runs reasoned until the 200k cap with no answer; others finished."""
 
+    def setUp(self):
+        budget = mock.patch.object(ds, "lookup_budget", return_value=0.1)
+        budget.start()
+        self.addCleanup(budget.stop)
+
     def run_review(self, finishes, family="deepseek", model="deepseek/deepseek-v4.1-flash-1214"):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         out = self.out = Path(tmp.name)
-        (out / "meta.json").write_text('{"pr": "1", "head": "%s", "mode": "full"}' % HEAD)
+        (out / "meta.json").write_text('{"pr": "1", "head": "%s", "scope": "rules and diff"}' % HEAD)
         (out / "input.md").write_text("package")
         replies = [{"id": f"gen-1765890000-{i:06d}", "model": model,
                     "usage": {}, "choices": [{"finish_reason": f,
@@ -279,7 +417,7 @@ class RunawayTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         out = Path(tmp.name)
-        (out / "meta.json").write_text('{"pr": "1", "head": "%s", "mode": "full"}' % HEAD)
+        (out / "meta.json").write_text('{"pr": "1", "head": "%s", "scope": "rules and diff"}' % HEAD)
         (out / "input.md").write_text("package")
         cut = json.JSONDecodeError("Expecting value", "\n" * 70, 70)
         with mock.patch.dict(os.environ, {"OPENROUTER_API_KEY": "k"}), \
@@ -294,7 +432,7 @@ class RunawayTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         out = self.out = Path(tmp.name)
-        (out / "meta.json").write_text('{"pr": "1", "head": "%s", "mode": "full"}' % HEAD)
+        (out / "meta.json").write_text('{"pr": "1", "head": "%s", "scope": "rules and diff"}' % HEAD)
         (out / "input.md").write_text("package")
         with mock.patch.dict(os.environ, {"OPENROUTER_API_KEY": "k"}), \
                 mock.patch.object(ds, "api", side_effect=[*effects, good]) as api:
@@ -328,6 +466,186 @@ class RunawayTests(unittest.TestCase):
             self.run_review(["length"] * ds.ATTEMPTS)
         self.assertEqual(self.api.call_count, ds.ATTEMPTS)
         self.assertFalse((self.out / "review.md").exists())
+
+
+class LookupTests(unittest.TestCase):
+    """The model reads and searches the PR head between rounds, within fixed limits."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(tmp.name)
+        for args in (["init", "-q"], ["config", "user.email", "t@example.com"], ["config", "user.name", "t"]):
+            subprocess.run(["git", *args], check=True)
+        Path("src").mkdir()
+        Path("src/a.rs").write_text("one\ntwo needle\nthree\n")
+        Path("src/b.rs").write_text("-needle\n")
+        Path("other.md").write_text("needle\n")
+        Path("blob.bin").write_bytes(b"\0needle")
+        Path("link").symlink_to("/etc/passwd")
+        subprocess.run(["git", "add", "-A"], check=True)
+        subprocess.run(["git", "commit", "-qm", "head"], check=True)
+        self.head = subprocess.check_output(["git", "rev-parse", "HEAD"]).decode().strip()
+        # Lookups must read the commit, not the working tree.
+        Path("src/a.rs").write_text("working tree\n")
+        Path("secret").write_text("needle\n")
+        self.out = Path(tmp.name) / "out"
+        self.out.mkdir()
+        (self.out / "meta.json").write_text(json.dumps({"pr": "1", "head": self.head, "scope": "rules and diff"}))
+        (self.out / "input.md").write_text("package")
+
+    def call(self, name, **args):
+        return ds.look_up(self.head, {"function": {"name": name, "arguments": json.dumps(args)}})
+
+    def test_read_file(self):
+        self.assertEqual(self.call("read_file", path="src/a.rs"), "1: one\n2: two needle\n3: three\n")
+        self.assertEqual(self.call("read_file", path="src/a.rs", start_line=2, end_line=2), "2: two needle\n")
+        self.assertIn("has 3", self.call("read_file", path="src/a.rs", start_line=9))
+        self.assertIn('Same name: ["src/a.rs"]', self.call("read_file", path="lib/a.rs"))
+        self.assertIn("Binary", self.call("read_file", path="blob.bin"))
+
+    def test_read_file_says_where_it_was_cut(self):
+        with mock.patch.object(ds, "MAX_RESULT_CHARS", 20):
+            self.assertEqual(self.call("read_file", path="src/a.rs"),
+                             "1: one\n[cut here; 3 lines in all, go on with start_line 2]\n")
+
+    def test_nothing_outside_the_commit_can_be_read(self):
+        for path in ("secret", "link", "/etc/passwd", "../out/meta.json", "HEAD:src/a.rs", "-h", ".git/config"):
+            self.assertIn("No file", self.call("read_file", path=path), path)
+
+    def test_search(self):
+        self.assertEqual(self.call("search", text="needle"), "other.md:1:needle\nsrc/a.rs:2:two needle\nsrc/b.rs:1:-needle")
+        self.assertEqual(self.call("search", text="needle", path="src"), "src/a.rs:2:two needle\nsrc/b.rs:1:-needle")
+        # Fixed strings and literal paths, never options or patterns.
+        self.assertEqual(self.call("search", text="-needle"), "src/b.rs:1:-needle")
+        self.assertEqual(self.call("search", text="n.*e"), "No matches at the PR head.")
+        # A path that names nothing is not evidence that the text is absent.
+        for path in (":(exclude)src", "src/*.rs", "*.rs", "source", "src/a", "../src", "/etc", "\ud83d"):
+            self.assertIn("Not searched", self.call("search", text="needle", path=path), path)
+        self.assertEqual(self.call("search", text="needle", path="src/"), self.call("search", text="needle", path="src"))
+        self.assertIn("one non-empty line", self.call("search", text="a\nb"))
+        with mock.patch.object(ds, "MAX_MATCHES", 1):
+            self.assertEqual(self.call("search", text="needle"), "other.md:1:needle\n[3 matches, first 1 shown]")
+
+    def test_search_says_where_a_line_was_cut(self):
+        with mock.patch.object(ds, "head_files", return_value={}), mock.patch.object(ds.subprocess, "run") as run:
+            run.return_value = mock.Mock(returncode=0, stdout=(f"{self.head}:a:1:" + "x" * 300 + "needle\n").encode())
+            self.assertRegex(self.call("search", text="needle"), r"^a:1:x+ \[line cut")
+
+    def test_arguments_git_or_json_cannot_take_are_answered(self):
+        # DeepSeek and Opus passes on 4db380b: each of these ended the run without a review.
+        for args in ({"text": "a" * 200_000}, {"text": "a", "path": "b" * 200_000}):
+            self.assertIn("too long", self.call("search", **args))
+        with mock.patch.object(ds, "MAX_ARGUMENT_CHARS", 10**6):
+            self.assertEqual(self.call("search", text="a" * 131_072), "Lookup failed: OSError.")
+        self.assertEqual(self.call("search", text="\ud83d"), "Lookup failed: UnicodeEncodeError.")
+        for raw in ('{"path": "src/a.rs", "start_line": ' + "1" * 5000 + "}", "[" * 200_000):
+            self.assertIn("not valid JSON", ds.look_up(self.head, {"function": {"name": "read_file", "arguments": raw}}))
+
+    def test_bad_calls_are_answered(self):
+        for function in ({"name": "run", "arguments": "{}"}, {"name": "read_file", "arguments": "{"},
+                         {"name": "read_file", "arguments": "[]"}, {"name": "read_file", "arguments": "{}"},
+                         {"name": "read_file", "arguments": '{"path": 1}'}, {"name": "search", "arguments": '{"text": "a", "x": 1}'},
+                         {"name": "read_file", "arguments": '{"path": "src/a.rs", "start_line": "2"}'}):
+            self.assertRegex(ds.look_up(self.head, {"function": function}), "No such tool|JSON|Wrong arguments")
+        self.assertIn("No such tool", ds.look_up(self.head, {}))
+
+    def run_review(self, *replies, key=None):
+        """Run review() against canned replies; returns each chat request as it was sent."""
+        queue, sent = list(replies), []
+
+        def api(method, path, body=None, timeout=60):
+            if path == "/key":
+                return {"data": {"limit_remaining": key}}
+            sent.append(json.loads(json.dumps(body)))
+            reply = queue.pop(0)
+            if isinstance(reply, Exception):
+                raise reply
+            return {"id": f"gen-1765890000-{len(sent):06d}", "model": "deepseek/deepseek-v4.1-flash-1214", **reply}
+        with mock.patch.dict(os.environ, {"OPENROUTER_API_KEY": "k"}), mock.patch.object(ds, "api", api):
+            try:
+                ds.review("deepseek", str(self.out), "", "high", "github-actions[bot]", "https://x/1")
+            finally:
+                self.sent = sent
+        self.assertEqual(queue, [])
+        return sent
+
+    @staticmethod
+    def asks(*texts, cost=0.01):
+        return {"usage": {"cost": cost}, "choices": [{"finish_reason": "tool_calls", "message": {
+            "content": None, "reasoning": "r", "reasoning_details": [{"type": "reasoning.text", "text": "r"}],
+            "tool_calls": [{"id": f"c{i}", "type": "function",
+                            "function": {"name": "search", "arguments": json.dumps({"text": t})}}
+                           for i, t in enumerate(texts)]}}]}
+
+    ANSWER = {"usage": {"cost": 0.01}, "choices": [{"finish_reason": "stop", "message": {"content": MODEL_OUT}}]}
+
+    def test_results_go_back_to_the_model_and_the_last_reply_is_posted(self):
+        first, second = self.run_review(self.asks("two", "nowhere"), self.ANSWER)
+        self.assertEqual(first["tool_choice"], "auto")
+        turn, *results = second["messages"][2:]
+        self.assertEqual(turn["reasoning_details"], [{"type": "reasoning.text", "text": "r"}])
+        self.assertEqual([(r["tool_call_id"], r["content"]) for r in results],
+                         [("c0", "src/a.rs:2:two needle"), ("c1", "No matches at the PR head.")])
+        body = (self.out / "review.md").read_text()
+        self.assertIn("gen-1765890000-000002", body.splitlines()[0])
+        self.assertIn("plus 2 lookups at the PR head", body)
+        self.assertEqual(counter.parse_pass(body, "u", "github-actions[bot]", "t").problems, [])
+
+    def assert_lookups_end(self, sent):
+        self.assertEqual([r["tool_choice"] for r in sent], ["auto", "none"])
+        self.assertIn("No more lookups", sent[-1]["messages"][-1]["content"])
+
+    def test_each_limit_ends_the_lookups(self):
+        for name, value in (("MAX_LOOKUP_ROUNDS", 1), ("MAX_LOOKUP_COST", 0.01), ("MAX_LOOKUP_CHARS", 1),
+                            ("MAX_LOOKUP_SECONDS", 0)):
+            with self.subTest(name), mock.patch.object(ds, name, value):
+                self.assert_lookups_end(self.run_review(self.asks("two"), self.ANSWER))
+        big = self.asks("two")
+        big["usage"]["prompt_tokens"] = ds.MAX_LOOKUP_PROMPT_TOKENS
+        self.assert_lookups_end(self.run_review(big, self.ANSWER))
+
+    def test_cost_and_size_add_up_over_rounds(self):
+        with mock.patch.object(ds, "MAX_LOOKUP_COST", 0.1):
+            sent = self.run_review(self.asks("two", cost=0.06), self.asks("two", cost=0.06), self.ANSWER)
+        self.assertEqual([r["tool_choice"] for r in sent], ["auto", "auto", "none"])
+        with mock.patch.object(ds, "MAX_LOOKUP_CHARS", 30):  # each result has 21 characters
+            sent = self.run_review(self.asks("two"), self.asks("two", "two"), self.ANSWER)
+        self.assertEqual([r["tool_choice"] for r in sent], ["auto", "auto", "none"])
+        self.assertIn("limit is reached", sent[2]["messages"][-2]["content"])
+
+    def test_a_nearly_used_up_key_lowers_the_cost_limit(self):
+        # $3 a day for the key: with 2 cents left, one cent may go to lookups.
+        self.assert_lookups_end(self.run_review(self.asks("two"), self.ANSWER, key=0.02))
+        self.assertEqual(self.run_review(self.asks("two"), self.ANSWER, key=2.0)[1]["tool_choice"], "auto")
+
+    def test_an_unreadable_key_limit_keeps_the_default(self):
+        for effect in (OSError("down"), [{}], [{"data": None}]):
+            with mock.patch.object(ds, "api", side_effect=effect):
+                self.assertEqual(ds.lookup_budget(), ds.MAX_LOOKUP_COST)
+
+    def test_too_many_calls_at_once_are_still_each_answered(self):
+        with mock.patch.object(ds, "MAX_CALLS_PER_ROUND", 1):
+            sent = self.run_review(self.asks("two", "one"), self.ANSWER)
+        self.assertIn("at most 1", sent[1]["messages"][-1]["content"])
+
+    def test_asking_on_after_the_limit_gives_up(self):
+        with mock.patch.object(ds, "MAX_LOOKUP_ROUNDS", 1), self.assertRaises(SystemExit):
+            self.run_review(*[self.asks("two")] * (1 + ds.ATTEMPTS))
+        self.assertEqual(len(self.sent), 1 + ds.ATTEMPTS)
+        self.assertFalse((self.out / "review.md").exists())
+
+    def test_a_failed_round_is_retried_without_repeating_lookups(self):
+        sent = self.run_review(self.asks("two"), OSError("reset"), self.ANSWER)
+        self.assertEqual(sent[1], sent[2])
+
+    def test_a_model_without_tools_still_reviews(self):
+        error = urllib.error.HTTPError("https://x", 404, "err", {}, io.BytesIO(b"No endpoints support tool use"))
+        sent = self.run_review(error, self.ANSWER)
+        self.assertNotIn("tools", sent[1])
+        self.assertNotIn("read_file", sent[1]["messages"][0]["content"])
+        self.assertNotIn("lookups", (self.out / "review.md").read_text())
 
 
 class DisclosureTests(unittest.TestCase):

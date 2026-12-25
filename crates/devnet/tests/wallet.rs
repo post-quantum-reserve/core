@@ -8,7 +8,8 @@ use core_types::codec::{
 };
 use devnet::genesis::GENESIS_ID;
 use devnet::rules::regtest;
-use node::rules::{sha3, signature_valid};
+use node::rules::sha3;
+use node::spending::Spending;
 use node_rpc::hex::encode;
 use serde_json::json;
 use wallet::file::Wallet;
@@ -84,26 +85,26 @@ fn output(block: &[u8], tx: usize) -> (OutPoint, Spendable) {
 
 #[test]
 fn both_signature_schemes_pay() {
-    let node = TestNode::with("wallet", regtest(signature_valid), || NOW);
+    let node = TestNode::with("wallet", regtest(Spending::REAL), || NOW);
     let owner = wallet(GENESIS_ID).key(&MINED).locking_digest();
     let blocks = node.grow(&owner, 720);
     let send =
         |transaction| node.try_call("sendtransaction", json!({ "transaction": transaction }));
 
     let mined = output(&blocks[0], 0);
-    let other_chain = pay([9; 32], mined, MINED, 1000, PAID);
+    let other_chain = pay([9; 32], mined, MINED, 10_000, PAID);
     assert_eq!(send(other_chain).unwrap_err().0, -32002);
-    let sent = send(pay(GENESIS_ID, mined, MINED, 1000, PAID)).unwrap();
-    assert_eq!(sent["fee_atoms"], 1000);
+    let sent = send(pay(GENESIS_ID, mined, MINED, 10_000, PAID)).unwrap();
+    assert_eq!(sent["fee_atoms"], 10_000);
 
     let (block, template) = node.mine(&owner);
-    assert_eq!(template["fee_atoms"], 1000);
+    assert_eq!(template["fee_atoms"], 10_000);
     assert_eq!(node.submit(&block), "active");
     let paid = output(&block, 1);
     assert_eq!(sent["txid"], encode(&paid.0.txid));
-    assert_eq!(paid.1.amount.get(), 798_539_509 - 1000);
+    assert_eq!(paid.1.amount.get(), 798_539_509 - 10_000);
 
     // The coin with the other scheme can be spent in the next block.
-    send(pay(GENESIS_ID, paid, PAID, 5, MINED)).unwrap();
+    send(pay(GENESIS_ID, paid, PAID, 9_000, MINED)).unwrap();
     assert_eq!(node.submit(&node.mine(&owner).0), "active");
 }

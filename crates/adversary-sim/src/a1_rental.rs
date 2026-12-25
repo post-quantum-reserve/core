@@ -12,12 +12,13 @@
 //! figures for other chips (see [`reference_profiles`]); the rental rows are not sourced yet
 //! and were not re-derived for one full PoW hash.
 
-/// Hardware class parameters for mining `SHA3-256(0x07 ‖ BLAKE3(header_144B))` (`[estimate]`).
+/// Hardware class parameters for mining `pow_hash` (`wave2` §2.2: `BLAKE3` of the header inside
+/// `0x07`-tagged `SHA3-256`, with a `0x08` context digest computed once per template) (`[estimate]`).
 #[derive(Debug, Clone, Copy)]
 pub struct HardwareProfile {
     pub name: &'static str,
     /// Sustained rate of full PoW hashes per unit in GH/s (`[estimate]`): 3 BLAKE3 compressions and
-    /// 1 Keccak-f\[1600\] each.
+    /// 1 Keccak-f\[1600\] each (the once-per-template context permutation is left out).
     pub gh_per_sec: f64,
     /// Wall power draw per unit in Watts (`[estimate]`).
     pub watts: f64,
@@ -90,7 +91,7 @@ pub struct AlgoSharingRow {
 
 /// Reference 2026 hardware profiles (`[estimate]` — unverified parameter inputs for modeling).
 ///
-/// **ASIC row.** No chip for `SHA3-256(0x07 ‖ BLAKE3(header_144B))` exists. The row adds up the
+/// **ASIC row.** No chip for `pow_hash` exists. The row adds up the
 /// energy of its two parts, taken from vendor figures for miners of other coins (read 2026-12-23).
 /// The boxes take 12 V, so these are probably ratings without power supply losses:
 /// - Keccak-f\[1600\]: Goldshell XT-BOX, 580 GH/s at 400 W. Tari's SHA3x is three chained `SHA3-256`

@@ -83,17 +83,17 @@ kinds! {
 }
 
 /// An upper bound on the heap memory that [`Message::decode`] holds at once for a payload of
-/// this length, result included and payload not.
+/// this length, result included and payload not. For a block it also covers
+/// [`super::storage::check_body`], which takes the most.
 ///
 /// A growing vector holds up to three times its contents while it moves, and the smallest
-/// transaction takes 12 bytes on the wire and 88 in memory, so 22 times its length. Long payloads
-/// do better, because a block has at most 4,096 transactions, and every transaction with many
-/// small outputs also carries a signature: at most 4.6 times their length, 590 KB for the list of
-/// transactions and 80 KB for one that is cut short. `tests/p2p_memory.rs` measures the worst
-/// payloads.
+/// transaction takes 12 bytes on the wire and 88 in memory, so 22 times its length. Its two IDs and
+/// the Merkle trees over them make that 36 times. Long payloads do better, because a block has at
+/// most 4,096 transactions, and every transaction with many small outputs also carries a signature:
+/// about 6 times their length. `tests/p2p_memory.rs` measures the worst payloads.
 pub const fn decoded_bytes_bound(payload: usize) -> usize {
-    let short = 24 * payload;
-    let long = 5 * payload + (1 << 20);
+    let short = 40 * payload;
+    let long = 6 * payload + (1 << 20);
     1_024 + if short < long { short } else { long }
 }
 

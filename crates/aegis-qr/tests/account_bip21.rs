@@ -1029,6 +1029,13 @@ fn security_review_round2_bip21_and_account_hardening() {
             let want = if ok { Ok(()) } else { Err(AccountError::InvalidPublicKey) };
             assert_eq!(got, want, "x = {x}");
         }
+        // SEC 1 libraries also read 0x05 and an x, which is no BIP 32 key.
+        point[0] = 5;
+        let hd = mk_hd(&point, &steps, None, false, None);
+        assert_eq!(
+            decode_single_hdkey(&ur::encode_single("hdkey", &hd)).map(|_| ()),
+            Err(AccountError::InvalidPublicKey)
+        );
         let mut p = hex_decode("02fffffffffffffffffffffffffffffffffffffffffffffffffffffffefffffc2f")
             .unwrap();
         p[0] = prefix;

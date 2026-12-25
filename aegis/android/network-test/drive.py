@@ -177,6 +177,15 @@ def check_screens() -> None:
         raise Failed(f"the home page shows only {sorted(found)}")
 
 
+def hides_overlays() -> None:
+    """Android lists the windows that hide what other apps draw on the screen; the app must be one of them."""
+    home()
+    _, _, listed = sh("dumpsys window windows").partition("Hiding System Alert Windows:")
+    if re.search(rf"^\s*#\d+ Window.*{re.escape(ACTIVITY)}", listed.split("\n\n")[0], re.M):
+        return
+    raise Failed(f"the app does not hide what other apps draw over it: {listed[:300]!r}")
+
+
 def visit(counter: "Counter") -> list[str]:
     """Open every screen of the home page; the ones that opened."""
     seen = []
@@ -191,7 +200,12 @@ def visit(counter: "Counter") -> list[str]:
             time.sleep(3)
         if name == "Paste or open a PSBT":
             fill(0, "cHNidP8BAHUCAAAAASaBcTce3")
-            press("Check")
+            for _ in range(5):  # the answer stays for a few seconds only
+                press("Check")
+                if shown("Not a PSBT", whole=False):
+                    break
+            else:
+                raise Failed("the app showed no message about a broken PSBT")
         seen.append(name)
         counter.lookups()
         say(f"visited {name}")
@@ -282,6 +296,7 @@ def run(apk: Path) -> dict:
     press("Save (needs unlock)")
     unlock("on regtest")
     check_screens()
+    hides_overlays()
     screens = visit(counter)
     to_server, elsewhere = counter.read()
     steps.append({"step": "no server set", "screens": screens, "to_server": to_server, "elsewhere": elsewhere,

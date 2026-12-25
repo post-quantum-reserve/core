@@ -16,7 +16,7 @@ In a second terminal, run the following steps. Wait for the matching `PASS <step
 package=org.continuon.aegis.restart
 for step in init missing cancel release again rollback recover final; do
     adb shell am force-stop "$package"
-    adb shell am start -n "$package/org.continuon.aegis.RestartProbe" --es step "$step"
+    adb shell am start --activity-clear-task -n "$package/org.continuon.aegis.RestartProbe" --es step "$step"
     printf 'After PASS %s, press Enter\n' "$step"
     read -r answer
 done

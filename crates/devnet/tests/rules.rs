@@ -1,15 +1,16 @@
-//! What the stand-in rules must refuse and the other tests do not show. The real spending rules
-//! will bring their own test vectors.
+//! Wrong payments and coinbases, sent to a node as a wallet and a miner would.
 
 mod common;
 
-use common::{created, owner, spend, TestNode, Twist};
+use common::{created, owner, spend, TestNode, Twist, FEE};
 use core_types::codec::{
     tx_merkle_root, txid, witness_commitment_root, wtxid, Amount, BaseTx, Block, BoundedVec,
     Coinbase, Spendable, Transaction, TxOut, Wire,
 };
 use node::rules::sha3;
+use node_rpc::hex::encode;
 use node_rpc::mining::solve;
+use serde_json::json;
 
 #[test]
 fn false_payments() {
@@ -17,6 +18,12 @@ fn false_payments() {
     let blocks = node.grow(&owner(), 720);
     let coin = created(&Block::decode(&blocks[0]).unwrap().txs.as_slice()[0])[0];
     let sound = Twist::default();
+    // Not for its fee or another limit of this node.
+    let invalid = (-32002, "it is not valid in the next block".to_owned());
+    let refusal = |tx: &Transaction| {
+        let params = json!({ "transaction": encode(&tx.encode()) });
+        node.try_call("sendtransaction", params).unwrap_err()
+    };
     for (what, twist) in [
         (
             "two burns",
@@ -47,13 +54,11 @@ fn false_payments() {
             },
         ),
     ] {
-        assert!(!node.send(&spend(&[coin], 0, 1, twist)), "{what}");
+        assert_eq!(refusal(&spend(&[coin], FEE, 1, twist)), invalid, "{what}");
     }
-    assert!(
-        !node.send(&spend(&[coin, coin], 0, 1, sound)),
-        "one coin twice"
-    );
-    assert!(node.send(&spend(&[coin], 0, 1, sound)));
+    let twice = refusal(&spend(&[coin, coin], FEE, 1, sound));
+    assert_eq!(twice, invalid, "one coin twice");
+    assert!(node.send(&spend(&[coin], FEE, 1, sound)));
 }
 
 /// A block whose coinbase claims `extra` atoms more than the template's, or has another height.
