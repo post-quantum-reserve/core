@@ -978,8 +978,7 @@ impl ChainSource {
         }
         let (highest_used, used) = usage(&enrollment, window, reach, &txs);
         let found = raise(found, used.iter().filter(|u| u.confirmed));
-        // Version 3's count stays for one more scan.
-        let reach = raise(if v3 { reach } else { found }, used.iter());
+        let reach = raise(reach, used.iter());
         let snapshot = Snapshot {
             network: chain.network(),
             tip_height,
