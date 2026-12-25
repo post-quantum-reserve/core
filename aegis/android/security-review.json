@@ -1,7 +1,7 @@
 {
-  "unsigned_sha256": "cfb15d38b449d3a3f9dff7f7017e2d07dc9bf679629a7542e0ab86965760d8ea",
-  "date": "2026-12-24",
-  "reviewer": "Claude (an AI, not a human audit), in a fresh session that wrote neither the app nor this gate; 1 medium and 11 low findings open, not cleared for real funds",
-  "url": "https://claude.ai/artifact/RS2L6bn4gc8M5Dd5jPSLWi",
+  "unsigned_sha256": "e88435b16fcd29116a591b81fa499c3cc8fb31f3004b9f0179f33772847ea982",
+  "date": "2026-12-25",
+  "reviewer": "Claude (an AI, not a human audit), in a fresh session that wrote neither the app nor this gate; it reviewed the difference from build cfb15d38b449, which had the full review of 2026-12-24; 0 medium and 7 low findings open, not cleared for real funds",
+  "url": "https://github.com/post-quantum-reserve/core/pull/614#pullrequestreview-6503027930",
   "open_serious": 0
 }
