@@ -846,7 +846,19 @@ theorem hashInput_inj {x y : HashInput} (h : x.bytes = y.bytes) : x = y := by
     obtain ⟨h1, h2⟩ := leBytes_inj n.2 m.2 (List.cons.inj h).2
     rw [Subtype.ext h1, Subtype.ext h2]
   case blockId.blockId => rw [Lawful.encode_inj' headerCodec (List.cons.inj h).2]
-  case powOuter.powOuter => exact congrArg _ (Subtype.ext (List.cons.inj h).2)
+  case powOuter.powOuter =>
+    obtain ⟨h1, h2⟩ := fixed_append_inj (by simpa only [List.append_assoc] using (List.cons.inj h).2)
+    obtain ⟨h3, h4⟩ := fixed_append_inj h2
+    rw [h1, h3, Subtype.ext h4]
+  case powContext.powContext =>
+    have h0 := (List.cons.inj h).2
+    simp only [List.append_assoc] at h0
+    obtain ⟨h1, h0⟩ := fixed_append_inj h0
+    obtain ⟨h2, h0⟩ := fixed_append_inj h0
+    obtain ⟨h3, h0⟩ := fixed_append_inj h0
+    obtain ⟨h4, h0⟩ := Lawful.encode_inj timestampCodec h0
+    obtain ⟨h5, -⟩ := Lawful.encode_inj nBitsCodec h0
+    rw [h1, h2, h3, h4, h5]
   case txid.txid => rw [Lawful.encode_inj' baseTxCodec (List.cons.inj h).2]
   case witnessHash.witnessHash => rw [Lawful.encode_inj' txWitnessCodec (List.cons.inj h).2]
   case wtxid.wtxid =>
@@ -910,13 +922,15 @@ theorem primitives_stmt : PrimitivesStmt := by
 
 theorem hash_layout_stmt : HashLayoutStmt := by
   refine ⟨fun _ => rfl, fun _ _ => rfl, rfl, fun _ _ => rfl, fun _ _ => rfl, fun _ => rfl,
-    fun _ => rfl, fun _ => rfl, fun _ => rfl, fun _ _ => rfl, fun _ => rfl, fun _ => rfl,
-    fun _ => rfl, fun _ => rfl, fun _ => rfl, fun _ => rfl, fun _ _ => rfl⟩
+    fun _ _ _ => rfl, fun _ _ _ _ _ => ?_, fun _ => rfl, fun _ => rfl, fun _ _ => rfl,
+    fun _ => rfl, fun _ => rfl, fun _ => rfl, fun _ => rfl, fun _ => rfl, fun _ => rfl,
+    fun _ _ => rfl⟩
+  simp only [HashInput.bytes, List.append_assoc]; rfl
 
 theorem identifiers_stmt : IdentifiersStmt := by
   intro H
-  refine ⟨fun _ => rfl, fun _ => rfl, fun _ => rfl, fun _ => rfl, fun _ => rfl, fun _ _ => rfl,
-    ?_, ?_, fun _ => rfl, fun _ => rfl, ?_⟩
+  refine ⟨fun _ => rfl, fun _ => rfl, fun _ _ => rfl, fun _ => rfl, fun _ => rfl, fun _ => rfl,
+    fun _ _ => rfl, ?_, ?_, fun _ => rfl, fun _ => rfl, ?_⟩
   · intro ids n hn
     obtain rfl : n = ⟨ids.1.length, Nat.lt_of_le_of_lt ids.2.2 (by decide)⟩ := Subtype.ext hn
     exact ⟨rfl, rfl⟩
@@ -980,6 +994,26 @@ theorem wtxid_binds_stmt : WtxidBindsStmt := by
       · exact .inr ⟨(_, _), by simp [wtxidInputs], c⟩
     · exact .inr ⟨(_, _), by simp [wtxidInputs], c⟩
   · exact .inr ⟨(_, _), by simp [wtxidInputs], c⟩
+
+/-- The context bytes are the header without its nonce: `header[32..144]`. -/
+theorem powContext_bytes (h : BlockHeader) :
+    (powContextOf h).bytes = 0x08 :: (headerCodec.encode h).drop 32 := by
+  rw [layout_stmt.2.1 h, powContextOf, hash_layout_stmt.2.2.2.2.2.2.2.1]
+  simp only [List.append_assoc, List.drop_left' h.nonce.2]
+
+theorem pow_binds_stmt : PowBindsStmt := by
+  intro H B h₁ h₂ h
+  rcases eq_or_collides (H := H) h with e | c
+  · injection e with _ en ec
+    rcases eq_or_collides (H := H) ec with ec | c
+    · left
+      injection ec with e1 e2 e3 e4 e5
+      cases h₁; cases h₂
+      simp only at en e1 e2 e3 e4 e5
+      subst en e1 e2 e3 e4 e5; rfl
+    · exact .inr ⟨(powContextOf h₁, powContextOf h₂),
+        List.mem_cons_of_mem _ (List.mem_cons_self ..), c⟩
+  · exact .inr ⟨(powOuterOf H B h₁, powOuterOf H B h₂), List.mem_cons_self .., c⟩
 
 theorem map_pair_inj {α β γ : Type} {f : α → β} {g : α → γ}
     (hfg : ∀ a b, f a = f b → g a = g b → a = b) :
@@ -1119,7 +1153,7 @@ theorem collision_irrefl (H : Bytes → Hash32) (xs : List HashInput) : ¬ Colli
 theorem hash_input_needs_tag :
     ¬ ∀ x y : HashInput, x.bytes.tail = y.bytes.tail → x.ctorIdx = y.ctorIdx := by
   intro h
-  exact absurd (h (.merkleLeaf zero32) (.powOuter zero32) rfl) (by decide)
+  exact absurd (h (.merkleNode zero32 zero32) (.wtxid zero32 zero32) rfl) (by decide)
 
 def emptyCoinbase (h : U64) : Transaction where
   base := .coinbase ⟨h, ⟨[], by decide⟩, ⟨[], by decide⟩, by simp [coinbaseOutputsOk]⟩
@@ -1284,9 +1318,9 @@ theorem big_endian_fails_primitives :
 
 /-- The outer proof-of-work hash with an unassigned tag. Its inputs still differ from all others. -/
 theorem moved_tag_fails_hash_layout :
-    ¬ HashLayoutFor (fun | .powOuter d => 0x08 :: d.1 | x => x.bytes) := by
+    ¬ HashLayoutFor (fun | .powOuter i n c => 0x09 :: (i.1 ++ n.1 ++ c.1) | x => x.bytes) := by
   intro h
-  exact absurd (h.2.2.2.2.2.2.1 zero32) (by decide)
+  exact absurd (h.2.2.2.2.2.2.1 zero32 zero32 zero32) (by decide)
 
 /-- Every hash input hashed twice. -/
 theorem double_hash_fails_identifiers :
@@ -1300,7 +1334,7 @@ theorem swapped_wtxid_fails_identifiers :
       wtxid := fun H t => hashInput H (.wtxid (witnessHash H t.witness) (txid H t.base)) } := by
   intro h
   let pos : UInt8 → Nat := fun t => if t = 0x12 then 1 else 0
-  have := (h (byteH pos)).2.2.2.2.1 (emptyCoinbase ⟨0, by decide⟩)
+  have := (h (byteH pos)).2.2.2.2.2.1 (emptyCoinbase ⟨0, by decide⟩)
   exact absurd (byteH_inj (pos := pos) this) (by decide)
 
 /-- A root over the plain concatenation of the identifiers. -/
@@ -1376,6 +1410,54 @@ theorem count_only_fails_roots :
         simp only [DomainMerkle.proof, List.length_singleton, this, DomainMerkle.proofFrom]
       simp only [List.map_cons, List.map_nil, hp] at hw
       exact hw
+
+/-! ### Proof of work -/
+
+def one32 : Hash32 := ⟨List.replicate 32 1, by decide⟩
+
+/-- A header with the given nonce. Every other field is fixed. -/
+def powSample (n : Hash32) : BlockHeader where
+  nonce := n
+  prevHash := zero32
+  txMerkleRoot := zero32
+  witnessCommitmentRoot := zero32
+  timestamp := ⟨⟨0, by decide⟩, by decide⟩
+  nBits := ⟨⟨0x20100000, by decide⟩, by decide⟩
+
+theorem powSample_ne : powSample zero32 ≠ powSample one32 :=
+  fun e => absurd (congrArg BlockHeader.nonce e) (by decide)
+
+/-- Without its collision case the binding statement fails. -/
+theorem pow_needs_collision :
+    ¬ ∀ (H B : Bytes → Hash32) h₁ h₂, powHash H B h₁ = powHash H B h₂ → h₁ = h₂ :=
+  fun h => powSample_ne (h constH constH _ _ rfl)
+
+/-- Reads the first nonce byte of an outer proof-of-work input. -/
+def powPos (t : UInt8) : Nat := if t = 0x07 then 33 else 1
+
+/-- The rule before `v5.7`, `SHA3-256(0x07 ‖ BLAKE3(header))`. A `BLAKE3` that
+collides on two nonces gives one proof of work for two headers, and no
+`SHA3-256` input collides. -/
+theorem blake3_only_fails_pow_binds :
+    ¬ PowBindsFor (fun H B h => H (0x07 :: (B (headerCodec.encode h)).1)) := by
+  intro h
+  rcases h (byteH powPos) constH (powSample zero32) (powSample one32) rfl with e | c
+  · exact powSample_ne e
+  · refine not_collisionIn_cons (.inl ?_) (not_collisionIn_cons (.inr rfl) not_collisionIn_nil) c
+    intro e
+    exact absurd (byteH_inj (pos := powPos) e) (by decide)
+
+/-- The 65-byte alternative, `SHA3-256(0x07 ‖ BLAKE3(header) ‖ prev_hash)`. It
+pins the parent, but a `BLAKE3` collision still gives one proof of work for
+two nonces on the same parent. -/
+theorem prev_only_fails_pow_binds :
+    ¬ PowBindsFor (fun H B h => H (0x07 :: ((B (headerCodec.encode h)).1 ++ h.prevHash.1))) := by
+  intro h
+  rcases h (byteH powPos) constH (powSample zero32) (powSample one32) rfl with e | c
+  · exact powSample_ne e
+  · refine not_collisionIn_cons (.inl ?_) (not_collisionIn_cons (.inr rfl) not_collisionIn_nil) c
+    intro e
+    exact absurd (byteH_inj (pos := powPos) e) (by decide)
 
 theorem nbits_range_needs_canonical : ¬ ∀ n, 1 ≤ expand n ∧ expand n ≤ MAX_TARGET :=
   fun h => absurd (h 0).1 (by decide)

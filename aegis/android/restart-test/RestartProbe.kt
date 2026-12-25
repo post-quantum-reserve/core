@@ -58,7 +58,7 @@ class RestartProbe : Activity() {
 
     companion object {
         // Per process: run.sh force-stops the app before each step.
-        private var startedToken: String? = null
+        private var started: String? = null
     }
 
     override fun onCreate(state: Bundle?) {
@@ -68,14 +68,15 @@ class RestartProbe : Activity() {
         // step again would repeat its checks and call authenticate() a second
         // time, which cancels the first prompt (code 5). The first instance
         // owns the step. A new step in the same process means force-stop
-        // didn't give a fresh process, so it fails at once.
-        val token = intent.getStringExtra("token") ?: "-"
-        startedToken?.let { owner ->
-            if (owner == token) Log.i("AegisRestart", "RELAUNCH ignored pid=${Process.myPid()}")
-            else Log.e("AegisRestart", "FAIL stale process pid=${Process.myPid()} already ran token=$owner")
+        // didn't give a fresh process, so it fails at once. The step is
+        // compared too, since the README's manual loop passes no token.
+        val launch = "${intent.getStringExtra("step")} token=${intent.getStringExtra("token") ?: "-"}"
+        started?.let { owner ->
+            if (owner == launch) Log.i("AegisRestart", "RELAUNCH ignored pid=${Process.myPid()}")
+            else Log.e("AegisRestart", "FAIL stale process pid=${Process.myPid()} already ran $owner")
             return
         }
-        startedToken = token
+        started = launch
         check(packageName == "org.continuon.aegis.restart")
         val step = intent.getStringExtra("step")
         val earlier = File(filesDir, "held.test")

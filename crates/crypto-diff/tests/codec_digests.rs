@@ -14,7 +14,7 @@ use support::Json;
 fn lean_digests_are_sha3_256() {
     let vectors = Json::vectors();
     let rows = vectors.get("hashes").arr();
-    assert_eq!(rows.len(), 120);
+    assert_eq!(rows.len(), 123);
     for row in rows {
         let digest: [u8; 32] = Sha3_256::digest(row.get("input").bytes()).into();
         assert_eq!(digest, row.get("digest").hash());

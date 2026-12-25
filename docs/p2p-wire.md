@@ -329,25 +329,25 @@ These are not part of the protocol, and another node can do them differently.
 
 ## 9. Transactions
 
-- A node announces a transaction with `txinv`, by `wtxid`, after accepting it into its own mempool. It never announces one to a peer whose `flags` bit 0 is clear.
+- A node announces a transaction with `txinv`, by `wtxid`, after accepting it into its own [mempool](./mempool.md). It never announces one to a peer whose `flags` bit 0 is clear. A parent that is in no block yet MUST be announced before its child, and without the parent the child is not announced.
 - The receiver asks with `gettx`, from one peer at a time, and also asks another announcer after 60 s. It prefers outbound peers and otherwise picks at random, so that announcing first gives no control.
 - The answer is one `tx` per ID, in order, or `notfound`. A node serves only transactions that it announced on that connection. Otherwise `gettx` would reveal what is in its mempool.
 - `feefilter` asks the peer not to announce transactions below a fee rate, counted over the weight of wave 2 §4.5. It is a request, and a transaction below it is no offence.
 
-The receiver checks in this order, so that the expensive step comes last: size, decoding, whether the inputs exist and are mature, fee, whether each witness key matches its coin (wave 2 §4.4 step 1, one hash per input), the verification budgets C16 and G16, then signatures. Without the key check before the budget, anyone could spend the budget on coins that are not theirs.
+The receiver checks in this order, so that the expensive step comes last: size, decoding, whether the inputs exist and are mature, whether each witness key matches its coin (wave 2 §4.4 step 1, one hash per input), the fee and the other limits of the mempool, the verification budgets C16 and G16, then signatures. Without the key check before the budget, anyone could spend the budget on coins that are not theirs.
 
 | Result | Action |
 | --- | --- |
 | Does not decode, or a key or signature is invalid | Disconnect |
-| Input unknown | Keep in the orphan pool within its limits |
-| Input already spent, below the fee floor, not yet mature, or over a policy limit | Drop |
+| Input unknown, or valid only in one of the two blocks after the next | Keep in the orphan pool within its limits |
+| Input already spent, below the fee floor, valid only later than that, or over a policy limit | Drop |
 | A verification budget is used up | Keep it waiting (G15), and request nothing more from this peer until it is checked |
 
 Two transactions can share a `txid` and differ in their signatures. The mempool holds one per `txid`, so a node must not treat a second `wtxid` as proof of misbehaviour.
 
-**OPEN-6: the largest relayed transaction.** Consensus allows one transaction to fill almost a whole block. Relaying those makes attacks cheaper, and refusing them means their senders must reach a miner directly. Working default: 262,144 bytes, one eighth of a block, which fits 33 inputs with one or two outputs `[computed]`.
+**OPEN-6: the largest relayed transaction.** Consensus allows one transaction to fill almost a whole block. Relaying those makes attacks cheaper, and refusing them means their senders must reach a miner directly. Working default: 262,144 bytes, one eighth of a block, which fits 33 inputs with one or two outputs `[computed]`. The mempool also limits the weight, to 265,000 ([section 2](./mempool.md#2-what-a-node-keeps)).
 
-**OPEN-7: mempool policy.** Replacement by fee, eviction order, and relaying a parent and child together are not specified here. They change what gets relayed, not the message format.
+**OPEN-7: mempool policy.** Replacement by fee, eviction order, and relaying a parent and child together change what gets relayed, not the message format. [Waiting transactions and fees](./mempool.md) has working defaults for them.
 
 **OPEN-8: saving announcement bandwidth.** Set reconciliation (Minisketch as in BIP 330, or rateless IBLT) sends less than announcing every ID to every peer. At about 1.94 transactions per second, full announcement costs about 62 bytes per second per link `[estimate]`, so version 1 announces every ID.
 
@@ -568,7 +568,7 @@ C23 also acts on an honest peer that downloads from one node at more than 2 MiB 
 | G16 | Signatures verified for unconfirmed transactions | 64 burst, then 64 per second, for inbound peers. The same again for outbound peers | Keep the transaction waiting |
 | G17 | Orphan transactions | 100 entries, 4 MiB, 5 min each | Drop the oldest |
 | G18 | Rejected `wtxid`s remembered, cleared when the best block changes | 16,384 | Forget the oldest |
-| G19 | Mempool | 256 MiB | Evict by policy (OPEN-7) |
+| G19 | Mempool | 256 MiB | Evict the lowest fee rate ([mempool](./mempool.md#5-when-it-is-full)) |
 | G20 | Address table | 81,920 entries and 16 MiB | Replace within the same slot, or drop the new one if the old one is still good (section 10.1) |
 | G21 | Stored headers that are on neither the best chain nor a sync in progress | 100,000 | Forget the branch with the least work |
 | G22 | All memory for peers, without the mempool and the header index | 384 MiB | Refuse new connections, then evict inbound peers |
@@ -678,7 +678,7 @@ At step 4 the node checks everything itself. No step trusts a peer's height, ser
 | OPEN-4 | Short-ID function | SHA3-256 | A benchmark with a full mempool |
 | OPEN-5 | Early sending of missing transactions | Coinbase only | #504, then a comparison |
 | OPEN-6 | Largest relayed transaction | 262,144 bytes | A maintainer decision with OPEN-7 |
-| OPEN-7 | Mempool policy | Not specified | Its own document, in slice N4 |
+| OPEN-7 | Mempool policy | [Its own document](./mempool.md) | Testnet measurements, listed there |
 | OPEN-8 | Set reconciliation | None | Measured testnet traffic |
 | OPEN-9 | Transaction origin privacy | Random delays | A privacy comparison on a simulator |
 | OPEN-10 | Tor and I2P addresses | Not supported | A maintainer decision |

@@ -5,11 +5,12 @@ use core_types::codec::{Block, Wire};
 use core_types::u256::U256;
 use core_types::Hash32;
 use devnet::genesis::{genesis_block, GENESIS_ID};
-use devnet::rules::{regtest, StandInSpending};
+use devnet::rules::regtest;
 use node::chain::ChainStore;
 use node::fs::DirFs;
 use node::index::MemoryIndex;
-use node::rules::{signature_valid, Rules};
+use node::rules::Rules;
+use node::spending::Spending;
 use node_rpc::client::call;
 use node_rpc::hex::Hex;
 use node_rpc::jsonrpc::{result, Params, RpcError, Service};
@@ -46,7 +47,7 @@ impl Drop for Dir {
     }
 }
 
-type TestNode = Node<DirFs, MemoryIndex, Rules<StandInSpending>>;
+type TestNode = Node<DirFs, MemoryIndex, Rules<Spending>>;
 
 /// What a method answers instead of the truth: a result, or an error code and message.
 type Fault = (&'static str, Result<Value, (i32, &'static str)>);
@@ -80,7 +81,7 @@ fn serve<S: Service + Send + 'static>(service: Arc<S>) -> SocketAddr {
 fn new_node(dir: &Path) -> TestNode {
     std::fs::create_dir(dir).unwrap();
     let fs = DirFs::open(dir).unwrap();
-    let (index, rules) = (MemoryIndex::default(), regtest(signature_valid));
+    let (index, rules) = (MemoryIndex::default(), regtest(Spending::REAL));
     let genesis = genesis_block().unwrap();
     let store = ChainStore::open(fs, 1 << 24, index, rules, GENESIS_ID, &genesis).unwrap();
     Node::new("regtest", GENESIS_ID, store, || 1_798_070_400)
