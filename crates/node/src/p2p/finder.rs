@@ -26,17 +26,28 @@ use std::time::Duration;
 /// Operators of seeds that a node stays connected to during its first sync.
 pub const SEED_OPERATORS: usize = 3;
 /// How long the first sync goes on after the first answer to a `getheaders`, if seeds of fewer
-/// operators than that have answered one. Each seed is tried twice in this time.
-pub const SEEDS_WAIT: Duration = Duration::from_secs(15 * 60);
+/// operators than that have answered one. Each seed is tried twice in this time, so it is longer
+/// than [`RETRY_AFTER`] and [`RETRY_WITHIN`] together.
+pub const SEEDS_WAIT: Duration = Duration::from_secs(33 * 60);
 /// Age of the newest block at which the node asks somebody else.
 pub const NO_BLOCK_FOR: Duration = Duration::from_secs(30 * 60);
 /// Each node adds a random part of this. Otherwise all of them would ask the seeds in the same
 /// second.
 pub const NO_BLOCK_WITHIN: Duration = Duration::from_secs(2 * 60);
-/// Shortest time between two attempts to reach one address, and between the end of one temporary
-/// connection and the start of the next.
-pub const RETRY_AFTER: Duration = Duration::from_secs(10 * 60);
-/// After [`RETRY_AFTER`], the next temporary connection starts at a random second within this time,
+/// Shortest time between two attempts to reach one address. By then the other node has nearly
+/// forgotten the last one, so this node does not count there as somebody who comes often
+/// (`docs/p2p-wire.md` §11.3).
+pub const RETRY_AFTER: Duration = Duration::from_secs(16 * 60);
+/// After [`RETRY_AFTER`], the address may be tried again at a random second within this time.
+/// Whoever had the last connection closed must not know when to do it again.
+pub const RETRY_WITHIN: Duration = Duration::from_secs(16 * 60);
+/// Time until the next attempt if nobody answered and no other outbound peer is connected. Then this
+/// node's own line may be down, for example when it starts before its network does. This must be
+/// shorter than [`super::sync::ALONE_FOR`], when the node stops waiting for its own peers.
+pub const RETRY_ALONE: Duration = Duration::from_secs(60);
+/// Shortest time between the end of one temporary connection and the start of the next.
+pub const CHECK_AFTER: Duration = Duration::from_secs(10 * 60);
+/// After [`CHECK_AFTER`], the next temporary connection starts at a random second within this time,
 /// also while blocks arrive. That makes one an hour on average.
 pub const CHECK_WITHIN: Duration = Duration::from_secs(100 * 60);
 /// Longest life of a temporary connection.
@@ -123,6 +134,12 @@ struct Conn {
     announced: Option<Duration>,
 }
 
+struct Tried {
+    last: Duration,
+    /// When it may be tried again.
+    again: Duration,
+}
+
 /// The answer to `getaddr`.
 struct Sample {
     made: Duration,
@@ -137,8 +154,8 @@ pub struct Finder {
     conns: BTreeMap<PeerId, Conn>,
     /// Block-only peers of the last run that were not tried yet.
     saved: Vec<SocketAddr>,
-    /// When each address was last tried, for [`RETRY_AFTER`]. [`MAX_DIALS`] bounds its size.
-    tried: HashMap<SocketAddr, Duration>,
+    /// The addresses that must not be tried again yet. [`MAX_DIALS`] bounds their number.
+    tried: HashMap<SocketAddr, Tried>,
     passed_on: PassedOn,
     sample: Option<Sample>,
     own: Vec<SocketAddr>,
@@ -220,8 +237,7 @@ impl Finder {
         if let Some((own, _)) = &mut config.own {
             *own = canonical(own.ip(), own.port());
         }
-        let spread = rng.below(NO_BLOCK_WITHIN.as_secs() as usize);
-        let no_block_for = NO_BLOCK_FOR + Duration::from_secs(spread as u64);
+        let no_block_for = NO_BLOCK_FOR + rng.within(NO_BLOCK_WITHIN);
         Finder {
             own: config.own.iter().map(|(addr, _)| *addr).collect(),
             config,
@@ -316,11 +332,11 @@ impl Finder {
         now: Now,
         connect: impl FnOnce(SocketAddr, Outbound) -> Option<PeerId>,
     ) -> bool {
-        self.tried.retain(|_, at| now.mono < *at + RETRY_AFTER);
+        self.tried.retain(|_, tried| now.mono < tried.again);
         let recent = self
             .tried
             .values()
-            .filter(|at| now.mono < **at + DIAL_WINDOW);
+            .filter(|tried| now.mono < tried.last + DIAL_WINDOW);
         if recent.count() >= MAX_DIALS {
             return false;
         }
@@ -330,7 +346,11 @@ impl Finder {
         let Some(id) = connect(addr, kind) else {
             return false;
         };
-        self.tried.insert(addr, now.mono);
+        let tried = Tried {
+            last: now.mono,
+            again: now.mono + RETRY_AFTER + self.rng.within(RETRY_WITHIN),
+        };
+        self.tried.insert(addr, tried);
         let mut conn = Conn::new(addr, Some(kind), now);
         conn.was_saved = self.saved.contains(&addr);
         self.saved.retain(|a| *a != addr);
@@ -350,7 +370,7 @@ impl Finder {
             && self.open(Outbound::Temporary) < MAX_TEMPORARY
             && self
                 .last_check
-                .is_none_or(|at| now.mono >= at + RETRY_AFTER)
+                .is_none_or(|at| now.mono >= at + CHECK_AFTER)
         {
             // A seed is allowed here even if an outbound peer is in its address group. Otherwise
             // hostile peers next to the seeds could prevent this check.
@@ -527,6 +547,15 @@ impl Finder {
         }
     }
 
+    /// Nobody answered this attempt. Call it before [`Finder::closed`].
+    pub fn unreachable(&mut self, id: PeerId) {
+        let alone = !self.conns.values().any(|c| c.kind.is_some() && c.ready);
+        let addr = self.conns.get(&id).filter(|_| alone).map(|c| c.addr);
+        if let Some(tried) = addr.and_then(|addr| self.tried.get_mut(&addr)) {
+            tried.again = tried.last + RETRY_ALONE;
+        }
+    }
+
     /// A connection has ended, or an attempt to open one has failed.
     pub fn closed(&mut self, id: PeerId, now: Now) {
         let Some(conn) = self.conns.remove(&id) else {
@@ -675,8 +704,8 @@ impl Finder {
         self.check_at = if self.config.seeds.iter().any(|s| s.addr == *addr) {
             next_check(&mut self.rng, now)
         } else {
-            // It may belong to those who hide blocks, so a seed is tried again soon.
-            now.mono + RETRY_AFTER
+            // It may belong to those who hide blocks, so the next check comes soon.
+            now.mono + CHECK_AFTER
         };
     }
 
@@ -889,8 +918,7 @@ impl Conn {
 /// When to open the next temporary connection while blocks arrive. Peers must not be able to guess
 /// it.
 fn next_check(rng: &mut Rng, now: Now) -> Duration {
-    let seconds = rng.below(CHECK_WITHIN.as_secs() as usize);
-    now.mono + RETRY_AFTER + Duration::from_secs(seconds as u64)
+    now.mono + CHECK_AFTER + rng.within(CHECK_WITHIN)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -1023,6 +1051,11 @@ impl Rng {
     /// A number below `n`, which is not 0. The bias is below 2⁻⁴⁰ for the sizes used here.
     fn below(&mut self, n: usize) -> usize {
         (self.draw() % n as u64) as usize
+    }
+
+    /// A whole number of seconds below this time.
+    fn within(&mut self, time: Duration) -> Duration {
+        Duration::from_secs(self.below(time.as_secs() as usize) as u64)
     }
 
     fn choose<T: Copy>(&mut self, from: &[T]) -> Option<T> {

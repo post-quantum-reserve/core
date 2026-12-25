@@ -196,3 +196,36 @@ import ConsensusRules
 #print axioms ConsensusRules.Spend.one_burn_nonvacuous
 #print axioms ConsensusRules.Spend.burn_bytes_nonvacuous
 #print axioms ConsensusRules.Spend.maturity_nonvacuous
+-- ValidBlockSpec
+#print axioms ConsensusRules.ValidBlock.block_exact
+#print axioms ConsensusRules.ValidBlock.genesis_exact
+#print axioms ConsensusRules.ValidBlock.chain_steps
+#print axioms ConsensusRules.ValidBlock.chain_parts
+#print axioms ConsensusRules.ValidBlock.chain_supply
+#print axioms ConsensusRules.ValidBlock.block_limits
+#print axioms ConsensusRules.ValidBlock.best_chain
+#print axioms ConsensusRules.ValidBlock.reorg
+-- ValidBlockSpec non-vacuity (L-261216-qzii)
+#print axioms ConsensusRules.ValidBlock.genesis_without_pow
+#print axioms ConsensusRules.ValidBlock.faultyBlock_none
+#print axioms ConsensusRules.ValidBlock.block_exact_unique
+#print axioms ConsensusRules.ValidBlock.block_rows_expected
+#print axioms ConsensusRules.ValidBlock.rows_mined
+#print axioms ConsensusRules.ValidBlock.block_faults_differ
+#print axioms ConsensusRules.ValidBlock.every_block_fault_caught
+#print axioms ConsensusRules.ValidBlock.block_exact_nonvacuous
+#print axioms ConsensusRules.ValidBlock.faultyGenesis_none
+#print axioms ConsensusRules.ValidBlock.genesis_exact_unique
+#print axioms ConsensusRules.ValidBlock.genesis_rows_expected
+#print axioms ConsensusRules.ValidBlock.genesis_faults_differ
+#print axioms ConsensusRules.ValidBlock.every_genesis_fault_caught
+#print axioms ConsensusRules.ValidBlock.genesis_exact_nonvacuous
+#print axioms ConsensusRules.ValidBlock.chain_rows_expected
+#print axioms ConsensusRules.ValidBlock.chain_steps_unique
+#print axioms ConsensusRules.ValidBlock.chain_steps_nonvacuous
+#print axioms ConsensusRules.ValidBlock.chain_parts_nonvacuous
+#print axioms ConsensusRules.ValidBlock.chain_supply_nonvacuous
+#print axioms ConsensusRules.ValidBlock.block_limits_nonvacuous
+#print axioms ConsensusRules.ValidBlock.best_chain_nonvacuous
+#print axioms ConsensusRules.ValidBlock.reorg_nonvacuous
+#print axioms ConsensusRules.ValidBlock.Vectors.toyHash_eq

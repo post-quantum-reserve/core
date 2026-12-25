@@ -205,6 +205,33 @@ fn a_restored_wallet_finds_its_coins_and_pays() {
         let payment = ["send", &restored, &to, amount, "--fee", "0.0002"];
         at(node, &[&payment[..], options].concat(), "yes\n")
     };
+    // A node that asks for 5,000 gets five times the lowest fee, and more than 100 times nothing.
+    let asks = |rate: u64| {
+        let faults = vec![("getfeerate", Ok(json!({ "rate": rate }))), REFUSES];
+        let node = serve(Arc::new(Faulty(service.clone(), faults)));
+        let file = dir.file(&format!("rate-{rate}"));
+        let args = ["send", &restored, &to, "10", "--out", &file, "--yes"];
+        let mut output = Vec::new();
+        let port = node.port().to_string();
+        let args = [&args[..], &["--port", &port]].concat();
+        let args: Vec<_> = args.into_iter().map(str::to_owned).collect();
+        let error = wallet_online::run(&args, &mut &b""[..], &mut output).unwrap_err();
+        (
+            String::from_utf8(output).unwrap(),
+            error,
+            Path::new(&file).exists(),
+        )
+    };
+    for (rate, fee) in [(5_000, "0.00084500"), (100_000, "0.01690000")] {
+        let (output, _, _) = asks(rate);
+        assert!(output.contains(&format!("Fee      {fee} PQR")), "{output}");
+    }
+    let (output, error, signed) = asks(100_001);
+    assert!(output.is_empty() && !signed, "{output}");
+    assert!(
+        error.contains("more than 100 times the lowest fee"),
+        "{error}"
+    );
     // The first try waits when the next one takes its place, and pays the default fee: 16,900 for
     // two inputs and two outputs. The next one pays for both.
     let early = dir.file("early");

@@ -96,6 +96,10 @@ Gives `transactions`, the ones that wait for a block, parents before children. A
 
 One answer holds about 2 MB. If there are more, `next` is a number, and passing it as `after` gives the rest. Otherwise it is `null`. Without `after` the answer starts at the beginning. Each answer also names the `tip`, a block ID. If it changes from one answer to the next, start again.
 
+### `getfeerate {blocks}`
+
+Gives `rate`, the least that a payment has to pay to be mined within this many blocks, in atoms for 1,000 units of weight. It assumes that nothing better comes and that all miners have the same transactions, so it is no promise. If the waiting transactions leave room, it is the lowest rate that the node accepts.
+
 ### `getblock {height}`
 
 Gives the `id` and the `block` at this height of the active chain, or `null` above the tip.

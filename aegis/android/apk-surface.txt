@@ -20,6 +20,7 @@ manifest manifest/uses-permission name="android.permission.CAMERA"
 manifest manifest/uses-permission name="android.permission.USE_BIOMETRIC"
 manifest manifest/uses-permission name="android.permission.POST_NOTIFICATIONS"
 manifest manifest/uses-permission name="android.permission.RECEIVE_BOOT_COMPLETED"
+manifest manifest/uses-permission name="android.permission.HIDE_OVERLAY_WINDOWS"
 manifest manifest/uses-feature name="android.hardware.camera.any" required=true
 manifest manifest/uses-feature name="android.hardware.usb.host" required=false
 manifest manifest/application theme=@0x01030238 label="Aegis" icon=@0x01080093 allowBackup=false extractNativeLibs=false fullBackupContent=false dataExtractionRules=@0x7f010000
@@ -47,7 +48,6 @@ res/4j.xml data-extraction-rules/device-transfer/exclude domain="external"
 class android.app.Activity
 class android.app.AlarmManager
 class android.app.AlertDialog
-class android.app.AlertDialog$Builder
 class android.app.Notification
 class android.app.Notification$Action
 class android.app.Notification$Action$Builder
@@ -71,6 +71,7 @@ class android.content.res.Resources
 class android.graphics.Bitmap
 class android.graphics.Bitmap$Config
 class android.graphics.Color
+class android.graphics.Insets
 class android.graphics.SurfaceTexture
 class android.graphics.Typeface
 class android.graphics.drawable.Drawable
@@ -123,22 +124,26 @@ class android.util.AtomicFile
 class android.util.Base64
 class android.util.DisplayMetrics
 class android.util.Size
+class android.view.MotionEvent
 class android.view.Surface
 class android.view.TextureView
 class android.view.TextureView$SurfaceTextureListener
 class android.view.View
 class android.view.View$OnClickListener
+class android.view.ViewGroup
 class android.view.ViewGroup$LayoutParams
 class android.view.Window
+class android.view.WindowInsets
+class android.view.WindowInsets$Type
 class android.widget.Button
 class android.widget.CheckBox
 class android.widget.EditText
+class android.widget.FrameLayout$LayoutParams
 class android.widget.ImageView
 class android.widget.LinearLayout
 class android.widget.LinearLayout$LayoutParams
 class android.widget.ScrollView
 class android.widget.TextView
-class android.widget.Toast
 class dalvik.annotation.AnnotationDefault
 class dalvik.annotation.EnclosingClass
 class dalvik.annotation.EnclosingMethod
@@ -194,6 +199,7 @@ class javax.net.ssl.KeyManager
 class javax.net.ssl.SSLContext
 class javax.net.ssl.SSLException
 class javax.net.ssl.SSLParameters
+class javax.net.ssl.SSLPeerUnverifiedException
 class javax.net.ssl.SSLSocket
 class javax.net.ssl.SSLSocketFactory
 class javax.net.ssl.TrustManager
@@ -202,6 +208,7 @@ class org.json.JSONArray
 class org.json.JSONException
 class org.json.JSONObject
 method android.app.Activity.<init>
+method android.app.Activity.dispatchTouchEvent
 method android.app.Activity.onActivityResult
 method android.app.Activity.onBackPressed
 method android.app.Activity.onCreate
@@ -222,11 +229,11 @@ method android.system.Os.close
 method android.system.Os.fsync
 method android.system.Os.open
 method inherited.checkSelfPermission
-method inherited.getApplicationContext
 method inherited.getApplicationInfo
 method inherited.getContentResolver
 method inherited.getLastNonConfigurationInstance
 method inherited.getMainExecutor
+method inherited.getPackageName
 method inherited.getSystemService
 method inherited.getWindow
 method inherited.hashCode
@@ -235,7 +242,11 @@ method inherited.isDestroyed
 method inherited.isFinishing
 method inherited.ordinal
 method inherited.requestPermissions
+method inherited.setButton
 method inherited.setContentView
+method inherited.setMessage
+method inherited.setTitle
+method inherited.show
 method inherited.startActivity
 method inherited.startActivityForResult
 method java.lang.Class.forName
@@ -399,6 +410,7 @@ uses kotlin.time java.lang.System.nanoTime
 uses kotlin.uuid java.security.SecureRandom
 uses org.continuon.aegis android.app.Activity
 uses org.continuon.aegis android.app.Activity.<init>
+uses org.continuon.aegis android.app.Activity.dispatchTouchEvent
 uses org.continuon.aegis android.app.Activity.onActivityResult
 uses org.continuon.aegis android.app.Activity.onBackPressed
 uses org.continuon.aegis android.app.Activity.onCreate
@@ -407,7 +419,7 @@ uses org.continuon.aegis android.app.Activity.onPause
 uses org.continuon.aegis android.app.Activity.onRequestPermissionsResult
 uses org.continuon.aegis android.app.Activity.onResume
 uses org.continuon.aegis android.app.AlarmManager
-uses org.continuon.aegis android.app.AlertDialog$Builder
+uses org.continuon.aegis android.app.AlertDialog
 uses org.continuon.aegis android.app.Notification$Action$Builder
 uses org.continuon.aegis android.app.Notification$BigTextStyle
 uses org.continuon.aegis android.app.Notification$Builder
@@ -436,6 +448,7 @@ uses org.continuon.aegis android.content.res.Resources
 uses org.continuon.aegis android.graphics.Bitmap
 uses org.continuon.aegis android.graphics.Bitmap$Config
 uses org.continuon.aegis android.graphics.Color
+uses org.continuon.aegis android.graphics.Insets
 uses org.continuon.aegis android.graphics.SurfaceTexture
 uses org.continuon.aegis android.graphics.Typeface
 uses org.continuon.aegis android.hardware.biometrics.BiometricPrompt
@@ -480,22 +493,26 @@ uses org.continuon.aegis android.util.AtomicFile
 uses org.continuon.aegis android.util.Base64
 uses org.continuon.aegis android.util.DisplayMetrics
 uses org.continuon.aegis android.util.Size
+uses org.continuon.aegis android.view.MotionEvent
 uses org.continuon.aegis android.view.Surface
 uses org.continuon.aegis android.view.TextureView
 uses org.continuon.aegis android.view.TextureView$SurfaceTextureListener
 uses org.continuon.aegis android.view.View
 uses org.continuon.aegis android.view.View$OnClickListener
+uses org.continuon.aegis android.view.ViewGroup
 uses org.continuon.aegis android.view.ViewGroup$LayoutParams
 uses org.continuon.aegis android.view.Window
+uses org.continuon.aegis android.view.WindowInsets
+uses org.continuon.aegis android.view.WindowInsets$Type
 uses org.continuon.aegis android.widget.Button
 uses org.continuon.aegis android.widget.CheckBox
 uses org.continuon.aegis android.widget.EditText
+uses org.continuon.aegis android.widget.FrameLayout$LayoutParams
 uses org.continuon.aegis android.widget.ImageView
 uses org.continuon.aegis android.widget.LinearLayout
 uses org.continuon.aegis android.widget.LinearLayout$LayoutParams
 uses org.continuon.aegis android.widget.ScrollView
 uses org.continuon.aegis android.widget.TextView
-uses org.continuon.aegis android.widget.Toast
 uses org.continuon.aegis java.lang.Class.getSimpleName
 uses org.continuon.aegis java.lang.System.currentTimeMillis
 uses org.continuon.aegis java.lang.System.loadLibrary
@@ -522,7 +539,9 @@ uses org.continuon.aegis javax.crypto.SecretKey
 uses org.continuon.aegis javax.crypto.spec.GCMParameterSpec
 uses org.continuon.aegis javax.crypto.spec.SecretKeySpec
 uses org.continuon.aegis javax.net.ssl.SSLContext
+uses org.continuon.aegis javax.net.ssl.SSLException
 uses org.continuon.aegis javax.net.ssl.SSLParameters
+uses org.continuon.aegis javax.net.ssl.SSLPeerUnverifiedException
 uses org.continuon.aegis javax.net.ssl.SSLSocket
 uses org.continuon.aegis javax.net.ssl.SSLSocketFactory
 uses org.continuon.aegis javax.net.ssl.TrustManager
