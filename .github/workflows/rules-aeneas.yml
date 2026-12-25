@@ -38,7 +38,8 @@ jobs:
           # parent is what it lands on. If the comparison itself fails, the proofs run.
           if [ "$GITHUB_EVENT_NAME" != workflow_dispatch ] && git diff --quiet HEAD^1 HEAD -- \
             crates/core-types lean verification Cargo.toml Cargo.lock \
-            ':(glob)**/.cargo/**' ':(glob)**/rust-toolchain*' .github/workflows/rules-aeneas.yml
+            ':(glob)**/.cargo' ':(glob)**/.cargo/**' ':(glob)**/rust-toolchain*' \
+            ':(glob)**/.gitattributes' .github/workflows/rules-aeneas.yml
           then
             echo "::notice::No input of the rule code proofs changed, so they were not run again."
             echo "changed=false" >> "$GITHUB_OUTPUT"

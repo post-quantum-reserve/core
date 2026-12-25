@@ -22,7 +22,7 @@ trap 'rm -rf "$tmp"' EXIT
 echo "=== Checking what the tools will read ==="
 # None of these files is G1-locked, so refuse here what could make this check prove something else.
 python3 -I - "$here" "$tmp/modules" <<'PY'
-import json, re, subprocess, sys
+import json, os, re, subprocess, sys
 from pathlib import Path
 
 here, modules = map(Path, sys.argv[1:])
@@ -38,6 +38,14 @@ for folder in crate, crate.parent, root:
     for name in ".cargo", "rust-toolchain", "rust-toolchain.toml":
         if (folder / name).exists() or (folder / name).is_symlink():
             refuse(f"{folder / name} can change what is translated")
+# The job runs only when a file in these folders changes, so none may be a link to a file elsewhere.
+for folder in crate, root / "lean", here:
+    for path, dirs, files in os.walk(folder):
+        for name in dirs + files:
+            if name != ".lake" and os.path.islink(os.path.join(path, name)):
+                refuse(f"{path}/{name} is a link, so a change to its target would not be checked")
+        if ".lake" in dirs:
+            dirs.remove(".lake")
 metadata = subprocess.run(["cargo", "metadata", "--no-deps", "--locked", "--format-version=1"],
                           cwd=crate, check=True, stdout=subprocess.PIPE).stdout
 package = next(p for p in json.loads(metadata)["packages"]
@@ -65,6 +73,18 @@ for path in (here / "RulesAeneas").rglob("*.lean"):
 # Generated.lean is not locked. It is compared with a new translation before anything is built.
 generated = here / "RulesAeneas" / "Generated.lean"
 
+def imported(path, text):
+    """Every name that Lean or Lake can read as an import, and more. Lake needs no space after a
+    keyword, so it reads `importallX` as an import of X. Comments are not left out either."""
+    for word in re.finditer("import", text):
+        rest = text[word.end():].lstrip()
+        for rest in [rest, rest[3:].lstrip()] if rest.startswith("all") else [rest]:
+            name = re.match(r"[\w.'!?]*", rest)[0]
+            after = rest[len(name):]
+            if after.startswith("«") or not name and after.startswith(("--", "/-")):
+                refuse(f"{path}: write a space and a plain name after import, not {rest.split()[0]}")
+            yield name.strip(".")
+
 def locked(path):
     return path.name.endswith("Spec.lean") or path.name == "Axioms.lean" and path.parent in folders
 
@@ -80,13 +100,7 @@ while todo:
     found = runs_code.search(text)
     if found and not locked(path) and path != generated:
         refuse(f"{path} may not run code while it is built, so do not use this word: {found[0]}")
-    # Lean also reads import/- -/Module and import«Module», so allow only a space and a plain name.
-    odd = re.search(r"\bimport\b(?![\s.])\S*", text)
-    if odd and not locked(path):
-        refuse(f"{path}: write a space and a plain name after import, not {odd[0]}")
-    for module in re.findall(r"\bimport\s+(?:all\s+)?(\S+)", text):
-        if not re.fullmatch(r"[\w.]+", module):
-            refuse(f"{path}: write a space and a plain name after import, not {module}")
+    for module in imported(path, text):
         for file in (f / (module.replace(".", "/") + ".lean") for f in folders):
             if file.is_file():
                 todo.append(file)
@@ -154,7 +168,13 @@ export MATHLIB_NO_CACHE_ON_UPDATE=1
 # Aeneas's lakefile builds differently when CI is set. Always set it, so every machine does the same.
 export CI=true
 lake build --no-cache
-lake exe axioms
+lake exe axioms "$tmp/used"
+# The list of modules comes from reading text, so compare it with the modules that Lean really loaded.
+grep -qx RulesAeneas "$tmp/used"
+if missed=$(grep -vxF -e RulesAeneas -f "$tmp/modules" "$tmp/used"); then
+  echo "error: the proofs use a module that the first check did not see:" $missed >&2
+  exit 1
+fi
 
 echo "=== Checking the proofs again ==="
 # A Lean file can run code while it compiles, and that code can add a theorem without a valid proof.

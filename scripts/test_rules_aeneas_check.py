@@ -35,6 +35,7 @@ mkdir "$2" && cp "$GENERATED" "$2/Generated.lean"
 """
 LAKE = """#!/usr/bin/env bash
 echo "$*" >> "$LAKE_LOG"
+[ "$2" != axioms ] || echo "$USED" > "$3"
 """
 
 
@@ -61,6 +62,7 @@ class Check(unittest.TestCase):
             path.chmod(0o755)
         self.log = self.tmp / "lake.log"
         self.env = dict(os.environ, PATH=f"{tools}:{os.environ['PATH']}", LAKE_LOG=str(self.log),
+                        USED="RulesAeneas\nRulesAeneas.Proofs\nWireCodec.CodecProofs",
                         GENERATED=str(REPO_ROOT / PACKAGE / "RulesAeneas" / "Generated.lean"))
 
     def write(self, path: str, text: str, append: bool = False) -> None:
@@ -98,6 +100,13 @@ class Check(unittest.TestCase):
         self.assertIn("WireCodec.CodecProofs", checked)
         self.assertNotIn("RulesAeneas", checked)
 
+    def test_the_proofs_use_no_module_that_the_scan_missed(self) -> None:
+        self.env["USED"] += "\nWireCodec.Hidden"
+        result = self.check()
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("did not see: WireCodec.Hidden\n", result.stdout)
+        self.assertNotIn("leanchecker", self.log.read_text(encoding="utf-8"))
+
     def test_a_drift_of_the_translation_is_refused(self) -> None:
         self.refused(f"{PACKAGE}/RulesAeneas/Generated.lean", "\n-- edited\n", "out of date", append=True)
 
@@ -111,6 +120,20 @@ class Check(unittest.TestCase):
         self.refused(f"{CRATE}/Cargo.toml", '[package.metadata.charon.rustc]\nflags = ["--cfg", "proved"]\n',
                      "metadata", append=True)
         self.refused(f"{CRATE}/Cargo.toml", '[dependencies]\nserde = "1"\n', "['serde']", append=True)
+
+    def test_no_input_is_a_link(self) -> None:
+        # The job is skipped when only the target of a link changes.
+        self.write("docs/x", "")
+        for folder in [f"{CRATE}/src", "lean/wire-codec/WireCodec", f"{PACKAGE}/RulesAeneas"]:
+            link = self.repo / folder / "x"
+            for target in [self.repo / "docs/x", self.repo / "docs"]:
+                link.symlink_to(target)
+                with self.subTest(folder=folder, target=target.name):
+                    result = self.check()
+                    self.assertEqual(result.returncode, 1, result.stdout)
+                    self.assertIn("is a link", result.stdout)
+                link.unlink()
+        self.assertFalse(self.log.exists(), "Lean ran on a refused change")
 
     def test_the_source_may_not_ask_how_it_is_compiled(self) -> None:
         self.assertEqual(self.check().returncode, 0)
@@ -145,9 +168,14 @@ class Check(unittest.TestCase):
         self.refused(f"{PACKAGE}/RulesAeneas/New.lean", "#eval 1\n", "may not run code")
         self.refused("lean/wire-codec/WireCodec/CodecProofs.lean", "#eval 1\n", "may not run code", append=True)
         self.write("lean/wire-codec/Unused.lean", "#eval 1\n")
-        self.refused(proofs, "import Unused\n", "may not run code", append=True)
+        # Lake reads some of these where Lean does not. It then still builds the file that they name.
+        for code in ["import Unused\n", "-- import\nimport Unused\n", "/- import all -/ import Unused\n",
+                     "import\n  Unused\n", "importUnused\n", "publicimport Unused\n",
+                     "import all Unused\n", "import allUnused\n", "importall Unused\n"]:
+            self.refused(proofs, code, "may not run code", append=True)
         for code in ["import «Unused»\n", "import /- -/ Unused\n", "import/- -/Unused\n",
-                     "import--\nUnused\n", "import«Unused»\n"]:
+                     "import--\nUnused\n", "import«Unused»\n",
+                     "import all «Unused»\n", "import all/- -/Unused\n", "import Unused.«A»\n"]:
             self.refused(proofs, code, "write a space and a plain name", append=True)
 
     def test_every_module_can_be_checked_again_by_its_name(self) -> None:

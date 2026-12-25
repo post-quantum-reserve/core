@@ -3,7 +3,8 @@ import Lean
 /-!
 Audit of the proofs, in the style of `lean/monetary-invariants/Axioms.lean`: the compiled
 environment is read with `importModules`, never from the printed output of an elaborated file. Run
-`lake build` first.
+`lake build` first. With the name of a file, it writes there every module of this repository that the
+proofs use.
 
 This file and `RulesAeneas/RustSpec.lean` are G1-locked, so a statement cannot be weakened, or left
 out of this list, without a maintainer's approval.
@@ -80,9 +81,16 @@ def checkClaim (env : Environment) (c : Claim) : IO (List String) := do
       unless allowedAxioms.contains a do errors := s!"non-standard axiom {a}" :: errors
   return errors
 
-def main : IO UInt32 := do
+def main (args : List String) : IO UInt32 := do
   initSearchPath (← findSysroot)
   let env ← importModules #[{ module := `RulesAeneas }] {} 0
+  if let [file] := args then
+    let root ← IO.FS.realPath (".." / "..")
+    let ours ← env.header.moduleNames.filterM fun n => do
+      let path := (← IO.FS.realPath (← findOLean n)).components
+      let folder := path.take (path.length - n.components.length)
+      return root.components.isPrefixOf folder && !("/".intercalate folder).contains "/.lake/packages/"
+    IO.FS.writeFile file ("\n".intercalate (ours.toList.map toString) ++ "\n")
   let mut errors : List String := []
   for c in claims do errors := errors ++ (← checkClaim env c)
   -- Every statement must be proved, and nothing in this package may be assumed.

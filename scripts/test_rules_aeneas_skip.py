@@ -67,7 +67,7 @@ class SkipStep(unittest.TestCase):
         for path in [f"{s}/XSpec.lean" for s in specs] + [
             "crates/core-types/src/emission.rs", "crates/core-types/.cargo/config.toml",
             "crates/.cargo/config.toml", ".cargo/config.toml", "Cargo.toml", "Cargo.lock",
-            "rust-toolchain.toml", "verification/rules-aeneas/check.sh",
+            "rust-toolchain.toml", ".gitattributes", "crates/.gitattributes", "verification/rules-aeneas/check.sh",
             "verification/rules-aeneas/RulesAeneas/Generated.lean",
             ".github/workflows/rules-aeneas.yml",
         ]:
@@ -75,6 +75,18 @@ class SkipStep(unittest.TestCase):
                 self.commit(path, "changed")
                 self.assertTrue(self.proofs_run())
                 self.assertTrue(self.proofs_run("merge_group"))
+
+    def test_a_link_to_a_cargo_config_runs_the_proofs(self) -> None:
+        # Cargo follows the link, so this is a config for core-types. Git sees no .cargo folder.
+        for link, target in [(".cargo", "docs"), ("crates/.cargo", "../docs")]:
+            with self.subTest(link=link):
+                self.commit("docs/config.toml", f"# {link}")
+                self.assertFalse(self.proofs_run())
+                (self.repo / link).parent.mkdir(exist_ok=True)
+                (self.repo / link).symlink_to(target)
+                self.git("add", "-A")
+                self.git("commit", "-q", "-m", link)
+                self.assertTrue(self.proofs_run())
 
     def test_other_changes_skip_unless_started_by_hand(self) -> None:
         self.commit("docs/x.md", "changed")

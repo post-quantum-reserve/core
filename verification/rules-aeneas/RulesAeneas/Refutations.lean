@@ -6,7 +6,8 @@ import WireCodec.CodecProofs
 For each condition in `RustSpec.lean`, a wrong function that fails it. So no condition holds for
 every function, and the inputs it speaks about exist: a header that must be accepted, and a hash
 and leaves that meet the assumptions about them. `Axioms.lean` requires one refutation for each
-statement.
+statement. That one wrong function fails does not show that every other one does. For that, read the
+condition: it fixes the result for every input.
 -/
 
 open Aeneas Aeneas.Std Result
@@ -91,6 +92,15 @@ private theorem must_accept (x : WireCodec.BlockHeader) :
 theorem header_read_refuted :
     ¬ HeaderReadMatchesFor fun r => ok (.Err codec.CodecError.UnexpectedEnd, r) :=
   must_accept header
+
+/-- The rules refuse the empty input, so accepting every input is wrong too, whatever comes back. -/
+theorem header_read_must_refuse (v : codec.BlockHeader) :
+    ¬ HeaderReadMatchesFor fun r => ok (.Ok v, r) := fun h => by
+  obtain ⟨out, ho, hv⟩ := h ⟨Slice.new Std.U8⟩
+  obtain rfl := ok_inj ho
+  rw [show WireCodec.headerCodec.decode (bytes (Slice.new Std.U8).val) = none by decide] at hv
+  obtain ⟨_, _, hv⟩ := hv
+  cases hv
 
 /-- One leaf and a hash that always returns zeros: the rules give this a root. -/
 theorem merkle_root_refuted : ¬ MerkleRootMatchesFor fun _ _ _ _ => ok none := fun h => by
