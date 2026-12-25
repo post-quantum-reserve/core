@@ -14,7 +14,7 @@ use mining_pool::audit::{audit, chain_height, Report};
 use mining_pool::book::Rules;
 use mining_pool::job::{coinbase_weight, read_coinbase, with_payments, Work};
 use mining_pool::journal::parse;
-use mining_pool::ledger::{Entry, Fault, Ledger};
+use mining_pool::ledger::{Entry, Fault, Ledger, Mark};
 use mining_pool::miner::Miner;
 use mining_pool::pool::{AccountInfo, LogPage, Pool, PoolInfo, LOG_NAME, NOT_READY, SHARE_REFUSED};
 use mining_pool::share::{miner_id, nonce, share_target, tail, Tail};
@@ -588,10 +588,10 @@ fn the_auditor_finds_wrong_payments() {
         let work = net.pool.work(&[1; 32]).unwrap();
         let whole: Value = call(net.at, "getworkblock", json!({ "job": work.job })).unwrap();
         let block = decode(&whole);
-        let (mut paid, head) = read_coinbase(block.txs.as_slice()[0].base()).unwrap();
+        let (mut paid, mark) = read_coinbase(block.txs.as_slice()[0].base()).unwrap();
         assert_eq!(paid.len(), 3);
         change(&mut paid);
-        let block = with_payments(block, work.height, &head, &paid).unwrap();
+        let block = with_payments(block, work.height, &mark, &paid).unwrap();
         let mut bytes = block.encode();
         let target = work.check().unwrap().target;
         assert!(solve(&mut bytes, &target, 100_000));
@@ -674,7 +674,7 @@ fn wrong_jobs_are_noticed() {
     let whole: Value = call(net.at, "getworkblock", json!({ "job": work.job })).unwrap();
     let pay = |atoms| {
         let block = decode(&whole);
-        let block = with_payments(block, 1, &[0; 32], &[([1; 32], atoms)]);
+        let block = with_payments(block, 1, &NO_LOG, &[([1; 32], atoms)]);
         Work::of(0, 1, &block.unwrap()).unwrap().check()
     };
     assert!(pay(subsidy_at_height(1)).is_ok());
@@ -761,7 +761,7 @@ fn the_node_leaves_room_for_the_coinbase() {
         let mut payments = vec![([1; 32], reward + extra - (outputs - 1))];
         payments.extend((1..outputs).map(|_| ([2; 32], 1)));
         let block = decode(&largest["block"]);
-        with_payments(block, height, &[0; 32], &payments).unwrap()
+        with_payments(block, height, &NO_LOG, &payments).unwrap()
     };
     let valid = |block: &Block| -> bool {
         let params = json!({ "block": Hex(block.encode()) });
@@ -771,7 +771,7 @@ fn the_node_leaves_room_for_the_coinbase() {
     let good = with(1024, 0);
     assert!(valid(&good));
     assert!(!valid(&with(1024, 1)), "one atom too much");
-    assert_eq!(coinbase_weight(1024), 524_345);
+    assert_eq!(coinbase_weight(1024), 524_377);
     // The check stores nothing, and another tip makes the block useless.
     let params = json!({ "block": Hex(mine_alone(node).encode()) });
     let _: Value = call(node, "submitblock", params).unwrap();
@@ -802,6 +802,11 @@ fn nothing_new_is_no_new_job() {
     let again = Pool::open(&copy, net.node, RULES).unwrap();
     assert_eq!(again.work(&[1; 32]).unwrap(), next);
 }
+
+const NO_LOG: Mark = Mark {
+    log: [0; 32],
+    head: [0; 32],
+};
 
 const OPERATOR: Hash32 = [0xee; 32];
 
@@ -874,14 +879,14 @@ impl Forged {
     }
 }
 
-/// A block on the tip that pays everything to the operator and commits to `head`, with a nonce that
+/// A block on the tip that pays everything to the operator and has this `mark`, with a nonce that
 /// makes it valid, and its height.
-fn operators_block(node: SocketAddr, head: &Hash32) -> (Vec<u8>, u64) {
+fn operators_block(node: SocketAddr, mark: &Mark) -> (Vec<u8>, u64) {
     let params = json!({ "locking_digest": Hex(OPERATOR) });
     let template: Value = call(node, "getblocktemplate", params).unwrap();
     let height = template["height"].as_u64().unwrap();
     let paid = [(OPERATOR, subsidy_at_height(height))];
-    let block = with_payments(decode(&template["block"]), height, head, &paid).unwrap();
+    let block = with_payments(decode(&template["block"]), height, mark, &paid).unwrap();
     let mut bytes = block.encode();
     assert!(solve(&mut bytes, &common::target(&template), 100_000));
     (bytes, height)
@@ -894,7 +899,7 @@ fn jobs_pay_for_the_latest_work() {
     let mut miners: Vec<_> = (1..=3).map(|i| net.miner([i; 32], 3)).collect();
     net.mine(&mut miners, 3);
     let mut forged = Forged::new(net.log());
-    let first = *forged.ledger.head(0).unwrap();
+    let first = forged.ledger.mark(0).unwrap();
     let (block, height) = operators_block(net.node, &first);
     let entry = forged.entry(&Block::decode(&block).unwrap(), 0, height);
     assert_eq!(forged.ledger.apply(&entry), Err(Fault::BadJob));
@@ -909,15 +914,15 @@ fn a_job_has_the_height_of_its_block() {
     let mut miners: Vec<_> = (1..=3).map(|i| net.miner([i; 32], 3)).collect();
     net.mine(&mut miners, 3);
     let mut forged = Forged::new(net.log());
-    let head = *forged.ledger.head(forged.shares()).unwrap();
-    let (block, height) = operators_block(net.node, &head);
+    let mark = forged.ledger.mark(forged.shares()).unwrap();
+    let (block, height) = operators_block(net.node, &mark);
     let block = Block::decode(&block).unwrap();
     for off in [1, 5] {
         let entry = forged.entry(&block, forged.shares(), height + off);
         assert_eq!(forged.ledger.apply(&entry), Err(Fault::Payments));
 
         let paid = [(OPERATOR, subsidy_at_height(height + off))];
-        let block = with_payments(block.clone(), height + off, &head, &paid).unwrap();
+        let block = with_payments(block.clone(), height + off, &mark, &paid).unwrap();
         let mut forged = Forged::new(net.log());
         let job = forged.job(&block, forged.shares(), height + off);
         let fault = format!("job {job}: its block has another height");
@@ -936,12 +941,12 @@ fn work_for_the_operator_alone_does_not_count() {
     let mut forged = Forged::new(net.log());
     let mut own = net.miner(OPERATOR, 3);
     // With a coinbase of its own, the log cannot show the payments.
-    let (block, height) = operators_block(net.node, &[7; 32]);
+    let (block, height) = operators_block(net.node, &NO_LOG);
     let entry = forged.entry(&Block::decode(&block).unwrap(), forged.shares(), height);
     assert_eq!(forged.ledger.apply(&entry), Err(Fault::Payments));
     // With the pool's, everybody sees them.
-    let head = *forged.ledger.head(forged.shares()).unwrap();
-    let (block, height) = operators_block(net.node, &head);
+    let mark = forged.ledger.mark(forged.shares()).unwrap();
+    let (block, height) = operators_block(net.node, &mark);
     let block = Block::decode(&block).unwrap();
     let job = forged.job(&block, forged.shares(), height);
     let work = Work::of(job, height, &block).unwrap();
@@ -964,17 +969,17 @@ fn easy_work_does_not_count() {
         mine_and_send(net.node);
     }
     // Before the first share, a job may pay anybody.
-    let change = |block: Block, height: u64| {
-        let head = *Ledger::new(&GENESIS_ID, RULES).head(0).unwrap();
+    let change = |block: Block, height: u64, forged: &Forged| {
+        let mark = forged.ledger.mark(0).unwrap();
         let paid = [(OPERATOR, subsidy_at_height(height).max(1))];
-        with_payments(block, height, &head, &paid).unwrap()
+        with_payments(block, height, &mark, &paid).unwrap()
     };
     let audit_of = |height: u64, parent: Hash32| {
         let mut miner = net.miner(OPERATOR, 0);
         miner.work().unwrap();
         net.pool.refresh().unwrap();
         let mut forged = Forged::new(net.log());
-        let mut block = change(easy.clone(), height);
+        let mut block = change(easy.clone(), height, &forged);
         block.header.prev_hash = parent;
         let job = forged.job(&block, 0, height);
         let target = core_types::asert::expand(block.header.n_bits.get()).unwrap();
@@ -1003,7 +1008,7 @@ fn easy_work_does_not_count() {
     let mut forged = Forged::new(net.log());
     let highest = net.height() + 1;
     let jobs = [highest - 100, highest - 101].map(|height| {
-        let block = change(net.block(height), height);
+        let block = change(net.block(height), height, &forged);
         forged.job(&block, 0, height)
     });
     let old = format!("job {}: it is for an old block", jobs[1]);
@@ -1043,7 +1048,7 @@ fn two_faced(net: &Network, fails: bool) -> SocketAddr {
     let work = net.pool.work(&[2; 32]).unwrap();
     let whole: Value = call(net.at, "getworkblock", json!({ "job": work.job })).unwrap();
     let atoms = subsidy_at_height(work.height);
-    let block = with_payments(decode(&whole), work.height, &[0; 32], &[(OPERATOR, atoms)]);
+    let block = with_payments(decode(&whole), work.height, &NO_LOG, &[(OPERATOR, atoms)]);
     let hidden = Mutex::new(Work::of(work.job, work.height, &block.unwrap()));
     serve(Arc::new(TwoFaced {
         pool: net.at,
@@ -1229,4 +1234,77 @@ fn a_block_that_wins_late_counts() {
     let report = net.audit();
     assert_eq!(report.faults, [""; 0]);
     assert_eq!((report.blocks_found, report.blocks_active), (9, 9));
+}
+
+/// An operator does real work in its own pool, and gives each miner a pool that goes on from a copy
+/// of this log. Its work counts in each of them, and each log replays. But all blocks name the same
+/// log, so each miner finds the blocks of the others in the chain.
+#[test]
+fn copies_of_a_log_are_noticed() {
+    let net = network("forks");
+    net.mine(&mut [net.miner(OPERATOR, 3)], 2);
+    let log = std::fs::read(net.place.0.join("pool").join(LOG_NAME)).unwrap();
+    let start = net.height();
+    let mut pools = [1, 2].map(|i: u8| {
+        let place = net.place.0.join(format!("copy{i}"));
+        std::fs::create_dir(&place).unwrap();
+        std::fs::write(place.join(LOG_NAME), &log).unwrap();
+        let pool = Arc::new(Pool::open(&place, net.node, RULES).unwrap());
+        let miner = Miner::new(serve(pool.clone()), [i; 32], 3, [0; 7]);
+        (pool, miner)
+    });
+    for (pool, miner) in &mut pools {
+        pool.refresh().unwrap();
+        while miner.step().unwrap().block.is_none() {}
+    }
+    for ((_, miner), theirs) in pools.iter().zip([start + 2, start + 1]) {
+        let page: LogPage = call(miner.pool, "getlog", json!({ "from": 0 })).unwrap();
+        miner.check_log(&page.text).unwrap();
+        let report = audit_now(RULES, &page.text, net.node);
+        assert_eq!((report.not_in_log, report.faults), (vec![theirs], vec![]));
+    }
+    // A new pool with the same rules has another name.
+    let place = net.place.0.join("new");
+    let new = Arc::new(Pool::open(&place, net.node, RULES).unwrap());
+    let mut miner = Miner::new(serve(new), [1; 32], 3, [0; 7]);
+    while miner.step().unwrap().block.is_none() {}
+    assert_eq!(
+        audit_now(RULES, &String::from_utf8(log).unwrap(), net.node).not_in_log,
+        [start + 1, start + 2]
+    );
+}
+
+/// The audit looks for missing blocks from the height of the first job on.
+#[test]
+fn the_first_block_can_be_missing() {
+    let net = network("first");
+    let work = net.miner([1; 32], 3).work().unwrap();
+    let whole: Value = call(net.at, "getworkblock", json!({ "job": work.job })).unwrap();
+    let mut bytes = decode(&whole).encode();
+    assert!(solve(&mut bytes, &work.check().unwrap().target, 100_000));
+    let sent: Value = call(net.node, "submitblock", json!({ "block": Hex(&bytes) })).unwrap();
+    assert_eq!(sent["status"], "active");
+    let faults = net.audit().faults;
+    assert_eq!(faults, ["block 1: it is missing in the log"]);
+}
+
+/// Seconds after the genesis block, so that each block changes the difficulty.
+fn early() -> u64 {
+    static SECONDS: AtomicU64 = AtomicU64::new(1);
+    SECONDS.fetch_add(1, Ordering::SeqCst)
+}
+
+/// An auditor asks for the height, and then copies the log. The jobs on a block that came in
+/// between have the difficulty after that block.
+#[test]
+fn a_block_can_come_while_the_log_is_copied() {
+    let net = network_with("between", early);
+    let mut miners = [net.miner([1; 32], 3), net.miner([2; 32], 3)];
+    net.mine(&mut miners, 3);
+    let height = chain_height(net.node).unwrap();
+    net.mine(&mut miners, 1);
+    miners[0].step().unwrap();
+    let report = audit(RULES, &net.log(), net.node, height).unwrap();
+    assert_eq!((report.log_height, report.chain_height), (5, 3));
+    assert_eq!(report.faults, [""; 0]);
 }

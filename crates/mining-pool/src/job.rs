@@ -1,7 +1,7 @@
 //! The block to mine. The pool puts its payments into the node's template, and a miner checks what
 //! it is asked to work on.
 
-use crate::ledger::HeaderRest;
+use crate::ledger::{HeaderRest, Mark};
 use core_types::asert::expand;
 use core_types::codec::{
     tag, tx_merkle_root, txid, witness_commitment_root, wtxid, Amount, BaseTx, Block, BlockHeader,
@@ -17,21 +17,21 @@ use node::rules::sha3;
 use node_rpc::hex::Hex;
 use serde::{Deserialize, Serialize};
 
-/// The first bytes of every pool block's `miner_tag`. The log's head follows.
+/// The first bytes of every pool block's `miner_tag`. The log's ID and its head follow.
 pub const TAG_PREFIX: &[u8; 11] = b"pqr-pool/1 ";
 
-pub fn miner_tag(head: &Hash32) -> Vec<u8> {
-    [&TAG_PREFIX[..], head].concat()
+pub fn miner_tag(mark: &Mark) -> Vec<u8> {
+    [&TAG_PREFIX[..], &mark.log, &mark.head].concat()
 }
 
 /// Weight of a coinbase with `payees` outputs and a [`miner_tag`], or a little more: kind, height,
-/// tag, number of outputs and witness count take 57 bytes, and each output 41 and 471.
+/// tag, number of outputs and witness count take 89 bytes, and each output 41 and 471.
 pub fn coinbase_weight(payees: usize) -> u64 {
-    57 + 512 * payees as u64
+    89 + 512 * payees as u64
 }
 
 /// The only coinbase that a pool's block can have with these payments.
-fn coinbase(height: u64, head: &Hash32, payments: &[(Hash32, u64)]) -> Result<BaseTx, CodecError> {
+fn coinbase(height: u64, mark: &Mark, payments: &[(Hash32, u64)]) -> Result<BaseTx, CodecError> {
     let outputs = payments.iter().map(|(payee, atoms)| {
         Ok(TxOut::Spendable(Spendable {
             amount: Amount::new(*atoms)?,
@@ -40,7 +40,7 @@ fn coinbase(height: u64, head: &Hash32, payments: &[(Hash32, u64)]) -> Result<Ba
     });
     let coinbase = Coinbase::new(
         height,
-        BoundedVec::new(miner_tag(head))?,
+        BoundedVec::new(miner_tag(mark))?,
         BoundedVec::new(outputs.collect::<Result<_, _>>()?)?,
     )?;
     Ok(BaseTx::Coinbase(coinbase))
@@ -58,25 +58,25 @@ fn contains(header: &BlockHeader, coinbase: &BaseTx, transactions: u64, path: &[
         && sha3(tag::TX_ROOT, &counted) == header.tx_merkle_root
 }
 
-/// Whether a block with this header can pay nothing but `payments`, and commits to `head`.
+/// Whether a block with this header can pay nothing but `payments`, and has this `mark`.
 pub fn pays(
     header: &BlockHeader,
     height: u64,
-    head: &Hash32,
+    mark: &Mark,
     payments: &[(Hash32, u64)],
     (transactions, path): (u64, &[Hash32]),
 ) -> bool {
-    coinbase(height, head, payments).is_ok_and(|base| contains(header, &base, transactions, path))
+    coinbase(height, mark, payments).is_ok_and(|base| contains(header, &base, transactions, path))
 }
 
 /// The template's block with another coinbase.
 pub fn with_payments(
     mut block: Block,
     height: u64,
-    head: &Hash32,
+    mark: &Mark,
     payments: &[(Hash32, u64)],
 ) -> Result<Block, CodecError> {
-    let coinbase = coinbase(height, head, payments)?;
+    let coinbase = coinbase(height, mark, payments)?;
     let mut txs = block.txs.as_slice().to_vec();
     let first = txs.first_mut().ok_or(CodecError::CountOutOfRange)?;
     *first = Transaction::new(coinbase, BoundedVec::new(Vec::new())?)?;
@@ -109,21 +109,26 @@ pub struct Checked {
     pub header: BlockHeader,
     pub target: U256,
     pub payments: Vec<(Hash32, u64)>,
-    /// The head of the pool's log that the block commits to.
-    pub head: Hash32,
+    /// The state of the pool's log that the block commits to.
+    pub mark: Mark,
 }
 
-/// Payments and log head of a pool's coinbase, or `None` if it is not one.
-pub fn read_coinbase(base: &BaseTx) -> Option<(Vec<(Hash32, u64)>, Hash32)> {
+/// Payments and log of a pool's coinbase, or `None` if it is not one.
+pub fn read_coinbase(base: &BaseTx) -> Option<(Vec<(Hash32, u64)>, Mark)> {
     let BaseTx::Coinbase(coinbase) = base else {
         return None;
     };
-    let head = coinbase.miner_tag().strip_prefix(TAG_PREFIX)?;
+    let mark = coinbase.miner_tag().strip_prefix(TAG_PREFIX)?;
+    let (log, head) = mark.split_at_checked(32)?;
+    let mark = Mark {
+        log: log.try_into().ok()?,
+        head: head.try_into().ok()?,
+    };
     let payments = coinbase.outputs().iter().filter_map(|output| match output {
         TxOut::Spendable(output) => Some((output.locking_digest, output.amount.get())),
         TxOut::BurnData(_) => None,
     });
-    Some((payments.collect(), head.try_into().ok()?))
+    Some((payments.collect(), mark))
 }
 
 impl Work {
@@ -157,7 +162,7 @@ impl Work {
             return Err("the header does not contain this coinbase");
         }
 
-        let (payments, head) = read_coinbase(&base).ok_or("the coinbase is not a pool's")?;
+        let (payments, mark) = read_coinbase(&base).ok_or("the coinbase is not a pool's")?;
         if !matches!(&base, BaseTx::Coinbase(c) if c.block_height() == self.height) {
             return Err("the coinbase has another height");
         }
@@ -169,7 +174,7 @@ impl Work {
             header,
             target,
             payments,
-            head,
+            mark,
         })
     }
 }

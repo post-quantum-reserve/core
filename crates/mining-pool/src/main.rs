@@ -227,8 +227,9 @@ fn judge(log: &str, height: u64, port: u16, node: u16) -> Result<()> {
     }
     if !report.not_in_log.is_empty() {
         println!(
-            "Not in the log, but naming it: block(s) {:?}. The pool hides them, or somebody else \
-             copied its tag.",
+            "WARNING: {} block(s) in the chain name this log but are not in it: {:?}. The pool \
+             hides them, or shows other people another log, or somebody else copied its tag.",
+            report.not_in_log.len(),
             report.not_in_log
         );
     }
