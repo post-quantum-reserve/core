@@ -109,8 +109,10 @@ fn run(network: &NetworkConfig, dir: &str, port: u16) -> Result<()> {
         server.address()?
     );
     let node = Node::new("regtest", network.expected_genesis_id, store, now);
+    let waiting = Path::new(dir).join("waiting");
+    let node = node.keep_waiting_in(&waiting);
     server.serve(Arc::new(
-        node.keep_waiting_in(Path::new(dir).join("waiting"))?,
+        node.map_err(|e| format!("{}: {e}", waiting.display()))?,
     ))
 }
 

@@ -455,8 +455,8 @@ fn a_replacement_adds_the_old_fee() {
     assert_eq!(fee(&new, 200_000), 1_000 + 8_970);
 }
 
-/// An output that burns nothing weighs 10 units instead of 512. This payment pays 100 for each of its
-/// 8,468, so one with 8,970 has to pay that too.
+/// An output that burns, with 5 bytes, weighs 15 units instead of 512. This payment pays 100 for each
+/// of its 8,473, so one with 8,970 has to pay that too.
 #[test]
 fn a_burn_weighs_less_than_a_payment() {
     let wallet = regtest_wallet(GENESIS);
@@ -465,11 +465,11 @@ fn a_burn_weighs_less_than_a_payment() {
         let request = pay(&wallet, &found, &to([0; 32]), 100_000, fee, Shake128s, old);
         request.unwrap()
     };
-    let mut old = pay(Fee::Atoms(846_800), None).spend;
+    let mut old = pay(Fee::Atoms(847_300), None).spend;
     let mut outputs = old.outputs.as_slice().to_vec();
     outputs[1] = TxOut::BurnData(Burn {
-        amount: BurnAmount::new(2_000_000 - 100_000 - 846_800).unwrap(),
-        payload: list(vec![]),
+        amount: BurnAmount::new(2_000_000 - 100_000 - 847_300).unwrap(),
+        payload: list(vec![7; 5]),
     });
     old.outputs = list(outputs);
     let new = pay(LOWEST, Some(&old));

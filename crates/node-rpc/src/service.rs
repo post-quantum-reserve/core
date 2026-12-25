@@ -40,6 +40,8 @@ pub struct Node<F, I, R> {
 struct State<F, I, R> {
     store: ChainStore<F, I, R>,
     mempool: Mempool,
+    /// What the operator was last told about the file of waiting transactions.
+    told: Option<String>,
     /// Whether the full check has refused the last block with transactions.
     fault: bool,
 }
@@ -181,6 +183,7 @@ impl<F: ArchiveFs, I: UtxoIndex, R: TemplateRules> Node<F, I, R> {
             state: Mutex::new(State {
                 store,
                 mempool,
+                told: None,
                 fault: false,
             }),
         }
@@ -195,16 +198,30 @@ impl<F: ArchiveFs, I: UtxoIndex, R: TemplateRules> Node<F, I, R> {
     }
 
     fn state(&self) -> Result<MutexGuard<'_, State<F, I, R>>, RpcError> {
-        self.state.lock().map_err(|_| {
+        let mut state = self.state.lock().map_err(|_| {
             RpcError::new(
                 RpcError::INTERNAL,
                 "the node failed earlier and must be restarted",
             )
-        })
+        })?;
+        state.tell();
+        Ok(state)
     }
 }
 
 impl<F: ArchiveFs, I: UtxoIndex, R: TemplateRules> State<F, I, R> {
+    /// Tells the operator once if the file of waiting transactions could not be written during an
+    /// earlier call.
+    fn tell(&mut self) {
+        let failure = self.mempool.save_failure();
+        if failure != self.told.as_deref() {
+            if let Some(reason) = failure {
+                eprintln!("Waiting payments cannot be saved for a restart: {reason}");
+            }
+            self.told = failure.map(str::to_owned);
+        }
+    }
+
     /// Adds a transaction to the waiting ones and returns its fee. One that waits already is fine.
     fn send(&mut self, tx: &Transaction, id: &Hash32, clock: u64) -> Result<u64, RpcError> {
         match self.mempool.add(&self.store, tx, clock)? {

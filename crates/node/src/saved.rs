@@ -107,7 +107,8 @@ impl Saved {
         &self.path
     }
 
-    /// Adds a transaction that came at `since`. After an error the file must not be used any more.
+    /// Adds a transaction that came at `since`. After an error the file must be written anew,
+    /// because nothing behind half a record is read.
     pub fn add(&mut self, bytes: &[u8], since: u64) -> io::Result<()> {
         // In one write, so that a crash of this program cannot leave half a record.
         let record = [&head(bytes, since)[..], bytes].concat();
@@ -121,24 +122,37 @@ impl Saved {
         self.length > waiting + waiting / 4 + SPARE
     }
 
-    /// Writes the file anew, with these transactions only. A crash leaves the old or the new one.
+    /// Writes the file anew, with these transactions only. A crash or an error leaves the
+    /// old or the new one.
     pub fn replace<'a>(&mut self, txs: impl Iterator<Item = (&'a [u8], u64)>) -> io::Result<()> {
         let mut name = self.path.clone().into_os_string();
         name.push(".new");
         let new = PathBuf::from(name);
-        let mut file = BufWriter::new(File::create(&new)?);
-        file.write_all(&MAGIC)?;
-        let mut length = MAGIC.len() as u64;
-        for (bytes, since) in txs {
-            file.write_all(&head(bytes, since))?;
-            file.write_all(bytes)?;
-            length += (HEAD + bytes.len()) as u64;
+        let written = write_new(&new, txs);
+        let written = written.and_then(|written| fs::rename(&new, &self.path).map(|()| written));
+        if written.is_err() {
+            // It may have filled the disk.
+            let _ = fs::remove_file(&new);
         }
-        let file = file.into_inner().map_err(io::IntoInnerError::into_error)?;
-        file.sync_all()?;
-        fs::rename(&new, &self.path)?;
-        self.file = file;
-        self.length = length;
+        (self.file, self.length) = written?;
         Ok(())
     }
+}
+
+/// Writes a file with these transactions. Returns it with its length.
+fn write_new<'a>(
+    path: &Path,
+    txs: impl Iterator<Item = (&'a [u8], u64)>,
+) -> io::Result<(File, u64)> {
+    let mut file = BufWriter::new(File::create(path)?);
+    file.write_all(&MAGIC)?;
+    let mut length = MAGIC.len() as u64;
+    for (bytes, since) in txs {
+        file.write_all(&head(bytes, since))?;
+        file.write_all(bytes)?;
+        length += (HEAD + bytes.len()) as u64;
+    }
+    let file = file.into_inner().map_err(io::IntoInnerError::into_error)?;
+    file.sync_all()?;
+    Ok((file, length))
 }
