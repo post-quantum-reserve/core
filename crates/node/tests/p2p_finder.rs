@@ -1636,6 +1636,23 @@ fn block_only_peers_come_back_first() {
     assert!(wanted.contains(&back[0].0) && back[0].0 != given_up);
     assert!(!wanted.contains(&back[1].0) && back[1].1 == Outbound::BlockOnly);
 
+    // The same during a first sync.
+    let mut node = restore();
+    fail(&mut node, at(T0));
+    fail(&mut node, at(T0));
+    node.fill(at(MINUTE - SECOND));
+    assert_eq!(node.count(Outbound::BlockOnly), 0);
+    node.fill(at(MINUTE));
+    let back = node.open.values().filter(|c| c.1 == Outbound::BlockOnly);
+    assert_eq!(back.filter(|c| wanted.contains(&c.0)).count(), 2);
+
+    // One that may not be tried now keeps no place free, here because it sits next to a seed.
+    let saved = node.finder.table().save(&[v4(0, 2), v4(1, 2)]);
+    let finder = Finder::restore(with_seeds("abc"), hash, [8; 32], at(T0), &saved);
+    let mut node = Node::with(finder.ok().unwrap());
+    node.fill(at(T0));
+    assert_eq!(node.count(Outbound::BlockOnly), 2);
+
     // If one hangs up, it has to wait for longer, and only the place of the other stays free.
     let mut node = restore();
     let (id, ..) = node.dial(at(T0)).unwrap();
