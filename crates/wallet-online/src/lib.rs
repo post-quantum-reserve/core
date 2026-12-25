@@ -41,7 +41,7 @@ pqr-wallet-online: test wallet that uses a node on this computer. Pre-launch: no
       coins, so that they cannot both go through. --scheme is for the key of the change. The fee
       is the least that gets the payment into one of the next 3 blocks, or as many as --within
       says, if nothing better comes. With --instead-of it is at least the older payment's fee and
-      the lowest one. --fee names another.
+      the lowest one, and no less for its weight than the older one. --fee names another.
   submit <file>
       Gives a signed payment to the node again, or for the first time. If it is already in a
       block, or another payment has taken its coins there, says in which one.
