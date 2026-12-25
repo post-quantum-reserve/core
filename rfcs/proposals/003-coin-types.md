@@ -1,0 +1,377 @@
+# RFC Proposal: Coin Types for Shared Custody (`0x01`) and Swaps (`0x03`)
+
+- **Target Open RFC:** `RFC-003`
+- **Author(s):** `@richardmentormatch`
+- **Assisted-by:** `Claude Code (Claude Opus 5.6)`
+- **Status:** Draft Proposal. The two types and the points marked **decided** in §2 are the maintainer's decisions. The rest is a proposal.
+- **Recognition Mode:** `Credit-Only (LEDGER.json credit_points; Base USDC paused during Testnet v0 sprint)`
+- **Tracking:** [`#105`](https://github.com/post-quantum-reserve/core/issues/105) (coin types), [`#155`](https://github.com/post-quantum-reserve/core/issues/155) (conditional payments)
+
+> **Nothing here is active.** Testnet v0 accepts only `0x00 SingleSig`. This RFC changes no rule in the [wave 2 specification](../specs/wave2-tier1-consensus.md) and no locked Lean file. §9 lists the changes that a later pull request must make. Each type needs its own admission under [`ARCHITECTURE.md`](../../ARCHITECTURE.md) §8(a), or it is left out before the Mainnet freeze.
+
+---
+
+## 1. Summary & Core Recommendation
+
+Today one key controls a coin. Losing or leaking that key loses the coin, and two people cannot safely trade it against a coin on another chain. After launch the rules cannot change, so both gaps must be closed or accepted before then.
+
+This RFC specifies two coin types:
+
+- **`0x01` shared custody.** Up to 8 keys and up to 16 branches. Each branch reads "any `k` of these keys, after this wait".
+- **`0x03` swap.** The claim key spends it with a secret, the refund key spends it from a fixed height, or both keys spend it together at any time.
+
+Every condition is written out in the data that the address commits to. There is no script, no hidden branch and no condition on where the money goes.
+
+A third type, the `0x04` payout list, is specified in §7 **only for a testnet trial**. It is dropped unless it passes four checks.
+
+One signature for several coins of the same key (`#63`) is not part of this RFC. It is decided after Testnet v0 has run.
+
+## 2. What Is Decided and What Is Proposed
+
+| Point | Status |
+| --- | --- |
+| Two flat types, `0x01` and `0x03`. No type or rule for routed payments | [Decided](https://github.com/post-quantum-reserve/core/issues/105#issuecomment-7997488971), 2026-12-23 |
+| Keys written out as `scheme_id ‖ pk`; tag `0x31` is never assigned; SHA-256 is the only hash lock | [Decided](https://github.com/post-quantum-reserve/core/issues/105#issuecomment-7994315359), 2026-12-23 |
+| Branches as "any `k` of these keys, after this wait", at most 16 of them, over at most 8 keys. Signing devices, not nodes, refuse useless branches | Decided, 2026-12-24 |
+| A joint path in the swap, with the claim key different from the refund key | Decided, 2026-12-24. It may be dropped if it delays this RFC. It does not |
+| Payout list `0x04`: specify now, try on the testnet, decide later | Decided, 2026-12-24 |
+| Wallets refuse swaps with a short refund time | [Decided](https://github.com/post-quantum-reserve/core/issues/105#issuecomment-7999432108), 2026-12-23. The number in §6.2 is proposed |
+| **A 32-byte salt in `0x01`** (§4.4) | **Proposed. The maintainer has not ruled on it** |
+| Byte layouts, branch order, error cases | Proposed |
+
+## 3. Constitutional Compliance Check
+
+- [x] Strictly 0% premine. Emission is untouched.
+- [x] Hard, commodity-verifiable supply cap. Value rules (wave 2 §4.3) apply to every type unchanged.
+- [x] Zero elliptic-curve / Shor-vulnerable assumptions. Only SHA3-256, SHA-256 and SLH-DSA are used.
+- [x] Zero trusted setup.
+- [x] Safe for permanent L1 ossification. There is no upgrade path and no admin key. §8.2 states what a later SHA-256 break would cost.
+- [x] Permissive license compatibility. No new dependency.
+
+Three sections need a closer look:
+
+- **§1.3, no general-purpose contracts.** Each type has a fixed list of conditions. None can read other coins, loop or, apart from the `0x04` trial, restrict where money goes.
+- **§1.5, savings without renewal.** Single-key coins and `0x01` coins without a wait never need attention. A branch with a wait is a condition the owner chose. If a later branch is weaker than the first one, the owner must move the coin before the wait ends to keep the stronger protection. Wallets must say so.
+- **§1.6, spending authority.** Every way to spend is in the original conditions, and the address commits to all of them.
+
+## 4. Technical Specification
+
+### 4.1 Rules common to both types
+
+Integers are little-endian. `key = scheme_id(1) ‖ pk(32)` is 33 bytes, and `scheme_id` must be `0x01` or `0x02` (wave 2 §2.4). Two keys are equal if all 33 bytes are equal. Comparison is bytewise from the first byte.
+
+1. **Address.** `locking_digest = SHA3-256(0x30 ‖ template_tag ‖ params)`. The output on chain stays the ordinary 41-byte `Spendable`.
+2. **Witness.** The spender shows `params` in full, says which path is used, and gives the signatures that path needs. A node recomputes `locking_digest` and compares it with the coin.
+3. **Signed message.** Each signature covers the 228-byte `SighashPreimage` of wave 2 §4.4, with:
+   - `scheme_id`: the scheme of **that signer's own key**;
+   - `spend_branch_tag`: the number of the path used;
+   - `witness_form = 0x00`.
+4. **One encoding.** Trailing bytes, unknown path numbers, wrong order and wrong counts are rejected.
+5. **Other rules stay.** Coinbase maturity, `min_spend_height`, `min_input_age_blocks`, value conservation and weight apply as for `0x00`. They are checked in addition to the waits and heights below.
+
+`locking_digests_digest` in the message already commits to the full conditions of every coin spent. So a signature made for one path, coin or type is not valid for another.
+
+**A coin with invalid conditions is locked forever.** The address is only a hash, so nodes cannot see bad conditions when the coin is created. They reject every attempt to spend it. That is why nodes refuse only what is unclear or unsafe to check, and why a signing device must validate `params` before it shows an address.
+
+### 4.2 `0x01` shared custody
+
+`params`:
+
+| Field | Bytes | Rule |
+| --- | --- | --- |
+| `salt` | 32 | Any value (§4.4) |
+| `key_count` = `n` | 1 | `1..=8` |
+| `keys` | `33 × n` | Strictly increasing, so no key repeats |
+| `branch_count` = `m` | 1 | `1..=16` |
+| `branches` | `6 × m` | Each is `key_mask(1) ‖ threshold(1) ‖ wait_blocks(4)` |
+
+For each branch:
+
+- Bit `i` of `key_mask` stands for `keys[i]`. The mask is not zero and has no bit at or above `n`.
+- `1 ≤ threshold ≤ popcount(key_mask)`.
+- The pairs `(key_mask, threshold)` are strictly increasing over the list. The wait is not part of the order. Two branches with the same keys and threshold but different waits are therefore invalid. Nothing is lost, because the longer wait would add nothing.
+
+Witness:
+
+`0x01 ‖ params ‖ branch_index(1) ‖ signer_mask(1) ‖ signatures(7,856 each)`
+
+A spend at height `h` of a coin created at height `h_create` is authorized if all of these hold:
+
+1. `SHA3-256(0x30 ‖ 0x01 ‖ params) == prevout.locking_digest`.
+2. `branch_index < m`.
+3. Every bit of `signer_mask` is also set in the branch's `key_mask`, and `popcount(signer_mask) == threshold`.
+4. There are exactly `threshold` signatures, in increasing order of key position. There is no separate count byte.
+5. `h ≥ h_create + wait_blocks`, as a checked addition. A wait of 0 means at once.
+6. Each signature is valid for its key, over the message with `spend_branch_tag = branch_index`.
+
+Checks 2, 3 and 4 and the rules for `params` need only the witness, so they belong to decoding. Checks 1, 5 and 6 need the coin.
+
+The message does not name the other signers. A signer approves the payment and the branch, not the group. If three people sign a "2 of 3" payment, any two of the signatures are enough. Whoever relays a transaction can thus replace the witness by another valid one, but `txid` does not cover the witness and does not change.
+
+**What 16 branches can express.** "Any 4 of 8 now, or any 3 of 8 after a year" takes 2 branches. "Any 2 of these 3 and any 2 of those 3" takes 9. The same rule with groups of 4 takes 36, so it is **not** possible.
+
+### 4.3 `0x03` swap
+
+`params` is 106 bytes. With the two tag bytes, the hash input is 108 bytes and fits one Keccak block.
+
+| Field | Bytes | Rule |
+| --- | --- | --- |
+| `hash_lock` | 32 | SHA-256 of the secret |
+| `claim_key` | 33 | |
+| `refund_key` | 33 | Different from `claim_key` |
+| `refund_height` | 8 | A block height |
+
+The keys are **not** sorted. Position gives each key its role.
+
+| Path | `spend_branch_tag` | Witness after `0x03 ‖ params` | Condition |
+| --- | --- | --- | --- |
+| Claim | `0x00` | `0x00 ‖ secret(32) ‖ signature` | `SHA-256(secret) == hash_lock`, and `claim_key` signs |
+| Refund | `0x01` | `0x01 ‖ signature` | `h ≥ refund_height`, and `refund_key` signs |
+| Joint | `0x02` | `0x02 ‖ claim signature ‖ refund signature` | Both keys sign |
+
+- The secret is exactly 32 bytes. The field has a fixed width, so no other length decodes.
+- The claim path never expires. From `refund_height` on, claim and refund are both possible and the first one mined wins.
+- `refund_height` is a height, not a wait. A wait would start when the funding confirms, so a late confirmation could push the refund past the other chain's deadline.
+- The two keys must differ. Otherwise the holder of that one key could use the joint path without the secret and without waiting.
+- The joint path lets both sides end a failed swap at once instead of leaving the money locked until `refund_height`.
+
+### 4.4 The salt in `0x01` (proposed)
+
+Bitcoin signers can derive each other's future public keys from one shared code. SLH-DSA has no such derivation. Without a salt, every new address needs a new key from every device, and each device must check keys that it cannot derive. A dishonest computer could swap one at that point.
+
+With a salt, the devices compare the policy once. Each later address uses the same policy with a new salt, and a device checks it with one hash.
+
+- **Cost:** 32 bytes for each coin spent, about 0.2 % of a two-signature payment.
+- **Benefit:** outsiders cannot link unspent coins of one policy. Spending shows the keys, so spent coins of one policy are linked.
+- **Risk:** a lost salt or policy is a lost coin. Wallets must derive salts from a backed-up secret, and every seed backup needs a copy of the policy.
+- **Side effect:** a policy with one key and one branch is a single-key coin with a salt. `0x00` does not change.
+
+Nodes accept any salt, including zero. The swap needs none: its secret and keys should be new for each swap.
+
+### 4.5 Sizes and limits
+
+Computed by [`scripts/coin_types.py`](../../scripts/coin_types.py) for one input and one `Spendable` output:
+
+| Spend | Witness bytes | Weight |
+| --- | --- | --- |
+| `0x00` single key, for comparison | 7,890 | 8,458 |
+| `0x01`, one key | 7,932 | 8,500 |
+| `0x01`, 2 of 3 | 15,854 | 16,422 |
+| `0x01`, three devices: 4 keys, 3 branches, 2 signatures | 15,899 | 16,467 |
+| `0x01`, 3 of 5 | 23,776 | 24,344 |
+| `0x03`, claim | 7,996 | 8,564 |
+| `0x03`, refund | 7,964 | 8,532 |
+| `0x03`, joint | 15,820 | 16,388 |
+
+- A custody witness is `37 + 33n + 6m + 7,856 × threshold` bytes.
+- The largest `0x01` hash input is 396 bytes, or three Keccak permutations. One signature check takes about 3,850.
+- **`extra_sig_weight` must be charged once per signature**, not once per input.
+- With `extra_sig_weight = 0`, a block can hold at most 265 signature checks, one more than today's 264. The extra one comes from inputs with several signatures, which share the 40-byte input. The `#65` benchmark should use 265.
+
+### 4.6 Test vectors
+
+The digests are computed. The keys are filler bytes, not real public keys.
+
+**C-1**, custody. `salt = [0x5a; 32]`. Keys in order: `01 ‖ [0xa1; 32]`, `01 ‖ [0xa2; 32]`, `02 ‖ [0xb1; 32]`, `02 ‖ [0xb2; 32]`. Branches:
+
+| Index | Bytes | Meaning |
+| --- | --- | --- |
+| 0 | `05 02 00000000` | keys 0 and 2, at once |
+| 1 | `06 02 00000000` | keys 1 and 2, at once |
+| 2 | `09 02 00000000` | keys 0 and 3, at once |
+| 3 | `0a 01 44030400` | key 1 or key 3 alone, after 262,980 blocks (about a year) |
+
+`locking_digest = b179a1a17323569f637a46c626b9dd2284dcee416df045d279b8fc1e4f6830a1`
+
+**X-1**, swap. `secret = [0x07; 32]`, `claim_key = 01 ‖ [0xc1; 32]`, `refund_key = 02 ‖ [0xd1; 32]`, `refund_height = 100,000`.
+
+- `hash_lock = 4bb06f8e4e3a7715d201d573d0aa423762e55dabd61a2c02278fa56cc6d294e0`
+- `locking_digest = 3e9609297545a1710f41c7e7a0103d613705bfeaed85ca2d8fadb66afb069d62`
+
+**Required cases that must be rejected**, unless marked valid:
+
+- *Custody keys:* 0 or 9 keys; keys out of order; a repeated key; an unknown `scheme_id`.
+- *Custody branches:* 0 or 17 branches; an empty mask; a bit past the last key; threshold 0; a threshold above the number of keys in the mask; branches out of order; the same mask and threshold twice.
+- *Custody witness:* a branch number that does not exist; a signer outside the branch; one signer too few or too many; one signature too few or too many; signatures in the wrong order.
+- *Waits:* one block early (reject) and exactly on time (valid); a wait of 65,536 blocks, which catches a 16-bit field; a branch with more keys and a shorter wait (valid).
+- *Messages:* a signature moved to another branch, input, coin or type; a message carrying another signer's `scheme_id`.
+- *Swap:* equal keys; secrets of 31 and 33 bytes; a wrong secret; a refund one block early (reject) and on time (valid); a claim before, at and after the refund height (valid); an unknown path number; a joint spend with one signature, or with the two in the wrong order.
+- *Both types:* trailing bytes; `params` that do not match the coin; a payment without a fee whose child pays the fee (valid).
+
+## 5. Why These Shapes
+
+| Alternative | Why not |
+| --- | --- |
+| One unified type with branches that carry a wait, a height or a hash lock | It allows 83 of 111 two-key shapes that nobody asked for, each of them permanent. In a draft Lean model it also took 21 % more lines ([#105](https://github.com/post-quantum-reserve/core/issues/105#issuecomment-7997488971)) |
+| Flat "k of n" only | It cannot say "device 1 with device 2 or 3". On three devices it needs 4 signatures to survive a loss, a theft or a broken signature family. The branch list needs 2 |
+| Listing every exact group of signers | "4 of 8 now, or 3 of 8 after a year" takes 126 branches instead of 2 |
+| A Merkle tree of branches | It hides unused branches from the other party, who must see them all. It saves 4 bytes on the three-device policy |
+| A separate `0x02` delay type | The wait in each `0x01` branch does this. `0x02` is not used and stays invalid |
+| A choice of hash, or SHA3-256 for the swap | Bitcoin can check SHA-256 but not SHA3-256 |
+| A single "cancel" key in the swap | Its holder could cancel a payment that is still valid |
+| Nodes that refuse useless branches | Every extra reason to reject is another way to lock money forever |
+
+**Three devices, two signature families.** Device 1 holds a SHA-2 key A1, device 2 a SHAKE key B1, and device 3 holds A2 and B2. The branches are A1+B1, A2+B1 and A1+B2. The owner keeps the coin after any one of these: one device lost, one device stolen, or one signature family broken. An exhaustive check of a small model gave this result. It treats devices and families as whole units and is not a proof. A2+B2 is left out because device 3 could then spend alone. C-1 above adds a recovery branch to this policy, which device 3 could use alone after a year.
+
+**Routed payments.** They work in two steps with these types: a `0x01` coin holds the payment first, and a pre-signed move takes it into a `0x03` coin. Locks get longer at each hop ([#105](https://github.com/post-quantum-reserve/core/issues/105#issuecomment-7997488971)). There are two things these types can never do: channels in which the newest state simply replaces older ones, and locks based on elliptic-curve points.
+
+## 6. Rules for Wallets and Signing Devices
+
+**None of this is a consensus rule.** Nodes do not check it.
+
+### 6.1 Shared custody
+
+1. **Validate before receiving.** Check every rule of §4.2 before showing an address.
+2. **Refuse useless branches.** A branch is useless if every group of keys that can use it can also use some other branch with an equal or shorter wait. With 8 keys there are 255 groups, so a device can check them all. Comparing branches in pairs is not enough: "2 of A, B, C" is useless next to the branches A+B, A+C and B+C, though no single one of them covers it.
+3. **Show every branch in words**, with its keys, families and wait, and name the weakest one.
+4. **Compare the policy once, in full.** The screens of all devices show the same code, at least 160 bits and preferably 256. A 64-bit code can be defeated with about 2³² tries.
+5. **Say what a wait does not do.** It starts when the coin is created. It does not stop a thief who holds a branch without a wait.
+
+### 6.2 Swaps
+
+1. **Use a new secret and new keys for every swap.**
+2. **Check the secret's length on the Bitcoin side** with `OP_SIZE 32 OP_EQUALVERIFY`. Otherwise a 33-byte secret could claim the bitcoins while our side rejects it, and one party could take both.
+3. **Require a long refund time.** At least **2,880 blocks** must be left before `refund_height` when the claim is first broadcast. If fewer are left, do not reveal the secret.
+4. **Claim as soon as the swap allows it,** and treat `refund_height` as a hard stop.
+5. **Never sign the joint path once the secret is known** to anyone but its owner. Afterwards, the side that gave up its claim here could lose both halves. After a joint exit, the secret must stay secret until the other half has been refunded too.
+6. **Save several signed refunds with rising fees** before funding. The signature fixes the fee, so a single refund could get stuck.
+7. **Show the terms on the signing device:** both roles, the amount and `refund_height`. The device recomputes the digest from the terms.
+8. **Do not use swaps for savings** (§8.2).
+9. **No swap in which our coin has the longer lock** until hashrate is steady. A large jump in hashrate makes our blocks arrive too fast, and the longer lock runs out early.
+
+**Where 2,880 comes from.** Someone with most of the hashrate can keep a claim out of the chain until the refund opens. They then take the refund here and use the revealed secret on the other chain. More confirmations of the funding do not help, because the refund height is fixed. Cost gives no safe number either, since an attacker also earns the block rewards. So the rule rests on time:
+
+- The longest documented case we use is Ethereum Classic on 29 August 2020: a reorganization of over 7,000 blocks, [about two days of mining](https://www.theblock.co/linked/76431/).
+- An attacker who mines alone with `s` times the hashrate that the difficulty was set for finds about `1,440 × log₂(s + 1)` blocks in two days, because difficulty follows with a two-day half-life.
+
+| `s` | Blocks in two days |
+| --- | --- |
+| 1 | 1,440 |
+| **3** | **2,880** |
+| 10 | 4,982 |
+
+The proposal is `s = 3`. At the normal rate, 2,880 blocks take four days. `[estimate]`: one historical case and a smooth model of difficulty do not bound what an attacker could do. An attacker with 10 times the hashrate, or one who lasts longer than two days, defeats this limit.
+
+The lock on the other chain must be longer still. If our hashrate falls to 40 %, 2,880 blocks take about 6.2 days. The Bitcoin lock must cover that, a Bitcoin chain that runs fast, the confirmations of our funding and the time to claim there.
+
+The earlier values of 144 blocks here and 228 on Bitcoin remain useful for testnet trials, where the coins have no value.
+
+## 7. Trial Type: `0x04` Payout List
+
+**Specified for a testnet trial only.** It is kept for Mainnet only if it passes the four checks in §7.4 before the single re-lock pass. If it is dropped, no tag is reserved for it.
+
+### 7.1 Purpose
+
+A payout-list coin can be spent without a signature, but only into the outputs that were fixed when it was made. From a set height on, one named key can take what is left. One coin can then stand for a tree of many users, each of whom can leave without anyone's permission. It is a much reduced form of [BIP 119](https://github.com/bitcoin/bips/blob/master/bip-0119.mediawiki): no script and no choice between outcomes. A list cannot contain its own hash, so every tree ends.
+
+### 7.2 Rules
+
+`params` is 73 bytes: `outputs_digest(32) ‖ sweep_key(33) ‖ sweep_height(8)`. `outputs_digest` is the existing `0x25` digest (wave 2 §4.4.1) of a list of outputs. A `sweep_height` of `2⁶⁴ − 1` means never.
+
+The witness starts with `0x04 ‖ path(1) ‖ sweep_key(33) ‖ sweep_height(8)`, which is 43 bytes. Only the sweep adds more. The node rebuilds `params` with the digest in the last column and compares the hash with the coin.
+
+| Path | Number | Conditions | `outputs_digest` used |
+| --- | --- | --- | --- |
+| Unfold | `0x00` | The transaction has exactly one input, `min_spend_height == 0` and `min_input_age_blocks == 0`. No signature | The transaction's own |
+| Open | `0x01` | None. No signature | That of an empty list |
+| Sweep | `0x02` | `h ≥ sweep_height`, and `sweep_key` signs with `spend_branch_tag = 0x02` | Given in the witness (32 bytes), followed by the signature |
+
+- **Exactly one input.** Otherwise two coins with the same list could be spent together into one set of outputs, and the value of the second would go to the spender or the miner. The three conditions also make the transaction's `txid` predictable, so later payments can be signed before the tree unfolds.
+- **The open path** exists because an unfold cannot add a fee input. The last list can hold a 1-atom open coin, and anyone can spend that to pay the fee for both.
+- **Amounts are not committed.** If the coin holds less than its list pays out, it can never unfold. If it holds more, the rest is a fee. Wallets must check this.
+
+The digest of the empty list is `eed2545078b627e612d6f58033d7433229902a799af2ca5bbaef94d2b4dec0e5`.
+
+**Vector L-1.** One output, `Spendable { amount: 9,000, locking_digest: [0xcc; 32] }`, `sweep_key = 01 ‖ [0xe1; 32]`, `sweep_height = 200,000`.
+
+- `outputs_digest = f4ff877d5e261b07d884664d2fa469ea79f80e44e509c7f379f56e05b951bc6d`
+- `locking_digest = 9165eaef9362c78aed126cdb6b68e4def3b35f1d8bd23e01d70737ec5ae5fa8a`
+
+**Must be rejected:** an unfold with two inputs, with another output order, with another output, or with a height or age lock; a sweep one block early; an open spend of a coin whose list is not empty.
+
+### 7.3 Known costs
+
+- An open input weighs 83. A block could hold about 25,255 of them, against 264 inputs today. Each is one database lookup and one deletion, and this has not been measured.
+- A sweep weighs 8,499. One user who leaves alone can force the operator to sweep up to 49 small coins one by one, about ten times the user's own cost `[estimate]`.
+- Coins inside a list with a sweep height must be renewed before that height. Wallets must never present them as savings (Constitution §1.5).
+- "No unnecessary features at genesis" (Constitution §1.3) is the best argument against this type. It mainly serves payment services built on top.
+
+### 7.4 The four checks
+
+1. An independent team runs a payment service on it on the testnet with at least 10,000 test users, and says why trees of pre-signed transactions were not enough.
+2. A forced exit of all users finishes inside the exit window, with the operator switched off and blocks half full.
+3. The worst block of open inputs validates within 500 ms on ordinary hardware.
+4. The one-input rule is proved in Lean and reviewed by two outsiders. In addition, either one signature for several coins (`#63`) is admitted, or the operator's cost above is shown to be acceptable.
+
+## 8. Adversarial Threat Model & Trade-Offs
+
+### 8.1 Attacks and what stops them
+
+| Attack | Defence | What remains |
+| --- | --- | --- |
+| A hidden third way to spend | Every condition is in the hash input, which has one encoding. Two different sets of conditions with one address are a SHA3-256 collision | The other party must recompute the digest |
+| One key counted twice | Keys strictly increase, and `signer_mask` names positions | Two keys can still belong to one person |
+| A branch that needs nobody | Empty masks and threshold 0 are invalid | — |
+| Moving a signature to another path, coin or type | The message covers the path number and every coin's conditions | — |
+| A computer that swaps a cosigner's key | Devices compare the policy once, and the salt keeps it fixed | Setup is the critical moment |
+| Blocking a swap claim with majority hashrate | A long refund time (§6.2) | A stronger or longer attack than assumed |
+| A block full of costly signature checks | Weight. At most 265 checks | The `#65` benchmark is still open |
+| Larger unspent-coin set | None needed: every type is a 41-byte output with the same surcharge | — |
+
+A quantum attacker who sees the unused public keys in a witness gains nothing known against hash-based signatures.
+
+### 8.2 What the swap assumes about SHA-256
+
+The swap is the only rule in which consensus uses SHA-256 directly. `SLH-DSA-SHA2-128s` also depends on it, but a holder can choose the SHAKE family instead.
+
+| If this fails | Swap with another chain | Payment for data on our chain (`#155`) |
+| --- | --- | --- |
+| An outsider finds the secret from `hash_lock` | No theft: the claim also needs the claim key | The same |
+| The claimant finds a secret nobody gave them | They can take that one coin before the refund | They can take that one payment without delivering |
+| The claimant prepares two secrets with one hash | Harmless if both chains use SHA-256 and check for 32 bytes | The seller can publish the wrong one. The recipe for `#155` must prevent this outside consensus |
+
+The loss is limited to coins that are locked in a swap at that time. Supply rules and other coins do not depend on it. After such a break, swaps could no longer be used safely, and no replacement could be added. Swaps should therefore be short-lived and never hold savings.
+
+### 8.3 What this design gives up
+
+- Policies that need more than 8 keys or 16 branches.
+- Privacy of unused branches once a coin is spent.
+- Small transactions: each signature is 7,856 bytes, so a "3 of 5" spend weighs almost three times a single-key one.
+- Recovery from a mistake: a wrong policy or a lost salt cannot be repaired.
+
+## 9. Changes Needed Later
+
+This RFC makes none of these changes. They come in one re-lock, after the whole-block spec (`#528`) is locked. They need new versions of the wave 2 file and the `spec-lock-approved` label.
+
+| Where | Change |
+| --- | --- |
+| Wave 2 §1 W2-C(2), §4.2, §4.4 | Admit the template tags, their witnesses and their `spend_branch_tag` values. Say that `scheme_id` in the message is the signer's own |
+| Wave 2 §2.4, `ARCHITECTURE.md` §8(b) | List SHA-256 as a direct use, with test vectors and a second implementation |
+| Wave 2 §4.5 | Charge `extra_sig_weight` per signature. Raise the limit from 264 to 265 signature checks. The limit of 264 inputs stays |
+| `CodecSpec.lean` | New witness and lock constructors, layouts and limits. The statement that every lock is `SingleSig` changes |
+| `SpendSpec.lean` | `authorized`, `InputRules` and the key-binding statement cover several signers, waits, heights and the secret. `Env` gains SHA-256 |
+| `WeightSpec.lean` | One entry in `schemes` per signature, not per input, and the new limit |
+| `crates/core-types`, `crates/node`, wallet | Decoder, rules and signing. The stored coin entry already holds what is needed |
+| **Only if `0x04` is kept or tried** | An input without a signature breaks three stated facts: the limit of 264 inputs, "every `Spend` has at least one signed input" (wave 2 §4.2), and the limit on burn data per signature (`BurnBytesStmt`) |
+
+**Trial on the testnet.** Testnet v0 admits only `0x00`. A later testnet build has to admit `0x01` and `0x03`, with `0x04` behind its own switch.
+
+**Statements to lock for the two types.** Each needs a proof, a refutation of a plausible wrong rule, and vectors:
+
+1. A coin with custody conditions is spent only along a listed branch, after its wait, with valid signatures from `threshold` different keys of that branch. The only alternative is a named SHA3-256 collision.
+2. A coin with swap terms is spent only by the claim, the refund or the joint path as in §4.3, or by a named collision.
+3. Equal digests mean equal conditions, or a named collision.
+4. Each witness and each set of conditions has exactly one encoding.
+5. Every spend that meets the listed conditions is accepted. No unlisted rule can lock a coin.
+
+## 10. Verification Artifacts
+
+- [`scripts/coin_types.py`](../../scripts/coin_types.py) is a small reference model of the layouts and conditions, with signature checks left abstract. It computes every digest, weight and limit quoted here.
+- [`scripts/test_coin_types.py`](../../scripts/test_coin_types.py) runs in CI. It compares this text with the model, builds the three address digests from bytes written out by hand, tests the reject cases that need no real signature, and tries every 1- and 2-branch policy over three keys.
+
+**These are tests, not proofs.** The draft Lean model mentioned in §5 covered an earlier form that listed exact groups of signers and had no joint path. It does not cover this version. There is no Rust code yet.
+
+## 11. Open Questions
+
+1. **The salt** (§4.4). Recommended: include it. This is the one open choice that changes the bytes of every `0x01` address.
+2. **The refund limit** of 2,880 blocks (§6.2). It is advice, so it can be changed at any time, also after launch.
