@@ -3,8 +3,11 @@
 //! share one clock, which the test sets. What the finder decides is in `p2p_finder.rs`, and what
 //! header sync decides in `p2p_sync.rs`.
 
+mod block_chain;
+mod common;
 mod header_chain;
 
+use block_chain::Disk;
 use core_types::codec::{block_id, BlockHeader};
 use core_types::Hash32;
 use header_chain::{genesis, header, Chain, TestRules, EASY, EASY_WORK, START};
@@ -13,6 +16,7 @@ use node::p2p::frame::{encode, magic, FrameHeader, HEADER_BYTES};
 use node::p2p::message::*;
 use node::p2p::network::{Clock, Config, MAX_INBOUND};
 use node::p2p::service;
+use node::p2p::storage::Storage;
 use node::p2p::sync::HeaderSync;
 use sha3::{Digest, Sha3_256};
 use std::io::{ErrorKind, Read, Write};
@@ -85,11 +89,16 @@ fn finder(time: &Time, seeds: &[SocketAddr], own: Option<SocketAddr>) -> Finder 
 }
 
 fn service(time: &Time, finder: Finder) -> Service {
-    syncing_service(time, finder, 0)
+    syncing_service(time, finder, 0, None)
 }
 
 /// With this many blocks as `MIN_CHAIN_WORK`.
-fn syncing_service(time: &Time, finder: Finder, min_blocks: u64) -> Service {
+fn syncing_service(
+    time: &Time,
+    finder: Finder,
+    min_blocks: u64,
+    storage: Option<Storage>,
+) -> Service {
     let config = Config {
         genesis_id: genesis_id(),
         services: 0,
@@ -99,7 +108,7 @@ fn syncing_service(time: &Time, finder: Finder, min_blocks: u64) -> Service {
     let min_work = min_blocks * EASY_WORK;
     let now = Now::read(&time.clock());
     let headers = HeaderSync::new(genesis(), TestRules { min_work }, hash, now);
-    Service::start(config, finder, headers, hash, time.clock()).unwrap()
+    Service::start(config, finder, headers, storage, hash, time.clock()).unwrap()
 }
 
 /// Gives a node the headers of this chain, as if it had validated the blocks.
@@ -519,7 +528,7 @@ fn headers_reach_a_new_node() {
     old.listen(socket).unwrap();
     give(&old, &chain);
     old.first_sync_done();
-    let new = syncing_service(&time, finder(&time, &[address], None), 4_100);
+    let new = syncing_service(&time, finder(&time, &[address], None), 4_100, None);
     step(&time, &[&old, &new]);
     wait(|| new.with_headers(|h| h.is_ready()));
     assert_eq!(best(&new), chain.tip());
@@ -693,7 +702,7 @@ fn header_sync_hears_of_everything() {
         }
         headers.activate(chain.tip()).unwrap();
         let finder = finder(&time, &[], None);
-        Service::start(config, finder, headers, hash, time.clock())
+        Service::start(config, finder, headers, None, hash, time.clock())
     };
     assert!(start([1; 32], 3).is_err());
     let node = start(genesis_id(), 3).unwrap();
@@ -1039,10 +1048,10 @@ fn a_block_that_arrives_ends_the_check() {
 
 /// A node with one seed, which it has just asked for its chain, and a stranger that has connected to
 /// the node before. The seed has shown a block that the node lacks.
-fn check_with_a_stranger() -> (Time, Service, Raw, Raw) {
+fn check_with_a_stranger(storage: Option<Storage>) -> (Time, Service, Raw, Raw) {
     let time = Time::new();
     let (socket, address) = listener();
-    let node = service(&time, finder(&time, &[address], None));
+    let node = syncing_service(&time, finder(&time, &[address], None), 0, storage);
     let own = node.listen(listener().0).unwrap();
     node.first_sync_done();
     let mut stranger = Raw::connect(own, 7);
@@ -1074,7 +1083,8 @@ fn hidden() -> Chain {
 
 /// The peers that hide blocks must not notice a check, or they would pass the blocks on just in time.
 /// So whatever the temporary peer sends, a stranger gets the same from the node as without it. This
-/// holds for each type of message, also one that the node does not use yet.
+/// holds for each type of message, also one that the node does not use yet, and for a node that
+/// downloads blocks: it must request none that only the temporary peer has shown.
 #[test]
 fn a_stranger_does_not_notice_a_check() {
     // At least one message of each type, as `p2p.rs` checks. Most of them end the connection.
@@ -1087,8 +1097,8 @@ fn a_stranger_does_not_notice_a_check() {
     // The seed's own address, or one that a stranger gave to the seed.
     messages.push(Message::Addr(vec![claim(dead(1))]));
     messages.push(Message::Addr((1..=20).map(|n| claim(dead(n))).collect()));
-    let try_out = |message: &Message| {
-        let (time, node, mut seed, mut stranger) = check_with_a_stranger();
+    let try_out = |message: &Message, storage: Option<Storage>| {
+        let (time, node, mut seed, mut stranger) = check_with_a_stranger(storage);
         seed.send(message);
         seed.until_handled();
         time.pass(1);
@@ -1103,7 +1113,13 @@ fn a_stranger_does_not_notice_a_check() {
     };
     std::thread::scope(|scope| {
         for part in messages.chunks(messages.len().div_ceil(4)) {
-            scope.spawn(move || part.iter().for_each(try_out));
+            scope.spawn(move || {
+                for message in part {
+                    try_out(message, None);
+                    let disk = Disk::new();
+                    try_out(message, Some(disk.storage(disk.open())));
+                }
+            });
         }
     });
 }
@@ -1178,7 +1194,7 @@ fn start_and_stop() {
     };
     let rules = TestRules { min_work: 0 };
     let headers = HeaderSync::new(genesis(), rules, hash, Now::read(&clock));
-    let node = Service::start(config, finder, headers, hash, clock).unwrap();
+    let node = Service::start(config, finder, headers, None, hash, clock).unwrap();
     let mut raw = Raw::accept(&peer);
     raw.shake(1);
     assert_eq!(raw.next(), Message::GetAddr);
