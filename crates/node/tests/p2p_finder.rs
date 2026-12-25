@@ -1147,6 +1147,32 @@ fn a_node_that_starts_before_its_line() {
     assert_eq!(node.dial(at(17 * MINUTE - SECOND)), None);
 }
 
+/// The line comes back while an attempt from before is still waiting for an answer. That one fails
+/// although another peer is connected by then, and says as little about its address. The same if the
+/// line goes down during an attempt.
+#[test]
+fn an_attempt_while_the_line_changes() {
+    for comes_back in [true, false] {
+        let mut node = Node::new(with_seeds("ab"));
+        let (first, one, _) = node.dial(at(T0)).unwrap();
+        if !comes_back {
+            node.shake(first, at(T0));
+        }
+        let (second, other, _) = node.dial(at(T0)).unwrap();
+        let (failed, seed) = if comes_back {
+            node.shake(second, at(20 * SECOND));
+            (first, one)
+        } else {
+            node.close(first, at(20 * SECOND));
+            (second, other)
+        };
+        node.finder.unreachable(failed);
+        node.close(failed, at(30 * SECOND));
+        assert_eq!(node.dial(at(MINUTE - SECOND)), None);
+        assert_eq!(node.dial(at(MINUTE)).map(|d| d.1), Some(seed));
+    }
+}
+
 /// A network that refuses at once gets 11 attempts in 10 seconds, not a busy loop.
 #[test]
 fn attempts_have_a_rate() {
@@ -1589,19 +1615,31 @@ fn block_only_peers_come_back_first() {
     node.fill(at(32 * MINUTE));
     assert_eq!(node.count(Outbound::BlockOnly), 2);
 
-    // If another peer works, a saved one that fails is given up.
-    let mut node = restore();
-    let (saved_id, saved_addr, _) = node.dial(at(T0)).unwrap();
-    node.dial(at(T0)).unwrap();
-    let (id, addr, kind) = node.dial(at(T0)).unwrap();
-    node.finder
-        .connected(id, addr, Some(kind), &hello(1), at(T0));
-    node.close(saved_id, at(T0));
-    let mut later = Vec::new();
-    while let Some((_, addr, _)) = node.dial(at(10 * SECOND)) {
-        later.push(addr);
+    // If another peer works, a saved one that fails is given up. But if nobody answered an attempt
+    // from before that, the line may not have worked yet, and there is a second one.
+    for nobody_answered in [false, true] {
+        let mut node = restore();
+        let (old, addr, _) = node.dial(at(T0)).unwrap();
+        node.dial(at(T0)).unwrap();
+        let (seed, ..) = node.dial(at(T0)).unwrap();
+        node.shake(seed, at(20 * SECOND));
+        let is_saved = |node: &Node| {
+            let (_, saved) = Table::load(&node.finder.save(), hash, START).ok().unwrap();
+            saved.contains(&addr)
+        };
+        if nobody_answered {
+            node.finder.unreachable(old);
+        }
+        node.close(old, at(30 * SECOND));
+        assert_eq!(is_saved(&node), nobody_answered);
+        if nobody_answered {
+            let (again, same, kind) = node.dial(at(MINUTE)).unwrap();
+            assert_eq!((same, kind), (addr, Outbound::BlockOnly));
+            node.finder.unreachable(again);
+            node.close(again, at(MINUTE));
+            assert!(!is_saved(&node));
+        }
     }
-    assert!(!later.contains(&saved_addr));
 }
 
 /// What a stranger sees is the same with and without connections, for every kind of peer.
@@ -1713,6 +1751,20 @@ fn failures_count_only_with_another_peer() {
         node.close(id, now);
     }
     assert_eq!(node.finder.table().len(), 1);
+
+    // Nobody answered, and the attempt began before the line worked. The next one counts.
+    let mut node = knows(2);
+    let (old, addr, _) = node.dial(at(T0)).unwrap();
+    let (id, ..) = node.dial(at(T0)).unwrap();
+    node.shake(id, at(20 * SECOND));
+    node.finder.unreachable(old);
+    node.close(old, at(30 * SECOND));
+    assert_eq!(node.finder.table().get(&addr).unwrap().failures, 0);
+    let (again, same, _) = node.dial(at(MINUTE)).unwrap();
+    assert_eq!(same, addr);
+    node.finder.unreachable(again);
+    node.close(again, at(MINUTE));
+    assert_eq!(node.finder.table().get(&addr).unwrap().failures, 1);
 }
 
 #[test]

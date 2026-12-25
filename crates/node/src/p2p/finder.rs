@@ -120,6 +120,11 @@ struct Conn {
     kind: Option<Outbound>,
     /// Whether it is a block-only peer of the last run.
     was_saved: bool,
+    /// Whether no outbound peer was connected when this attempt began.
+    was_alone: bool,
+    /// Nobody answered this attempt, and the fault may be this node's own line, for example when it
+    /// starts before its network does.
+    no_line: bool,
     opened: Duration,
     /// Whether the handshake is done.
     ready: bool,
@@ -353,6 +358,7 @@ impl Finder {
         self.tried.insert(addr, tried);
         let mut conn = Conn::new(addr, Some(kind), now);
         conn.was_saved = self.saved.contains(&addr);
+        conn.was_alone = self.is_alone();
         self.saved.retain(|a| *a != addr);
         self.conns.insert(id, conn);
         true
@@ -547,11 +553,19 @@ impl Finder {
         }
     }
 
+    /// Whether no outbound peer is connected.
+    fn is_alone(&self) -> bool {
+        !self.conns.values().any(|c| c.kind.is_some() && c.ready)
+    }
+
     /// Nobody answered this attempt. Call it before [`Finder::closed`].
     pub fn unreachable(&mut self, id: PeerId) {
-        let alone = !self.conns.values().any(|c| c.kind.is_some() && c.ready);
-        let addr = self.conns.get(&id).filter(|_| alone).map(|c| c.addr);
-        if let Some(tried) = addr.and_then(|addr| self.tried.get_mut(&addr)) {
+        let is_alone = self.is_alone();
+        let Some(conn) = self.conns.get_mut(&id) else {
+            return;
+        };
+        conn.no_line = is_alone || conn.was_alone;
+        if let Some(tried) = self.tried.get_mut(&conn.addr).filter(|_| conn.no_line) {
             tried.again = tried.last + RETRY_ALONE;
         }
     }
@@ -568,11 +582,9 @@ impl Finder {
             if conn.kind.is_some() && !conn.is_secret() {
                 self.table.seen(&conn.addr, conn.services, now.unix);
             }
-        } else if self.conns.values().any(|c| c.kind.is_some() && c.ready) {
+        } else if !conn.no_line && !self.is_alone() {
             self.table.failed(&conn.addr, now.unix);
         } else if conn.was_saved {
-            // Without any other peer, the fault may be this node's own line, for example when it
-            // starts before its network does.
             self.saved.push(conn.addr);
         }
     }
@@ -893,6 +905,8 @@ impl Conn {
             addr,
             kind,
             was_saved: false,
+            was_alone: false,
+            no_line: false,
             opened: now.mono,
             ready: false,
             checked: false,

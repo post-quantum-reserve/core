@@ -165,19 +165,6 @@ theorem rowPasses_eq (f : Option BlockFault) (r : Row) :
   | none => simp [faultyBlock_encode]
   | some bytes => rfl
 
-/-- Every test block is accepted or rejected as written by hand. -/
-theorem block_rows_expected :
-    ∀ r ∈ rows, (validBlock r.net r.st r.bytes).isSome = r.valid := by
-  have h : ∀ r ∈ rows, rowPasses none r = r.valid := by decide +kernel
-  intro r hr
-  rw [← faultyBlock_none, ← rowPasses_eq]
-  exact h r hr
-
-/-- The proof of work of every row is right but for two: the row about it, and
-genesis itself. -/
-theorem rows_mined : (rows.filter fun r => !meets r.block.header).map Row.name =
-    ["proof of work above the target", "genesis after genesis"] := by decide +kernel
-
 /-- A row that `f` gets wrong. -/
 def catcher : BlockFault → String
   | .trailingBytes => "trailing byte"
@@ -204,13 +191,33 @@ def catcher : BlockFault → String
   | .spendingHeight => "coinbase of height 11"
   | .coinbaseOnly => "missing input"
 
+/-- All that the kernel evaluates about the rows, in one step. In three, it would
+build and hash every block three times, and the external checkers of the proof
+replay keep all three in memory at once. -/
+theorem rows_evaluated :
+    (∀ r ∈ rows, rowPasses none r = r.valid) ∧
+    (rows.filter fun r => !meets r.block.header).map Row.name =
+      ["proof of work above the target", "genesis after genesis"] ∧
+    ∀ f ∈ allBlockFaults, (rows.find? fun r => r.name == catcher f).any
+      (fun r => rowPasses (some f) r != r.valid) = true := by decide +kernel
+
+/-- Every test block is accepted or rejected as written by hand. -/
+theorem block_rows_expected :
+    ∀ r ∈ rows, (validBlock r.net r.st r.bytes).isSome = r.valid := by
+  intro r hr
+  rw [← faultyBlock_none, ← rowPasses_eq]
+  exact rows_evaluated.1 r hr
+
+/-- The proof of work of every row is right but for two: the row about it, and
+genesis itself. -/
+theorem rows_mined : (rows.filter fun r => !meets r.block.header).map Row.name =
+    ["proof of work above the target", "genesis after genesis"] := rows_evaluated.2.1
+
 /-- Every fault gives a wrong verdict on some test block. -/
 theorem block_faults_differ : ∀ f, ∃ r ∈ rows,
     (faultyBlock (some f) r.net r.st r.bytes).isSome ≠ r.valid := by
-  have h : ∀ f ∈ allBlockFaults, (rows.find? fun r => r.name == catcher f).any
-      (fun r => rowPasses (some f) r != r.valid) = true := by decide +kernel
   intro f
-  have h1 := h f (allBlockFaults_complete f)
+  have h1 := rows_evaluated.2.2 f (allBlockFaults_complete f)
   cases hr : rows.find? fun r => r.name == catcher f with
   | none => rw [hr] at h1; exact Bool.noConfusion h1
   | some r =>
