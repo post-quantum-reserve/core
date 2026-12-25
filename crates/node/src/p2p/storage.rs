@@ -147,7 +147,10 @@ where
         let mut store = lock(self);
         let added = store.add_block(block)?;
         // A block that was refused at once is not in the store.
-        let invalid = (added == Added::Invalid).then(|| store.first_invalid(id).unwrap_or(*id));
+        let invalid = match added {
+            Added::Invalid => Some(store.first_invalid(id)?.unwrap_or(*id)),
+            _ => None,
+        };
         Ok(Outcome {
             added,
             tip: store.tip(),
@@ -184,17 +187,19 @@ where
     I: UtxoIndex,
     R: ChainRules,
 {
-    let id_at = |height| store.active_block(height).map(|block| block.id);
-    let genesis = id_at(0).unwrap_or_else(|| store.tip());
+    let id_at = |height| store.active_block(height).map(|block| Some(block?.id));
+    let genesis = id_at(0)?.unwrap_or_else(|| store.tip());
     if genesis != headers.tree().genesis().id {
         return Err(StoreError::WrongNetwork { found: genesis });
     }
     // Without its parent no header is stored.
-    let is_known = |height| Ok(id_at(height).is_some_and(|id| headers.tree().contains(&id)));
+    let is_known = |height| Ok(id_at(height)?.is_some_and(|id| headers.tree().contains(&id)));
     let mut next = first_without(1, store.height() + 1, is_known)?;
     while next <= store.height() {
         let mut part = Vec::new();
-        for id in (next..).map_while(id_at).take(MAX_HEADERS) {
+        for height in (next..=store.height()).take(MAX_HEADERS) {
+            let id =
+                id_at(height)?.ok_or(StoreError::IndexCorrupt("an active block is missing"))?;
             let mut header = [0; HEADER_BYTES];
             store.read_part(&id, 0, &mut header)?;
             let header = BlockHeader::decode(&header);
@@ -202,7 +207,7 @@ where
         }
         next += part.len() as u64;
         // The ID of the last header commits to all before it.
-        let last = id_at(next - 1).filter(|_| headers.load(part));
+        let last = id_at(next - 1)?.filter(|_| headers.load(part));
         if !last.is_some_and(|id| headers.tree().contains(&id)) {
             break;
         }
