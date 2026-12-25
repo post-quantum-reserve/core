@@ -1173,6 +1173,49 @@ fn an_attempt_while_the_line_changes() {
     }
 }
 
+/// A node that has lost its only peer needs a lasting one, not a temporary one that leaves after its
+/// first answer. On a private network it does not wait long, because nobody pushes it out there.
+#[test]
+fn a_node_that_loses_its_only_peer() {
+    let usual = 16 * MINUTE..=32 * MINUTE;
+    for (private, expected) in [(false, usual), (true, MINUTE..=MINUTE)] {
+        let mut node = Node::new(Config {
+            private,
+            ..with_seeds("a")
+        });
+        let (id, ..) = node.dial(at(T0)).unwrap();
+        node.finder.first_sync_done();
+        node.shake(id, at(T0));
+        node.close(id, at(3 * SECOND));
+        let (time, _, kind) = node.wait(4 * SECOND);
+        assert_eq!(kind, Outbound::Full);
+        assert!(expected.contains(&time), "{time:?}");
+    }
+
+    // With another peer, there is no hurry.
+    let mut node = Node::new(Config {
+        private: true,
+        ..with_seeds("ab")
+    });
+    let (id, ..) = node.fill(at(T0))[0];
+    node.close(id, at(3 * SECOND));
+    assert!(node.wait(4 * SECOND).0 >= 16 * MINUTE);
+}
+
+/// A check compares the lasting peers with somebody else, so it waits until there is one.
+#[test]
+fn no_check_without_a_lasting_peer() {
+    let mut node = knows(20);
+    node.finder.first_sync_done();
+    // No block for long, and a random check would be due too.
+    let now = at(3 * HOUR);
+    let all: Vec<_> = (0..10).map(|_| node.dial(now).unwrap()).collect();
+    assert!(all.iter().all(|(_, _, k)| *k != Outbound::Temporary));
+    assert_eq!(node.dial(now), None);
+    node.shake(all[0].0, now);
+    assert_eq!(node.dial(now).unwrap().2, Outbound::Temporary);
+}
+
 /// A network that refuses at once gets 11 attempts in 10 seconds, not a busy loop.
 #[test]
 fn attempts_have_a_rate() {
@@ -1410,6 +1453,15 @@ fn without_blocks_the_seeds_come_first() {
         node.finder.first_sync_done();
         let id = node.inbound(v6(1, 1), 1);
         node.tell(id, (0..500).map(|n| v4(100 + n, 1)));
+        // One lasting peer that is not a seed. Without any, the node makes no check.
+        let seeds = [v4(0, 1), v4(1, 1)];
+        while let Some((id, addr, _)) = node.dial(at(T0)) {
+            if !seeds.contains(&addr) {
+                node.shake(id, at(T0));
+                break;
+            }
+            node.close(id, at(T0));
+        }
         let now = at(32 * MINUTE);
         let first: HashSet<_> = (0..2)
             .map(|_| {
@@ -1418,7 +1470,7 @@ fn without_blocks_the_seeds_come_first() {
                 addr
             })
             .collect();
-        assert_eq!(first, HashSet::from([v4(0, 1), v4(1, 1)]));
+        assert_eq!(first, HashSet::from(seeds));
         // They also come first for a free place that is not the temporary one.
         let later = at(64 * MINUTE);
         let temporary = node.dial(later).unwrap();
@@ -1746,7 +1798,9 @@ fn connections_do_not_show() {
 /// Nobody may find out when the node has asked somebody, not even later.
 #[test]
 fn last_seen_of_a_temporary_peer() {
-    let mut node = Node::new(with_seeds("a"));
+    let mut node = Node::new(with_seeds("ab"));
+    let (lasting, ..) = node.dial(at(T0)).unwrap();
+    node.shake(lasting, at(T0));
     let (id, addr, kind) = node.dial(at(32 * MINUTE)).unwrap();
     assert_eq!(kind, Outbound::Temporary);
     let now = at(33 * MINUTE);
