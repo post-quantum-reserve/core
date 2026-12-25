@@ -1,0 +1,70 @@
+name: Temporary - review of PR 614
+
+# Runs the two release APKs on emulators while another app draws over them. On a throwaway branch. Never merge this file.
+on:
+  push:
+    branches: ['claude/project-thread-gv6chk']
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: tmp-review-614
+  cancel-in-progress: true
+
+jobs:
+  apks:
+    name: The two unsigned APKs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: {name: aegis-release-unsigned-apk, path: new, run-id: '51695164554', github-token: '${{ github.token }}'}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: {name: aegis-release-unsigned-apk, path: old, run-id: '51619780795', github-token: '${{ github.token }}'}
+      - run: |
+          sha256sum */*.apk
+          echo "e88435b16fcd29116a591b81fa499c3cc8fb31f3004b9f0179f33772847ea982  new/app-release-unsigned.apk" | sha256sum -c
+          echo "cfb15d38b449d3a3f9dff7f7017e2d07dc9bf679629a7542e0ab86965760d8ea  old/app-release-unsigned.apk" | sha256sum -c
+          for v in old new; do base64 -w 3000 $v/app-release-unsigned.apk | sed "s/^/APK-$v: /"; done
+
+  try:
+    name: ${{ matrix.apk }} APK on Android API ${{ matrix.api }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {api: 30, apk: new}
+          - {api: 30, apk: old}
+          - {api: 31, apk: new}
+          - {api: 34, apk: new}
+          - {api: 34, apk: old}
+          - {api: 36, apk: new}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: {persist-credentials: false}
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: {persist-credentials: false, ref: d6ecb79a0474f79be386f5022c8245c435066cc5, path: tree}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: {name: aegis-release-unsigned-apk, path: new, run-id: '51695164554', github-token: '${{ github.token }}'}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: {name: aegis-release-unsigned-apk, path: old, run-id: '51619780795', github-token: '${{ github.token }}'}
+      - name: Hardware acceleration
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --settle --name-match=kvm
+      - name: Sign, build the other app, boot and try
+        run: |
+          set -euo pipefail
+          apk=${{ matrix.apk }}/app-release-unsigned.apk
+          tree/aegis/android/make-candidate.sh "$apk" "$(sha256sum "$apk" | cut -d' ' -f1)" signed | tail -1
+          python3 -m venv v; v/bin/pip -q install pillow
+          tmp-review-614/cover/build.sh cover.apk
+          # The gate's own start script, with another image and this review's script.
+          sed -i -e 's/android-34;google_apis/android-${{ matrix.api }};google_apis/' -e 's#^python3 .*#cd "$GITHUB_WORKSPACE" \&\& v/bin/python tmp-review-614/try.py "$apk" cover.apk ${{ matrix.apk }} tree/aegis/android/network-test#' tree/aegis/android/network-test/ci.sh
+          tail -3 tree/aegis/android/network-test/ci.sh
+          tree/aegis/android/network-test/ci.sh signed/aegis-test.apk out.json
