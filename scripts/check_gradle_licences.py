@@ -206,14 +206,17 @@ def components(metadata: Path) -> set[str]:
 def verification_mode(props: Path) -> str | None:
     """The single value of org.gradle.dependency.verification, or None when it
     is missing, set more than once (a later line would win in Gradle) or the
-    file has a backslash."""
+    file has bytes that Java and Python could read differently."""
     if not props.is_file():
         return None
-    text = props.read_text()
+    raw = props.read_bytes()
     # Java unescapes keys and joins continued lines, so a backslash can hide a
-    # second setting from this parser. Refuse it rather than model it.
-    if "\\" in text:
+    # second setting from this parser. Python also ends lines and trims at
+    # characters that Java does not (form feed, U+00A0). Refuse them all
+    # rather than model them.
+    if not raw.isascii() or re.search(rb"[\\\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", raw):
         return None
+    text = raw.decode("ascii")
     values = []
     for line in text.splitlines():
         line = line.strip()
@@ -238,11 +241,16 @@ def unchecked_projects(android: Path = ANDROID, projects=PROJECTS) -> list[str]:
     buildSrc is the exception: run directly, it is a build with no settings
     file. A build with no metadata file verifies nothing, even in strict mode
     (all seen with Gradle 8.14.3).
+
+    A linked directory is an error too: the search does not follow links, so a
+    build behind one would go unseen.
     """
+    links = [Path(d) / n for d, dirs, _ in os.walk(android) for n in dirs if (Path(d) / n).is_symlink()]
     found = {Path(d) for d, _, files in os.walk(android)
              if Path(d).name == "buildSrc" or any(f.startswith("settings.gradle") for f in files)}
-    return ([f"{p}: a Gradle project this checker does not cover; add it to PROJECTS"
-             for p in sorted(found - set(projects))]
+    return ([f"{p}: a linked directory, which this checker does not follow" for p in sorted(links)]
+            + [f"{p}: a Gradle project this checker does not cover; add it to PROJECTS"
+               for p in sorted(found - set(projects))]
             + [f"{p}: listed in PROJECTS but has no settings.gradle file" for p in sorted(set(projects) - found)])
 
 

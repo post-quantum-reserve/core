@@ -228,6 +228,18 @@ class Check(unittest.TestCase):
             (root / "tools" / "buildSrc").mkdir(parents=True)  # a build without a settings file
             self.assertEqual(len(g.unchecked_projects(root, [root, smoke])), 1)
             shutil.rmtree(root / "tools")
+            # A build behind a link (DeepSeek on #552).
+            elsewhere = tempfile.TemporaryDirectory()
+            self.addCleanup(elsewhere.cleanup)
+            outside = Path(elsewhere.name)
+            (outside / "settings.gradle").write_text("")
+            for name in ("third", "buildSrc"):
+                with self.subTest(link=name):
+                    (root / name).symlink_to(outside, target_is_directory=True)
+                    errors = g.unchecked_projects(root, [root, smoke])
+                    self.assertEqual(len(errors), 1, errors)
+                    self.assertIn(f"{root / name}: a linked directory", errors[0])
+                    (root / name).unlink()
             (smoke / "settings.gradle.kts").unlink()
             self.assertIn("has no settings.gradle file", g.unchecked_projects(root, [root, smoke])[0])
 
@@ -250,9 +262,17 @@ class Repository(unittest.TestCase):
                 # Gradle 8.14.3 reads each of these as off.
                 ("org.gradle.dependency.verification=strict\norg.gradle.dependency.verif\\u0069cation=off\n", None),
                 ("org.gradle.dependency.verification=strict\norg.gradle.dependency.\\\nverification=off\n", None),
+                # Java reads the setting as missing in these (Gemini on #552).
+                ("#\x0corg.gradle.dependency.verification=strict\n", None),
+                ("#\u2028org.gradle.dependency.verification=strict\n", None),
+                ("org.gradle.dependency.verification\u00a0strict\n", None),
+                ("org.gradle.dependency.verification=strict\r\nx=y\r\n", "strict"),
             ]:
-                props.write_text(text)
+                props.write_bytes(text.encode())
                 self.assertEqual(g.verification_mode(props), mode, text)
+            # Not UTF-8: an error from the checker, not a traceback.
+            props.write_bytes(b"# \xff\norg.gradle.dependency.verification=strict\n")
+            self.assertIsNone(g.verification_mode(props))
 
     def test_repository_passes(self):
         self.assertEqual(g.unchecked_projects(), [])
