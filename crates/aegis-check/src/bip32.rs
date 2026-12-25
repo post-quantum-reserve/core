@@ -12,6 +12,7 @@ use ripemd::Ripemd160;
 use sha2::{Digest, Sha256, Sha512};
 
 use crate::rules::{Account, Chain, DerivedKey, KeyOrigin, PerChain, ScriptKind};
+use crate::state::MAX_WINDOW;
 use crate::tx::sha256d;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -271,6 +272,21 @@ impl Enrollment {
                 fingerprint: self.fingerprint,
                 path,
             },
+        })
+    }
+
+    /// Whether `script` is the owner's own at any index the widest window
+    /// (§5.3) reaches: 0 to the chain's highest used index plus [`MAX_WINDOW`],
+    /// on both chains. Enrolling a payee asks this and not [`rules::locate`],
+    /// which knows only the window in force: a later payment or a wider window
+    /// would bring the address into it (§4.2).
+    ///
+    /// [`rules::locate`]: crate::rules::locate
+    pub fn owns(&self, script: &[u8], highest_used: PerChain<Option<u32>>) -> bool {
+        [Chain::External, Chain::Internal].into_iter().any(|c| {
+            let used = highest_used.get(c).map_or(0, |h| h as u64 + 1);
+            let end = (used + MAX_WINDOW as u64).min(MAX_ACCOUNT_KEYS as u64);
+            (0..end as u32).any(|i| self.derive(c, i).is_ok_and(|k| k.script == script))
         })
     }
 
