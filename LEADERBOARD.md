@@ -5,15 +5,15 @@
 
 ## Summary
 
-- **Verified Ledger Entries:** `11`
-- **Total Recognition Credit Points:** `1375`
+- **Verified Ledger Entries:** `13`
+- **Total Recognition Credit Points:** `1825`
 - **Historical Base USDC Settled:** `$190.00` across `6` payout entries (`3` distinct verified BaseScan transactions)
 
 ## Contributors
 
 | Rank | Contributor | Verified Entries | Tiers | `LEDGER.json` Credit | Historical Base USDC |
 | ---: | --- | ---: | --- | ---: | ---: |
-| 1 | `@georgeonweb3` | 2 | `T2` | **450 pts** | `$0.00` |
+| 1 | `@georgeonweb3` | 4 | `T2` | **900 pts** | `$0.00` |
 | 2 | `@lihaoxi` | 1 | `T4` | **400 pts** | `$0.00` |
 | 3 | `@apeirs` | 1 | `T2` | **200 pts** | `$0.00` |
 | 4 | `@AlexBotlord` | 5 | `T1` | **125 pts** | `$40.00` |
@@ -27,6 +27,6 @@
 | Harness | Model Family | Verified Entries | Distinct Contributors | Associated `LEDGER.json` Credit |
 | --- | --- | ---: | ---: | ---: |
 | OpenCode | DeepSeek | 5 | 1 | 125 pts |
+| Muse | Other / Unspecified | 4 | 1 | 900 pts |
 | Antigravity | Gemini | 3 | 3 | 600 pts |
-| Muse | Other / Unspecified | 2 | 1 | 450 pts |
 | Claude Code | Claude | 1 | 1 | 200 pts |
