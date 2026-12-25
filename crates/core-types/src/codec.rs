@@ -40,6 +40,7 @@ pub mod tag {
     pub const WITNESS_ROOT: u8 = 0x04;
     pub const BLOCK_ID: u8 = 0x06;
     pub const POW_OUTER: u8 = 0x07;
+    pub const POW_CONTEXT: u8 = 0x08;
     pub const TXID: u8 = 0x10;
     pub const WITNESS_HASH: u8 = 0x11;
     pub const WTXID: u8 = 0x12;
@@ -753,9 +754,27 @@ pub fn block_id<H: Fn(u8, &[u8]) -> Hash32>(hash: &H, header: &BlockHeader) -> H
     hash(tag::BLOCK_ID, &header.encode())
 }
 
-/// The outer stage of `pow_hash`, over `inner = BLAKE3(header)`.
-pub fn pow_outer<H: Fn(u8, &[u8]) -> Hash32>(hash: &H, inner: &Hash32) -> Hash32 {
-    hash(tag::POW_OUTER, inner)
+/// The `pow_hash` context, `SHA3-256(0x08 ‖ header[32..144])`: every header field but the
+/// nonce. A miner computes it once for each template and timestamp.
+pub fn pow_context<H: Fn(u8, &[u8]) -> Hash32>(hash: &H, header: &BlockHeader) -> Hash32 {
+    let bytes = header.encode();
+    hash(tag::POW_CONTEXT, &bytes[32..])
+}
+
+/// The outer stage of `pow_hash`, `SHA3-256(0x07 ‖ inner ‖ nonce ‖ context)`: 97 bytes with the
+/// tag, one Keccak-f[1600] permutation. `inner` is `BLAKE3(header)` and `context` comes from
+/// [`pow_context`].
+pub fn pow_outer<H: Fn(u8, &[u8]) -> Hash32>(
+    hash: &H,
+    inner: &Hash32,
+    nonce: &Hash32,
+    context: &Hash32,
+) -> Hash32 {
+    let mut data = [0u8; 96];
+    data[..32].copy_from_slice(inner);
+    data[32..64].copy_from_slice(nonce);
+    data[64..].copy_from_slice(context);
+    hash(tag::POW_OUTER, &data)
 }
 
 pub fn txid<H: Fn(u8, &[u8]) -> Hash32>(hash: &H, base: &BaseTx) -> Hash32 {

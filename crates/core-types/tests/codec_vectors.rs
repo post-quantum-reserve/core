@@ -7,7 +7,9 @@
 
 mod support;
 
-use core_types::block::{genesis_body_valid, genesis_header_valid, read_block, BodyError};
+use core_types::block::{
+    genesis_body_valid, genesis_header_valid, pow_hash, read_block, BodyError,
+};
 use core_types::codec::*;
 use core_types::Hash32;
 use std::collections::HashMap;
@@ -185,7 +187,7 @@ fn lean_hash(vectors: &Json) -> impl Fn(u8, &[u8]) -> Hash32 {
         .iter()
         .map(|r| (r.get("input").bytes(), r.get("digest").hash()))
         .collect();
-    assert_eq!(table.len(), 120);
+    assert_eq!(table.len(), 123);
     move |tag, data| {
         let input = [&[tag], data].concat();
         *table
@@ -411,13 +413,18 @@ fn other_digests() {
         );
         assert_eq!(digest, row.get("locking_digest").hash());
     }
-    let [row] = vectors.get("pow_outer").arr() else {
-        panic!("one row")
-    };
-    assert_eq!(
-        pow_outer(&hash, &row.get("inner").hash()),
-        row.get("digest").hash()
-    );
+    let rows = vectors.get("pow").arr();
+    assert_eq!(rows.len(), 2);
+    for row in rows {
+        let header = header(row.get("header"));
+        let inner = row.get("inner").hash();
+        let context = pow_context(&hash, &header);
+        assert_eq!(context, row.get("context").hash());
+        let digest = row.get("digest").hash();
+        assert_eq!(pow_outer(&hash, &inner, &header.nonce, &context), digest);
+        // Lean leaves BLAKE3 arbitrary, so the row fixes its output.
+        assert_eq!(pow_hash(&hash, &|_: &[u8]| inner, &header), digest);
+    }
 }
 
 /// The reason of a rejection is not a consensus rule, but callers rely on it to report errors.
