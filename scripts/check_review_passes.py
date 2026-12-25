@@ -34,6 +34,9 @@ G1_GLOBS = [
     "CONSTITUTION.md", "deny.toml", "LEDGER.json", "INCENTIVES.md", ".github/workflows/*",
     # Once this is committed, no file of the frozen specification can change without a G1 change.
     "SPEC-MANIFEST.sha256", "lean/consensus-registry.yaml",
+    # Git rewrites files at checkout as these say, for example with working-tree-encoding=ASCII//TRANSLIT.
+    # So CI could run and compile another text than the diff of a locked file shows (Claude review of #598).
+    "*.gitattributes",
     # Every Lean package under lean/, present or future. Axioms.lean binds each locked theorem to its
     # *Stmt, so unlocked it could be weakened together with a proof file. The other three decide which
     # file supplies a module and which Lean checks it: a srcDir change could swap in an unlocked copy

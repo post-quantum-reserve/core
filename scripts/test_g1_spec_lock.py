@@ -118,7 +118,8 @@ class G1SpecLockStep(unittest.TestCase):
                 "lean/monetary-invariants/src/MonetaryInvariants/EmissionSpec.lean",
                 "lean/CoreLemmas/lakefile.toml", "lean/new-package/lean-toolchain",
                 "lean/consensus-rules/lake-manifest.json", "scripts/lean_check.py",
-                "verification/rules-aeneas/check.sh", "SPEC-MANIFEST.sha256")):
+                "verification/rules-aeneas/check.sh", "SPEC-MANIFEST.sha256",
+                ".gitattributes", "lean/monetary-invariants/.gitattributes")):
             with self.subTest(path=path):
                 self.git("checkout", "-q", "-b", f"pr{index}", "main")
                 self.write(path, "changed\n")

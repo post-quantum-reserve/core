@@ -673,7 +673,7 @@ jobs:
           violations=()
           while IFS= LC_ALL=C read -r -d '' file; do
             case "$file" in
-              CONSTITUTION.md|deny.toml|LEDGER.json|INCENTIVES.md|SPEC-MANIFEST.sha256|lean/consensus-registry.yaml|.github/workflows/*|lean/*Spec.lean|lean/*/Axioms.lean|lean/*/lakefile.*|lean/*/lake-manifest.json|lean/*/lean-toolchain|lean/CoreLemmas/CoreLemmas.lean|lean/CoreLemmas/CoreLemmas/Basic.lean|verification/rules-aeneas/*Spec.lean|verification/rules-aeneas/Axioms.lean|verification/rules-aeneas/lakefile.*|verification/rules-aeneas/lake-manifest.json|verification/rules-aeneas/lean-toolchain|verification/rules-aeneas/check.sh|verification/rules-aeneas/install.sh|scripts/install_lean.sh|scripts/lean_check.py|scripts/lean_export.lean|scripts/spec_manifest.py|scripts/test_lean_check.py|scripts/test_proof_inventory.py|scripts/test_spec_manifest.py)
+              CONSTITUTION.md|deny.toml|LEDGER.json|INCENTIVES.md|SPEC-MANIFEST.sha256|*.gitattributes|lean/consensus-registry.yaml|.github/workflows/*|lean/*Spec.lean|lean/*/Axioms.lean|lean/*/lakefile.*|lean/*/lake-manifest.json|lean/*/lean-toolchain|lean/CoreLemmas/CoreLemmas.lean|lean/CoreLemmas/CoreLemmas/Basic.lean|verification/rules-aeneas/*Spec.lean|verification/rules-aeneas/Axioms.lean|verification/rules-aeneas/lakefile.*|verification/rules-aeneas/lake-manifest.json|verification/rules-aeneas/lean-toolchain|verification/rules-aeneas/check.sh|verification/rules-aeneas/install.sh|scripts/install_lean.sh|scripts/lean_check.py|scripts/lean_export.lean|scripts/spec_manifest.py|scripts/test_lean_check.py|scripts/test_proof_inventory.py|scripts/test_spec_manifest.py)
                 violations+=("$file")
                 ;;
             esac
