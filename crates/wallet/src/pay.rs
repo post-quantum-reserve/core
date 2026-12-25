@@ -18,6 +18,8 @@ pub const MAX_COINS: usize = 33;
 const BASE_WEIGHT: u64 = 16;
 const INPUT_WEIGHT: u64 = 7_930;
 const OUTPUT_WEIGHT: u64 = 512;
+/// Weight of an output that burns, besides its payload.
+const BURN_WEIGHT: u64 = 10;
 
 /// Smallest output that nodes pass on (`docs/mempool.md` §2). Smaller change goes to the fee.
 pub const MIN_OUTPUT: u64 = 7_930;
@@ -140,10 +142,17 @@ pub fn pay(
         BASE_WEIGHT + INPUT_WEIGHT * inputs as u64 + OUTPUT_WEIGHT * outputs
     };
     let old_weight = instead_of.map_or(1, |old| {
-        weight(
-            old.inputs.as_slice().len(),
-            old.outputs.as_slice().len() as u64,
-        )
+        // This wallet burns nothing, but the old payment can come from another program.
+        let burns = old
+            .outputs
+            .as_slice()
+            .iter()
+            .filter_map(|output| match output {
+                TxOut::Spendable(_) => None,
+                TxOut::BurnData(burn) => Some(BURN_WEIGHT + burn.payload.as_slice().len() as u64),
+            });
+        let spendable = old.outputs.as_slice().len() - burns.clone().count();
+        weight(old.inputs.as_slice().len(), spendable as u64) + burns.sum::<u64>()
     });
     let needed = |inputs: usize, outputs: u64| {
         let fee = match fee {
