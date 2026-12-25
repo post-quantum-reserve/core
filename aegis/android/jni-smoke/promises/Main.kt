@@ -17,7 +17,7 @@ private fun steps(seed: Int): List<Step> {
 
 /** Run [history]; what broke, or null. */
 private fun run(history: List<Step>, seen: MutableMap<String, Int>? = null, log: (String) -> Unit = {}): Throwable? = try {
-    val m = Machine(Break.entries.toSet(), log)
+    val m = Machine(Break.entries.filter { it.says != null }.toSet(), log)
     try { history.forEach(m::run); m.rest(); null } finally { seen?.let { s -> m.seen.forEach { (k, n) -> s.merge(k, n, Int::plus) } } }
 } catch (e: Throwable) { Disk.calm(); e }
 
@@ -45,16 +45,12 @@ private fun breaks(): Boolean {
         val e = try { b.history(Machine(emptySet()) { lines += it }); null } catch (e: Throwable) { e }
         Disk.calm()
         when {
-            e is Broken && e.promise == b.promise -> println("$b still breaks promise ${b.promise}: ${e.message}")
-            e == null -> { ok = false; println("$b no longer breaks promise ${b.promise}. Remove it from Breaks.kt and from the table in aegis/promises.md.\n" + lines.joinToString("\n")) }
-            else -> { ok = false; println("$b should break promise ${b.promise}, but: $e\n" + lines.joinToString("\n") + "\n" + e.stackTraceToString().take(1500)) }
+            b.says == null && e == null -> println("$b stays fixed")
+            b.says == null -> { ok = false; println("$b was fixed, and is back: $e\n" + lines.joinToString("\n") + "\n" + e!!.stackTraceToString().take(1500)) }
+            e is Broken && e.promise == b.promise && b.says in e.message!! -> println("$b still breaks promise ${b.promise}: ${e.message}")
+            e == null -> { ok = false; println("$b no longer breaks promise ${b.promise}. In Breaks.kt, put null in place of what it says, and take it out of the table in aegis/promises.md.\n" + lines.joinToString("\n")) }
+            else -> { ok = false; println("$b should break promise ${b.promise} and say \"${b.says}\", but: $e\n" + lines.joinToString("\n") + "\n" + e.stackTraceToString().take(1500)) }
         }
-    }
-    for (m in Mended.entries) {
-        val lines = mutableListOf<String>()
-        val e = try { m.history(Machine(emptySet()) { lines += it }); null } catch (e: Throwable) { e }
-        Disk.calm()
-        if (e != null) { ok = false; println("$m is back: $e\n" + lines.joinToString("\n") + "\n" + e.stackTraceToString().take(1500)) } else println("$m stays fixed")
     }
     return ok
 }
@@ -77,7 +73,7 @@ fun main(args: Array<String>) {
     Keys.install()
     Runtime.getRuntime().addShutdownHook(Thread { Phone.dir.deleteRecursively() })
     // A process that dies takes its threads with it.
-    Thread.setDefaultUncaughtExceptionHandler { _, e -> if (e !is Killed) { e.printStackTrace(); exitProcess(3) } }
+    Thread.setDefaultUncaughtExceptionHandler { t, e -> if (e !is Killed || t.name == "main") { e.printStackTrace(); exitProcess(3) } }
     val ok = when (args.firstOrNull()) {
         "breaks" -> breaks()
         "run" -> random(args[1].toInt(), args[2].toInt())

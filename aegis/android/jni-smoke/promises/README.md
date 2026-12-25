@@ -1,6 +1,6 @@
 # The promise machine
 
-It tests promises 1 to 10 of [promises.md](../../../promises.md) over long random histories: payments, payees, limits, restarts, failed saves, moved clocks, older files and a lying server, all in one history. After every step it compares the app with its own model of what the owner did, written from the promises.
+It tests promises 1 to 10 of [promises.md](../../../promises.md) over long random histories: payments, payees, limits, restarts, failed saves, moved clocks, older files and a lying server, all in one history. After every step, and after every call to the app that changes something, it compares the app with its own model of what the owner did, written from the promises.
 
 **What is real:** the app's `Aegis.kt`, `Vault.kt`, `ChainSync.kt`, `ElectrumLink.kt`, `SealedFile.kt` and `Native.kt`, the Rust library behind them, and the connection to the server. Only the one line that reads the clock is replaced.
 
@@ -20,9 +20,9 @@ When a history breaks a promise, the machine leaves out steps for as long as the
 
 ## Known breaks
 
-`Breaks.kt` holds each known break as one short history that **must still break**. So CI stays green while a break is open, and turns red as soon as it is fixed. Whoever fixes one removes its entry, and its text from the table in promises.md. The random histories keep out of the way of the listed breaks, so whatever they find is new. Without the entry, they go there too.
+`Breaks.kt` holds each known break as one short history that **must still break**, with the promise and the reason it names. So CI stays green while a break is open, and turns red as soon as it is fixed, or when the history breaks for another reason. The random histories keep out of the way of the open breaks, so whatever they find is new.
 
-`Mended`, in the same file, holds breaks of how the app saves its records that are fixed. Each history has a save fail or stop at every step in turn, and must keep every promise. `machine.sh breaks` runs them too.
+**Whoever fixes a break** puts `null` in place of its reason in `Breaks.kt`, and takes its text out of the table in promises.md. The entry stays, and from then on its history must keep every promise. The random histories also go there again, but they seldom hit just those steps, so without the entry the break could come back unseen.
 
 An entry is a debt, not an excuse: add one only for a break that is reported in an issue or in the pull request that adds it.
 
@@ -32,5 +32,7 @@ An entry is a debt, not an excuse: add one only for a break that is reported in 
 - `MainActivity.kt`. The machine repeats the order of its calls (sync, check, unlock, act) by hand.
 - Taproot accounts: the account here is a P2WPKH one, on regtest.
 - The Trezor path, promise 11, a real phone, a real Keystore and the fingerprint prompt.
+- Moving coins, payment requests, reorganisations of the chain, files of an older app version and server data padded to the size limit (#695).
+- The check that the newest block is recent. It is off on regtest.
 - Blocks from the future in random histories. They need real proof of work outside regtest. `Breaks.kt` has them.
 - A history that keeps every promise proves nothing about the others.

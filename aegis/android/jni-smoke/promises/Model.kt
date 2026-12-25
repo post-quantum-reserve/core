@@ -12,8 +12,11 @@ fun must(promise: Int, ok: Boolean, message: () -> String) { if (!ok) throw Brok
 
 const val HOUR = 3600L
 const val DAY = 24 * HOUR
-/** A wait may end this much early: Bitcoin's clock is loose (promise 2, first limit). */
-const val EARLY = 2 * HOUR + 600
+/** A wait may end this much early: Bitcoin's clock is loose (promise 2, first limit).
+ * With the phone clock set back, a record gets the median time past of the last
+ * sync: up to an hour old, and then up to six blocks behind. With Bitcoin's ten
+ * minutes a block that is two hours; the blocks here take [World.EVERY]. */
+const val EARLY = HOUR + 6 * World.EVERY
 /** A payment may leave a limit's period this much early, for the same reason. */
 const val LOOSE = 3 * HOUR
 
@@ -24,8 +27,16 @@ data class Rule(val value: Long, val next: Long? = null, val asked: Long = 0) {
     fun allows(x: Long) = x == value || (x == next && due())
     val loosest get() = if (due()) maxOf(value, next!!) else value
 
-    /** The owner asks for [x] while [used] applies. */
-    fun ask(x: Long, used: Long) = if (x > used) Rule(used, x, Clock.real) else Rule(x)
+    /**
+     * The owner asks for [x] while [used] applies. A looser value that has just
+     * come into use is no new request: in the app's file it still waits, and it
+     * waits again if the phone clock is set back. That is the safe side.
+     */
+    fun ask(x: Long, used: Long) = when {
+        x > used -> Rule(used, x, Clock.real)
+        x == used && x == next -> this
+        else -> Rule(x)
+    }
 }
 
 data class Payee(val cooling: Rule, val caps: Map<String, Rule>, val since: Map<String, Long>)
@@ -39,6 +50,8 @@ data class Payment(
     val confirmed: Long,
     /** Over a limit at Confirm, so nothing is shown before this. */
     val waits: Long,
+    /** The limits it was over at Confirm, as they were then. The wait covers these and no others (specification §5.6). */
+    val over: Map<String, Long>,
     /** The limit on one payment when it was confirmed. */
     val cap: Long,
     val debit: Long,
@@ -70,6 +83,16 @@ data class Model(
         fun rules(view: JSONObject): Map<String, Long> = WALLET.associateWith { limit(view.getJSONObject("rules"), it) } +
             listOf("external", "internal").associate { "window $it" to view.getJSONObject("window").getLong(it) }
         fun payeeRules(p: JSONObject): Map<String, Long> = PAYEE.associateWith { limit(p, it) }
+    }
+
+    /** Promise 2: a looser rule that the [view] has in force before its day is over. */
+    fun early(view: JSONObject): String? {
+        fun first(m: Map<String, Rule>, now: Map<String, Long>) = m.entries.firstOrNull { (k, r) -> r.next == now[k] && !r.allows(now.getValue(k)) }?.key
+        return first(rules, rules(view))?.let { "the looser rule $it is in force ${(Clock.real - rules.getValue(it).asked) / 360 / 10.0} h after it was asked for" }
+            ?: view.getJSONArray("payees").objects().firstNotNullOfOrNull { o ->
+                val name = o.getString("name")
+                payees[name]?.let { p -> first(p.caps + ("cooling_off" to p.cooling), payeeRules(o) + ("cooling_off" to -o.getLong("cooling_off"))) }?.let { "the looser $it of $name is in force too early" }
+            }
     }
 
     /** Why the app's [view] is not this state, or null if it is. */
