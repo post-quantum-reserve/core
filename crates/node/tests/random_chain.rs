@@ -336,7 +336,7 @@ fn random_block_trees_match_lean() {
             ["block", ref fields @ ..] => {
                 let other_branch = replay(chain.as_mut().unwrap(), fields);
                 *seen.entry(format!("is {}", fields[1])).or_default() += 1;
-                *seen.entry(fields[0].into()).or_default() += 1;
+                *seen.entry(fields[..2].join(" ")).or_default() += 1;
                 *seen.entry("reorganization".into()).or_default() += usize::from(other_branch);
             }
             _ => panic!("not a line of random-blocks"),
@@ -354,7 +354,12 @@ fn random_block_trees_match_lean() {
     ] {
         assert!(seen[what] >= 20, "too few: {what}");
     }
-    for what in ["heavy", "too-heavy", "ceiling"] {
-        assert!(seen[what] >= 1);
+    for what in [
+        "heavy valid",
+        "too-heavy invalid",
+        "ceiling valid",
+        "ceiling header",
+    ] {
+        assert!(seen.contains_key(what), "none: {what}");
     }
 }

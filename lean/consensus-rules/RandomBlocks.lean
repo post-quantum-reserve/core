@@ -889,17 +889,18 @@ def heavyBody (net : Net) (h : Nat) (u : Utxo) (target : Nat) : Gen (List Transa
     return first :: spends
   let none5 := List.replicate 5 (none : Option Nat)
   let base := weightOf (← build 0 [300, 300, 300, 300, 300] none5)
-  let more := (target - base) / 512
-  let rest := (target - base) % 512
+  -- A burn weighs 10 to 90 and a miner tag 0 to 100. There is always a burn.
+  let spare := target - base
+  let more := (spare - 39) / 512
+  let rest := spare - 512 * more
   let outs := (List.range 5).map fun i => 300 + more / 5 + if i < more % 5 then 1 else 0
-  -- A burn weighs 10 to 90 and a miner tag 0 to 100.
-  let burns := min 5 ((rest + 89) / 90)
-  let burnt := min rest (90 * burns)
-  let burnt := if rest - burnt = 0 && burnt < 100 then 0 else burnt
+  let tag ← between (rest - 450) (min 100 (rest - 10))
+  let burnt := rest - tag
+  let burns := (burnt + 89) / 90
   let sizes := (List.range 5).map fun i =>
-    if i < burns && burnt > 0 then some (burnt / burns + (if i < burnt % burns then 1 else 0) - 10)
+    if i < burns then some (burnt / burns + (if i < burnt % burns then 1 else 0) - 10)
     else none
-  let txs ← build (rest - burnt) outs sizes
+  let txs ← build tag outs sizes
   if weightOf txs = target then return txs
   else throw s!"a heavy block weighs {weightOf txs} and not {target}"
 
@@ -1023,7 +1024,7 @@ def quietBlocks : Nat := 726
 def genesis : Gen (Tree × String) := do
   let nBits ← pick [0x20100000, 0x20080000, 0x200c1234]
   let pace ← pick [30, 110, 120, 150]
-  let ts ← pick [0, 1800000000, MAX_CONSENSUS_TIMESTAMP - quietBlocks * pace - 1000000]
+  let ts ← pick [0, 1800000000, MAX_CONSENSUS_TIMESTAMP - 20000000]
   let tx ← coinbase (testEnv sha3) 0 0 0 (← randomBytes 8)
   let net : Net := ⟨testEnv sha3, nBits, ts⟩
   let (a, b) ← roots net [tx]
