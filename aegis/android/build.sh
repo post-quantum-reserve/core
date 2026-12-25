@@ -8,7 +8,8 @@
 # debug (the default) uses the Rust and NDK it finds: Rust with the
 # aarch64-linux-android and x86_64-linux-android targets, NDK r26 or later.
 # release builds an unsigned APK that anyone can rebuild byte for byte: it
-# installs and uses the versions in release-toolchain.env and starts clean.
+# installs and uses the versions in release-toolchain.env and starts clean,
+# with new homes for rustup, cargo and Gradle. So it downloads everything again.
 # Both need the Android SDK with platform 35, JDK 17 and curl (gradle.sh
 # fetches the pinned Gradle), on x86_64 Linux.
 #
@@ -34,11 +35,39 @@ debug)
   ;;
 release)
   . "$here/release-toolchain.env"
+  RUST_VERSION="$RUST_VERSION-x86_64-unknown-linux-gnu"
+  # cargo reads settings from every folder above the one it runs in.
+  dir="$root"
+  while [ "$dir" != / ]; do
+    dir=$(dirname "$dir")
+    for file in "${dir%/}"/.cargo/config{,.toml}; do
+      if [ -e "$file" ]; then
+        echo "cargo would read $file, which can change this APK. Move the checkout to a folder that is not below it." >&2
+        exit 1
+      fi
+    done
+  done
   java="${JAVA_HOME:+$JAVA_HOME/bin/}java"
   if ! "$java" -version 2>&1 | grep -q "version \"$JDK_MAJOR\\."; then
     echo "The release build needs JDK $JDK_MAJOR." >&2
     exit 1
   fi
+  # Settings of the caller that would change the APK.
+  for name in $(compgen -e); do
+    case "$name" in
+    CARGO_BUILD_* | CARGO_PROFILE_* | CARGO_TARGET_* | CARGO_ENCODED_RUSTFLAGS | CARGO_INCREMENTAL | RUSTFLAGS | RUSTC* | RUSTUP_TOOLCHAIN | CFLAGS* | LDFLAGS* | ORG_GRADLE_PROJECT_*)
+      unset "$name"
+      ;;
+    esac
+  done
+  # New homes, because these tools check a hash when they download a file, not
+  # when they use the unpacked copy: a crate edited in the caller's cargo home
+  # would go into the APK without a message (#651).
+  homes="$root/target/aegis-release-homes"
+  rm -rf "$homes"
+  trap 'rm -rf "$homes" || true' EXIT
+  export RUSTUP_HOME="$homes/rustup" CARGO_HOME="$homes/cargo" GRADLE_USER_HOME="$homes/gradle"
+  mkdir -p "$RUSTUP_HOME" "$CARGO_HOME" "$GRADLE_USER_HOME"
   rustup toolchain install "$RUST_VERSION" --profile minimal --no-self-update \
     --target aarch64-linux-android --target x86_64-linux-android
   toolchain=("+$RUST_VERSION")
@@ -48,17 +77,7 @@ release)
     "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK_VERSION" < /dev/null
   fi
   grep -qx "Pkg.Revision *= *$NDK_VERSION" "$ndk/source.properties"
-  # Settings of the caller that would change the compiled library.
-  for name in $(compgen -e); do
-    case "$name" in
-    CARGO_BUILD_* | CARGO_PROFILE_* | CARGO_TARGET_* | CARGO_ENCODED_RUSTFLAGS | CARGO_INCREMENTAL | RUSTFLAGS | RUSTC* | CFLAGS* | LDFLAGS*)
-      unset "$name"
-      ;;
-    esac
-  done
-  for file in "${CARGO_HOME:-$HOME/.cargo}"/config{,.toml} "${GRADLE_USER_HOME:-$HOME/.gradle}/gradle.properties"; do
-    [ ! -e "$file" ] || echo "Warning: your settings in $file can change this APK." >&2
-  done
+  cd "$root" # so that cargo reads no settings from the caller's folder
   target_dir="$root/target/aegis-release"
   rm -rf "$target_dir" "$jni"
   tasks=(clean assembleRelease --no-build-cache)

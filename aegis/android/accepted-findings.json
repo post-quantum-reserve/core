@@ -30,7 +30,7 @@
     "rust/hard-coded-cryptographic-value crates/aegis-check/src/signed.rs x1: let mut out = [0u8; 32];": {
       "reason": "False alarm. A zero-filled buffer that is overwritten with a number from the signature being checked. No nonce is made here."
     },
-    "rust/hard-coded-cryptographic-value crates/aegis-check/src/signed.rs x1: let mut nonce = [0u8; 32];": {
+    "rust/hard-coded-cryptographic-value crates/aegis-check/src/signed.rs x1: let mut nonce = [0u8; 32]; (2 of 2)": {
       "reason": "False alarm. A zero-filled buffer that is overwritten with bytes from the signature being checked. No nonce is made here."
     }
   }

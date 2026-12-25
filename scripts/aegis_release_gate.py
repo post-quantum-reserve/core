@@ -11,7 +11,8 @@ counts must be named, with a reason, in aegis/android/accepted-findings.json,
 or the check fails. An entry with an `until` date stops counting on that day.
 A scanner that stopped part-way finds nothing and looks clean, so each must
 also show that it looked: both flaw databases, MobSF's own log without an
-error, and CodeQL's list of the files it read.
+error and a decompiled file for each of the app's classes, and CodeQL's list of
+the files it read.
 
 `report` writes report.md and report.json for one APK. It passes only if every
 check in CHECKS has a result, each passed, and each that looked at an APK
@@ -30,6 +31,9 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))  # python3 -I leaves it out
+import aegis_apk_surface  # noqa: E402
+
 ACCEPTED = ROOT / "aegis" / "android" / "accepted-findings.json"
 REVIEW = ROOT / "aegis" / "android" / "security-review.json"
 
@@ -107,31 +111,43 @@ def osv(scan: dict, crates: set[str], shipped: set[str]) -> tuple[dict[str, str]
     return findings, notes, len(seen)
 
 
-def mobsf(scan: dict, sha256: str, libraries: set[str]) -> dict[str, str]:
-    """Serious findings. `libraries` are the native libraries in the APK, each of which MobSF must have read."""
+def mobsf(scan: dict, sha256: str, libraries: set[str], classes: set[str]) -> dict[str, str]:
+    """Serious findings. `libraries` are the native libraries in the APK and `classes` the
+    app's own classes, each of which MobSF must have read."""
     if scan.get("sha256") != sha256:
         raise Bad("the MobSF report is not about this APK")
     out: dict[str, str] = {}
+    places: dict[str, list[str]] = {}
+
+    def add(key: str, what: str) -> None:
+        places.setdefault(key, []).append(what)
+
     serious = {"high", "warning", "hotspot", "dangerous"}
     for f in scan["manifest_analysis"]["manifest_findings"]:
         if f["severity"] in serious:
-            out[f"manifest {f['rule']}"] = re.sub(r"<[^>]+>", " ", f["title"])
+            add(f"manifest {f['rule']}", re.sub(r"<[^>]+>", " ", f["title"]))
     for sev, text, title in scan["certificate_analysis"]["certificate_findings"]:
         if sev in serious:
-            out[f"certificate {title}"] = text
+            add(f"certificate {title}", text)
     for f in scan["network_security"]["network_findings"]:
         if f["severity"] in serious:
-            out[f"network {f['description']}"] = str(f["scope"])
-    # A step that gave up part-way says so only here; what it found until then looks like a whole scan.
+            add(f"network {f['description']}", str(f["scope"]))
+    # The number is in the name, so an acceptance of one covers no second one.
+    out |= {key + (f" x{len(what)}" if len(what) > 1 else ""): "; ".join(what) for key, what in places.items()}
+    # A step that timed out says so only here; what it found until then looks like a whole scan.
     logs = scan.get("logs")
     if not logs or (bad := [x["status"] for x in logs if x["exception"]]):
         raise Bad(f"MobSF did not finish: {', '.join(bad) if logs else 'it kept no log'}")
     # All stay empty when the decompiler reads nothing. The app opens its one connection in Kotlin.
     if not scan["code_analysis"].get("summary") or not scan.get("android_api", {}).get("api_tcp"):
         raise Bad("MobSF did not read the app's code")
+    # A decompiler that crashed leaves no entry in the log, only fewer files (mobsf.sh lists them).
+    if not classes or (missed := sorted(classes - set(scan["java_files"]))):
+        raise Bad(f"MobSF did not decompile {', '.join(missed) if classes else 'the app: it has no classes'}")
     for rule, f in scan["code_analysis"]["findings"].items():
         if f["metadata"]["severity"] in serious:
-            out[f"code {rule} x{len(f['files'])}"] = f"{f['metadata']['description']} ({', '.join(sorted(f['files']))})"
+            for file, at in f["files"].items():
+                out[f"code {rule} {file} x{len(at.split(','))}"] = f"{f['metadata']['description']} (line {at})"
     if not libraries or libraries != {lib["name"] for lib in scan["binary_analysis"]}:
         raise Bad("MobSF did not read the native libraries")
     for lib in scan["binary_analysis"]:
@@ -152,6 +168,9 @@ def mobsf(scan: dict, sha256: str, libraries: set[str]) -> dict[str, str]:
 # CodeQL reads the whole repository; only the app's own code counts here.
 def own_crates(top: str = "crates/aegis-jni") -> set[str]:
     """The folders of the repository's own crates that go into the native library."""
+    root = tomllib.loads((ROOT / "Cargo.toml").read_text())
+    if "patch" in root or "replace" in root:
+        raise Bad("Cargo.toml replaces a crate, so code from elsewhere may be in the app, which this does not read")
     out, todo = set(), [ROOT / top]
     while todo:
         folder = todo.pop().resolve()
@@ -159,6 +178,10 @@ def own_crates(top: str = "crates/aegis-jni") -> set[str]:
             continue
         out.add(name)
         manifest = tomllib.loads((folder / "Cargo.toml").read_text())
+        # IN_APP looks for the code in these two places.
+        library, script = manifest.get("lib", {}).get("path", "src/lib.rs"), manifest.get("package", {}).get("build", "build.rs")
+        if not re.fullmatch(r"src/(?!.*\.\.).+", library) or script not in ("build.rs", True, False):
+            raise Bad(f"{name} keeps its code outside src/ and build.rs, which this does not read")
         for part in (manifest, *manifest.get("target", {}).values()):
             for entry in (*part.get("dependencies", {}).values(), *part.get("build-dependencies", {}).values()):
                 if isinstance(entry, dict) and entry.get("workspace"):
@@ -179,10 +202,16 @@ def app_sources() -> set[str]:
 
 
 def source_line(uri: str, line: int) -> str:
+    """The text of the line, and which one it is if the file has the same line more than once."""
     try:
-        return " ".join((ROOT / uri).read_text().splitlines()[line - 1].split())
-    except (OSError, IndexError):
-        raise Bad(f"CodeQL names line {line} of {uri}, which is not there") from None
+        lines = [" ".join(x.split()) for x in (ROOT / uri).read_text().splitlines()]
+    except OSError:
+        lines = []
+    if not 1 <= line <= len(lines):
+        raise Bad(f"CodeQL names line {line} of {uri}, which is not there")
+    code = lines[line - 1]
+    same = lines.count(code)
+    return code + (f" ({lines[:line].count(code)} of {same})" if same > 1 else "")
 
 
 def codeql(files: dict[str, dict], sources: set[str]) -> tuple[dict[str, str], list[str]]:
@@ -304,8 +333,10 @@ def main(argv: list[str]) -> int:
                 r["notes"] += notes
             case ["mobsf", scan, apk, out]:
                 sha = sha256(Path(apk))
-                native = {n for n in zipfile.ZipFile(apk).namelist() if n.endswith(".so")}
-                r = result("mobsf", mobsf(json.loads(Path(scan).read_text()), sha, native), accepted("mobsf"), today.date(), apk_sha256=sha)
+                files = zipfile.ZipFile(apk)
+                native = {n for n in files.namelist() if n.endswith(".so")}
+                classes = aegis_apk_surface.app_classes(files)
+                r = result("mobsf", mobsf(json.loads(Path(scan).read_text()), sha, native, classes), accepted("mobsf"), today.date(), apk_sha256=sha)
             case ["codeql", folder, out]:
                 files = {str(p.relative_to(folder)): json.loads(p.read_text()) for p in Path(folder).rglob("*.sarif")}
                 found, notes = codeql(files, app_sources())

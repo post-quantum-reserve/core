@@ -210,13 +210,14 @@ class Surface(unittest.TestCase):
             "manifest manifest/application debuggable=true",
             "manifest manifest/application label=\"Aegis\" allowBackup=true theme=@0x1",
             "class android.webkit.WebView", "class android.location.LocationManager", "class dalvik.system.DexClassLoader",
-            "class java.lang.ProcessBuilder", "method android.system.Os.connect", "method inherited.startService", "method android.app.Activity.startService",
+            "class java.lang.ProcessBuilder", "method android.system.Os.connect", "method inherited.startService", "method android.app.Activity.startService", "method android.content.Context.startService",
+            "method android.app.PendingIntent.getService", "method android.app.PendingIntent.getForegroundService",
             "native lib/arm64-v8a/libaegis_jni.so connect", "native lib/arm64-v8a/libaegis_jni.so dlopen",
             *("uses org.continuon.aegis " + x for x in (
                 "java.net.URL", "java.net.URLConnection", "java.net.HttpURLConnection", "javax.net.ssl.HttpsURLConnection", "java.net.DatagramSocket",
                 "java.lang.Class.forName", "java.lang.Class.getMethod", "java.lang.Class.getDeclaredConstructors", "java.lang.Class.getClassLoader",
                 "java.lang.reflect.Method", "java.lang.invoke.MethodHandles", "java.lang.ClassLoader.loadClass", "java.lang.Runtime",
-                "java.lang.System.load", "java.util.ServiceLoader", "android.webkit.WebView", "dalvik.system.InMemoryDexClassLoader", "invoke-by-handle")),
+                "java.lang.System.load", "java.util.ServiceLoader", "java.util.ResourceBundle", "android.webkit.WebView", "dalvik.system.InMemoryDexClassLoader", "invoke-by-handle")),
         ):
             self.assertEqual(surface.judge([line], [line]), [f"never allowed: {line}"])
 
@@ -276,13 +277,14 @@ class Scanners(unittest.TestCase):
     def scan(self):
         return {"sha256": "aa", "manifest_analysis": {"manifest_findings": []}, "certificate_analysis": {"certificate_findings": []},
                 "network_security": {"network_findings": []}, "code_analysis": {"findings": {}, "summary": {"high": 0, "info": 1}}, "android_api": {"api_tcp": {"files": {}, "metadata": {}}},
-                "logs": [{"status": "Decompiling APK to Java with JADX", "exception": None}],
+                "logs": [{"status": "Decompiling APK to Java with JADX", "exception": None}], "java_files": ["kotlin.K", "org.continuon.aegis.A"],
                 "binary_analysis": [{"name": f"lib/{a}/l.so", "nx": {"severity": "info", "description": "d"}} for a in "xy"],
                 "trackers": {"trackers": []}, "domains": {}, "firebase_urls": [],
                 "exported_count": {"exported_activities": 0, "exported_services": 0, "exported_receivers": 0, "exported_providers": 0}}
 
     def test_mobsf(self):
         libs = {"lib/x/l.so", "lib/y/l.so"}
+        self.enterContext(mock.patch.object(gate, "mobsf", lambda *a, real=gate.mobsf: real(*a, {"org.continuon.aegis.A"})))
         self.assertEqual(gate.mobsf(self.scan(), "aa", libs), {})
         with self.assertRaises(gate.Bad):
             gate.mobsf(self.scan(), "bb", libs)
@@ -316,11 +318,20 @@ class Scanners(unittest.TestCase):
             s = self.scan()
             change(s)
             self.assertEqual(len(gate.mobsf(s, "aa", libs)), 1)
-        # The name says which library and how many files, so an acceptance covers no other.
+        # The name says which library, or which file and how many places, so an acceptance covers no other.
         s = self.scan()
         s["binary_analysis"][1]["nx"].update(severity="high")
-        s["code_analysis"]["findings"].update(r={"metadata": {"severity": "high", "description": "d"}, "files": {"f": "1", "g": "2"}})
-        self.assertEqual(set(gate.mobsf(s, "aa", libs)), {"binary nx lib/y/l.so", "code r x2"})
+        s["code_analysis"]["findings"].update(r={"metadata": {"severity": "high", "description": "d"}, "files": {"f": "1", "g": "2,9"}})
+        s["manifest_analysis"]["manifest_findings"] += [{"rule": "m", "severity": "high", "title": t} for t in "tu"]
+        self.assertEqual(set(gate.mobsf(s, "aa", libs)), {"binary nx lib/y/l.so", "code r f x1", "code r g x2", "manifest m x2"})
+
+    def test_mobsf_must_have_decompiled_every_class_of_the_app(self):
+        libs, a, b = {"lib/x/l.so", "lib/y/l.so"}, "org.continuon.aegis.A", "org.continuon.aegis.B"
+        self.assertEqual(gate.mobsf(self.scan(), "aa", libs, {a}), {})
+        # A decompiler that crashed after the first class: nothing in MobSF's log says so.
+        for classes in ({a, b}, set()):
+            with self.assertRaises(gate.Bad):
+                gate.mobsf(self.scan(), "aa", libs, classes)
 
     def sarif(self, *uris, read=(), **kinds):
         def at(uris):
@@ -358,25 +369,37 @@ class Scanners(unittest.TestCase):
     def test_a_new_crate_of_the_app_is_found(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
+            (root / "Cargo.toml").write_text("")
             for name, text in (("a", '[dependencies]\nb = {path = "../b"}\nx = "1"\n[dev-dependencies]\nno = {path = "../no"}'),
                                ("b", '[target."cfg(unix)".dependencies]\nc = {path = "../c"}\n[build-dependencies]\nd = {path = "../d"}'),
-                               ("c", ""), ("d", ""), ("no", ""), ("w", "[dependencies]\nx.workspace = true")):
+                               ("c", '[lib]\npath = "src/c.rs"'), ("d", ""), ("no", ""), ("w", "[dependencies]\nx.workspace = true"),
+                               ("l", '[lib]\npath = "impl/lib.rs"'), ("m", '[lib]\npath = "src/../impl/lib.rs"'), ("s", '[package]\nbuild = "codegen.rs"')):
                 (root / name).mkdir()
                 (root / name / "Cargo.toml").write_text(text)
             with mock.patch.object(gate, "ROOT", root):
                 self.assertEqual(gate.own_crates("a"), {"a", "b", "c", "d"})
-                with self.assertRaises(gate.Bad):
-                    gate.own_crates("w")
+                for bad in "wlms":
+                    with self.assertRaises(gate.Bad, msg=bad):
+                        gate.own_crates(bad)
+                for table in ("patch.crates-io", "replace"):
+                    (root / "Cargo.toml").write_text(f'[{table}]\nk = {{path = "k"}}')
+                    with self.assertRaises(gate.Bad):
+                        gate.own_crates("a")
 
     def test_each_accepted_codeql_line_is_in_its_file(self):
         for key in gate.accepted("codeql"):
             name, code = key.split(": ", 1)
             uri = name.split(" ")[1]
-            lines = [" ".join(x.split()) for x in (gate.ROOT / uri).read_text().splitlines()]
-            self.assertIn(code, lines)
-            self.assertEqual(gate.source_line(uri, lines.index(code) + 1), code)
-        with self.assertRaises(gate.Bad):
-            gate.source_line("Cargo.toml", 10 ** 6)
+            count = len((gate.ROOT / uri).read_text().splitlines())
+            self.assertEqual([gate.source_line(uri, n) for n in range(1, count + 1)].count(code), 1, key)
+
+    def test_the_line_says_which_one_it_is(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(gate, "ROOT", Path(tmp)):
+            (Path(tmp) / "f").write_text("a;\nb  c;\n  a;\n")
+            self.assertEqual([gate.source_line("f", n) for n in (1, 2, 3)], ["a; (1 of 2)", "b c;", "a; (2 of 2)"])
+            for uri, n in (("f", 0), ("f", -1), ("f", 4), ("g", 1)):
+                with self.assertRaises(gate.Bad):
+                    gate.source_line(uri, n)
 
     def test_codeql_must_have_read_every_file_of_the_app(self):
         app, java = "crates/aegis-check/src/tx.rs", {"java": self.sarif()}
@@ -436,14 +459,16 @@ class Scanners(unittest.TestCase):
             table, scan = t / "accepted.json", self.scan()
             table.write_text(json.dumps({"mobsf": {}, "codeql": {}}))
             with zipfile.ZipFile(t / "a.apk", "w") as f:
-                for n in ("lib/x/l.so", "lib/y/l.so", "classes.dex"):
+                for n in ("lib/x/l.so", "lib/y/l.so"):
                     f.writestr(n, "x")
+                names = ["Lorg/continuon/aegis/A$B;", "Lorg/continuon/aegis/A;", "Lkotlin/K;"]
+                f.writestr("classes.dex", dex(names, [0, 1, 2], [(0, []), (1, []), (2, [])]))
             scan["sha256"] = hashlib.sha256((t / "a.apk").read_bytes()).hexdigest()
             for n in ("java", "rust"):
                 (t / "sarif" / n).mkdir(parents=True)
             (t / "sarif/java/j.sarif").write_text(json.dumps(self.sarif()))
             with mock.patch.object(gate, "ACCEPTED", table):
-                for change, code in (({}, 0), ({"binary_analysis": scan["binary_analysis"][:1]}, 1)):
+                for change, code in (({}, 0), ({"binary_analysis": scan["binary_analysis"][:1]}, 1), ({"java_files": ["kotlin.K"]}, 1)):
                     (t / "scan").write_text(json.dumps(scan | change))
                     self.assertEqual(quietly(gate.main, "mobsf", str(t / "scan"), str(t / "a.apk"), str(t / "r.json"))[0], code)
                 for read, code in ((sorted(gate.app_sources()), 0), ((), 1)):

@@ -63,10 +63,11 @@ FORBIDDEN = [
     r'class java\.lang\.ProcessBuilder.*',
     r'method android\.system\.Os\.(socket|connect|sendto|execve?|dup2)',
     r'method android\.(content\.Context|app\.Activity)\.(bindService|startService|startForegroundService|createPackageContext)',
+    r'method android\.app\.PendingIntent\.get(Foreground)?Service',
     r'method inherited\.(bindService|startService|startForegroundService|createPackageContext)',
     # What the libraries name for their own use, the app's own classes may not.
     r'uses org\.continuon\.aegis (android\.webkit|dalvik|java\.lang\.(reflect|invoke|ClassLoader|Runtime|Process|ProcessBuilder)'
-    r'|java\.nio\.channels|java\.util\.(jar|ServiceLoader)|java\.net\.(URL|Http|Jar|Datagram|Multicast|ServerSocket|Proxy)'
+    r'|java\.nio\.channels|java\.util\.(jar|ServiceLoader|ResourceBundle)|java\.net\.(URL|Http|Jar|Datagram|Multicast|ServerSocket|Proxy)'
     r'|javax\.net\.ssl\.Https)\S*',
     r'uses org\.continuon\.aegis java\.lang\.Class\.(forName|newInstance|get(Declared|Enclosing)?(Method|Constructor|Field|Class)(es|s|Loader)?|getResource\w*)',
     r'uses org\.continuon\.aegis (java\.lang\.System\.load|invoke-.*)',
@@ -76,11 +77,12 @@ FORBIDDEN = [
 # Outside classes that cannot reach the phone or the network. The rest is listed.
 PLAIN = re.compile(r"(java\.(lang|util|io|math|text|time|nio)|kotlin)(\.|$)")
 NOT_PLAIN = re.compile(r"java\.lang\.(Process|ProcessBuilder|Runtime|ClassLoader|System|reflect|invoke)\b"
-                       r"|java\.nio\.channels|java\.util\.(prefs|logging|jar|ServiceLoader)|java\.io\.Object")
+                       r"|java\.nio\.channels|java\.util\.(prefs|logging|jar|ServiceLoader|ResourceBundle)|java\.io\.Object")
 # Classes that can do harmless and harmful things: their methods are listed too.
 APP = "org.continuon.aegis."
 METHODS_OF = {"android.system.Os", "java.lang.System", "java.lang.ClassLoader", "java.lang.Class",
-              "android.content.Context", "android.content.ContentResolver", "android.app.Activity"}
+              "android.content.Context", "android.content.ContentResolver", "android.app.Activity",
+              "android.app.PendingIntent"}
 
 
 class Bad(Exception):
@@ -219,6 +221,12 @@ def uses(named: set[tuple[str, str, str]], defined: set[str]) -> list[str]:
         elif listed(name):
             out.add(f"uses {package(own)} {name}")
     return sorted(out)
+
+
+def app_classes(apk: zipfile.ZipFile) -> set[str]:
+    """The app's own classes, without those inside another: a decompiler writes one file for each."""
+    dexes = [data for n in apk.namelist() if (data := apk.read(n))[:4] == b"dex\n"]
+    return {n for data in dexes for n in dex_types(data)[1] if n.startswith(APP) and "$" not in n}
 
 
 def native_imports(readelf: str) -> list[str]:

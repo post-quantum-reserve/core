@@ -1,0 +1,93 @@
+"""Tests for `aegis/android/build.sh release` with stand-in tools: what the
+caller's machine may not bring into the APK (#651)."""
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+# Each stand-in writes down where it ran and which homes it was given.
+RECORD = 'echo "$(basename "$0")|$PWD|$RUSTUP_HOME|$CARGO_HOME|$GRADLE_USER_HOME|${RUSTUP_TOOLCHAIN-}|${ORG_GRADLE_PROJECT_x-}|$*" >> "$LOG"\n'
+CARGO = """[ "$2" = build ] || exit 1
+[ -z "$(ls "$CARGO_HOME")" ] || [ -e "$CARGO_HOME/mine" ] || exit 9
+touch "$CARGO_HOME/mine"
+while [ $# -gt 0 ]; do
+  case "$1" in --target-dir) out=$2 ;; --target) target=$2 ;; esac
+  shift
+done
+mkdir -p "$out/$target/release"
+echo lib > "$out/$target/release/libaegis_jni.so"
+"""
+
+
+class ReleaseBuild(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.top = Path(tmp.name).resolve()
+        self.root, self.home = self.top / "src/core", self.top / "home"
+        here = self.root / "aegis/android"
+        here.mkdir(parents=True)
+        for f in ("build.sh", "release-toolchain.env"):
+            shutil.copy(ROOT / "aegis/android" / f, here)
+        pins = dict(x.split("=") for x in (here / "release-toolchain.env").read_text().splitlines() if "=" in x and x[0] != "#")
+        self.rust = pins["RUST_VERSION"] + "-x86_64-unknown-linux-gnu"
+        self.tool(here / "gradle.sh", RECORD + 'mkdir -p app/build/outputs/apk/release; echo apk > app/build/outputs/apk/release/app-release-unsigned.apk\n')
+        (self.root / "scripts").mkdir()
+        (self.root / "scripts/check_gradle_licences.py").write_text("")
+        for name, body in (("rustup", RECORD), ("cargo", RECORD + CARGO), ("rustc", "echo /sysroot\n"),
+                           ("java", f'echo \'openjdk version "{pins["JDK_MAJOR"]}.0.1"\' >&2\n')):
+            self.tool(self.top / "bin" / name, body)
+        sdk = self.top / "sdk"
+        for f, text in ((f"ndk/{pins['NDK_VERSION']}", f"Pkg.Revision = {pins['NDK_VERSION']}\n"), ("platforms/android-35", "Pkg.Revision=2\n")):
+            (sdk / f).mkdir(parents=True)
+            (sdk / f / "source.properties").write_text(text)
+        # What the caller has: an altered crate and settings of their own.
+        for f in (".cargo/registry/src/k/lib.rs", ".cargo/config.toml", ".gradle/init.d/x.gradle"):
+            (self.home / f).parent.mkdir(parents=True, exist_ok=True)
+            (self.home / f).write_text("altered")
+        self.env = {"PATH": f"{self.top / 'bin'}:{os.environ['PATH']}", "HOME": str(self.home), "LOG": str(self.top / "log"), "ANDROID_HOME": str(sdk),
+                    "CARGO_HOME": str(self.home / ".cargo"), "GRADLE_USER_HOME": str(self.home / ".gradle"), "RUSTUP_HOME": str(self.home / ".rustup"),
+                    "RUSTUP_TOOLCHAIN": "nightly", "ORG_GRADLE_PROJECT_x": "1"}
+
+    def tool(self, path, body):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("#!/usr/bin/env bash\nset -eu\n" + body)
+        path.chmod(0o755)
+
+    def build(self):
+        return subprocess.run([self.root / "aegis/android/build.sh", "release"], cwd=self.home, env=self.env, capture_output=True, text=True)
+
+    def test_it_uses_nothing_from_the_callers_homes(self):
+        homes = self.root / "target/aegis-release-homes"
+        (homes / "cargo").mkdir(parents=True)
+        (homes / "cargo/planted").write_text("left from an earlier run")
+        r = self.build()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        calls = [x.split("|") for x in (self.top / "log").read_text().splitlines()]
+        self.assertEqual([c[0] for c in calls], ["rustup", "cargo", "cargo", "gradle.sh"])
+        for name, folder, *rest, args in calls:
+            self.assertEqual(rest, [str(homes / x) for x in ("rustup", "cargo", "gradle")] + ["", ""], name)
+            self.assertIn(self.rust if name != "gradle.sh" else "assembleRelease", args)
+            if name == "cargo":
+                self.assertEqual(folder, str(self.root))
+        self.assertFalse(homes.exists())
+
+    def test_it_stops_if_cargo_would_read_settings_from_above(self):
+        for folder in (self.top, self.root.parent):
+            for name in ("config", "config.toml"):
+                f = folder / ".cargo" / name
+                f.parent.mkdir(exist_ok=True)
+                f.write_text("")
+                r = self.build()
+                self.assertEqual(r.returncode, 1)
+                self.assertIn(str(f), r.stderr)
+                self.assertFalse((self.top / "log").exists())
+                f.unlink()
+        self.assertEqual(self.build().returncode, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
