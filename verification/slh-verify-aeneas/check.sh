@@ -43,3 +43,10 @@ export MATHLIB_NO_CACHE_ON_UPDATE=1
 export CI=true
 lake build --no-cache
 lake exe axioms
+
+echo "=== Checking every module with the kernel ==="
+# lake build accepts a theorem that was added without the kernel's check. leanchecker does not. It
+# fails on more than one module at a time.
+for file in SlhVerifyAeneas/*.lean; do
+  lake env leanchecker "SlhVerifyAeneas.$(basename "$file" .lean)"
+done

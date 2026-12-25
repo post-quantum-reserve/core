@@ -26,6 +26,10 @@ def claims : List Claim := [
   ⟨`SlhVerifyAeneas.verify_matches, `SlhVerifyAeneas.VerifyMatchesStmt,
     [rust `slh_verify.verify, fips `Fips205.slh_verify]⟩]
 
+/-- The theorems in `NonVacuous.lean`, which show that the statements are not empty. -/
+def required : List Name := [
+  `SlhVerifyAeneas.zeroHashes_implements, `SlhVerifyAeneas.verify_zeros, `SlhVerifyAeneas.not_constant]
+
 abbrev EnvM := StateM Environment
 
 instance : MonadEnv EnvM where
@@ -58,6 +62,8 @@ def main : IO UInt32 := do
   let env ← importModules #[{ module := `SlhVerifyAeneas }] {} 0
   let mut errors : List String := []
   for c in claims do errors := errors ++ (← checkClaim env c)
+  for n in required do
+    unless (env.find? n matches some (.thmInfo _)) do errors := s!"{n} is not a theorem" :: errors
   -- Every statement must be proved, and nothing in this package may be assumed.
   let names := env.constants.map₁.toList.filter fun (n, _) =>
     ((moduleOf? env n).map (·.getRoot)) == some `SlhVerifyAeneas
