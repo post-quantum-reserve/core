@@ -56,16 +56,16 @@ Out of scope for agents: new attacks on deployed cryptography such as SHA-2, SHA
 
 **You may not:**
 
-- Touch any system you do not own or that the window's terms do not name: other people's nodes, maintainers' accounts or machines, GitHub or other hosting.
-- Flood the test network or any node with traffic, or use social engineering.
+- Touch any system you do not own, unless the window's terms name it: other people's nodes, maintainers' accounts or machines, GitHub or other hosting.
+- Flood the test network or anyone else's node with traffic, or use social engineering.
 - After launch, spend or attempt to spend outputs that are not yours.
-- Publish working attack code for a flaw in released software before its disclosure date ([above](#what-happens-to-a-private-report)).
-- Open more than one Issue or PR per finding, or submit prose without a reproducer.
+- Publish working attack code for a flaw in released software before we publish its details ([above](#what-happens-to-a-private-report)).
+- Open more than one Issue or PR per finding, or submit a public report without a reproducer.
 
 **Each submission includes:**
 
 1. The commit SHA or release tag tested, reported where the [table above](#where-to-report) says. During a published red-team window, report privately under the window's final terms.
-2. One command that reproduces the finding, and what it shows against what the specification requires.
+2. One command that reproduces the finding, and what it shows against what the specification requires. A [private report](#what-happens-to-a-private-report) may come without one.
 3. An `Assisted-by: <tool> (<exact model>)` line for every AI tool used, and the operator's GitHub handle.
 4. Any relationship with a maintainer: employer, client, family, or running an agent for one.
 
