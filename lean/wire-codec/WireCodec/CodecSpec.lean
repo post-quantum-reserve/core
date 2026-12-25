@@ -2,9 +2,10 @@
 CodecSpec.lean
 
 Spec-locked wire encodings and hash inputs of
-`rfcs/specs/wave2-tier1-consensus.md` (`v5.5`), tracked in #87:
+`rfcs/specs/wave2-tier1-consensus.md` (`v5.7`), tracked in #87:
 
-* §2.1 the 144 B header, §2.3 the `SHA3-256` domain-tag registry;
+* §2.1 the 144 B header, §2.2 the two `SHA3-256` stages of `pow_hash`, §2.3
+  the `SHA3-256` domain-tag registry;
 * §3.3 `canonicalNBits`, checked at wire decode for every header;
 * §4.1 outputs, §4.2 `BaseTx`, witnesses, transactions and block framing;
 * §4.4 the 228 B sighash preimage and §4.4.1 its five sub-digests.
@@ -22,11 +23,13 @@ Scope:
   it is not proved here.
 * `SHA3-256` is an arbitrary function `H : Bytes → Hash32`. No statement
   assumes collision resistance. The binding statements return the two distinct
-  hash inputs that collide.
+  hash inputs that collide. `BLAKE3`, which appears only inside `pow_hash`, is
+  an arbitrary function `B : Bytes → Hash32` too, and no statement assumes
+  anything about it.
 * Wire rules only. A value that decodes may still break a contextual rule:
   the coinbase position and height in a block, weight, amounts, the limit of one
   `BurnData` output per transaction, height locks,
-  signatures, proof of work and difficulty belong to `ChainSpec`,
+  signatures, the proof-of-work target and difficulty belong to `ChainSpec`,
   `WeightSpec`, `SpendSpec` and `AsertSpec` (#114). In particular a block whose
   first transaction is not a coinbase decodes here, because §3.4 treats bad
   transaction structure as a consensus failure, not a decode failure.
@@ -519,8 +522,13 @@ inductive HashInput where
   | txRoot (txCount : U64) (root : Hash32)
   | witnessRoot (txCount : U64) (root : Hash32)
   | blockId (header : BlockHeader)
-  /-- The outer stage of `pow_hash`, over `BLAKE3(header)`. -/
-  | powOuter (inner : Hash32)
+  /-- The outer stage of `pow_hash`: `BLAKE3(header)`, the nonce and the
+  context digest. -/
+  | powOuter (inner nonce context : Hash32)
+  /-- The `pow_hash` context: every header field but the nonce, which a miner
+  hashes once per template and timestamp. -/
+  | powContext (prevHash txMerkleRoot witnessCommitmentRoot : Hash32) (timestamp : Timestamp)
+      (nBits : NBits)
   | txid (base : BaseTx)
   | witnessHash (witness : TxWitness)
   | wtxid (txid witnessHash : Hash32)
@@ -541,7 +549,8 @@ def HashInput.tag : HashInput → UInt8
   | .txRoot _ _ => 0x03
   | .witnessRoot _ _ => 0x04
   | .blockId _ => 0x06
-  | .powOuter _ => 0x07
+  | .powOuter _ _ _ => 0x07
+  | .powContext _ _ _ _ _ => 0x08
   | .txid _ => 0x10
   | .witnessHash _ => 0x11
   | .wtxid _ _ => 0x12
@@ -565,7 +574,9 @@ def HashInput.bytes : HashInput → Bytes
   | .txRoot n r => 0x03 :: (leBytes 8 n.1 ++ r.1)
   | .witnessRoot n r => 0x04 :: (leBytes 8 n.1 ++ r.1)
   | .blockId h => 0x06 :: headerCodec.encode h
-  | .powOuter d => 0x07 :: d.1
+  | .powOuter i n c => 0x07 :: (i.1 ++ n.1 ++ c.1)
+  | .powContext p t w ts nb =>
+    0x08 :: (p.1 ++ t.1 ++ w.1 ++ timestampCodec.encode ts ++ nBitsCodec.encode nb ++ versionOne)
   | .txid b => 0x10 :: baseTxCodec.encode b
   | .witnessHash w => 0x11 :: txWitnessCodec.encode w
   | .wtxid t w => 0x12 :: (t.1 ++ w.1)
@@ -587,6 +598,19 @@ variable (H : Bytes → Hash32)
 def hashInput (x : HashInput) : Hash32 := H x.bytes
 
 def blockId (h : BlockHeader) : Hash32 := hashInput H (.blockId h)
+
+/-- The `pow_hash` context input of a header: every field but the nonce (§2.2). -/
+def powContextOf (h : BlockHeader) : HashInput :=
+  .powContext h.prevHash h.txMerkleRoot h.witnessCommitmentRoot h.timestamp h.nBits
+
+/-- The outer input of `pow_hash`, with `B` for `BLAKE3`: `BLAKE3(header)`, the
+nonce and the context digest (§2.2). -/
+def powOuterOf (B : Bytes → Hash32) (h : BlockHeader) : HashInput :=
+  .powOuter (B (headerCodec.encode h)) h.nonce (hashInput H (powContextOf h))
+
+/-- `pow_hash(header)` (§2.2), with `B` for `BLAKE3`. -/
+def powHash (B : Bytes → Hash32) (h : BlockHeader) : Hash32 := hashInput H (powOuterOf H B h)
+
 def txid (b : BaseTx) : Hash32 := hashInput H (.txid b)
 def witnessHash (w : TxWitness) : Hash32 := hashInput H (.witnessHash w)
 def wtxid (t : Transaction) : Hash32 := hashInput H (.wtxid (txid H t.base) (witnessHash H t.witness))
@@ -670,6 +694,10 @@ def SignedSpend.hashInputs (x : SignedSpend) : List HashInput :=
 /-- Every hash input behind `wtxid`. -/
 def wtxidInputs (t : Transaction) : List HashInput :=
   [.wtxid (txid H t.base) (witnessHash H t.witness), .txid t.base, .witnessHash t.witness]
+
+/-- Both `SHA3-256` inputs behind `pow_hash`, outer first. -/
+def powInputs (B : Bytes → Hash32) (h : BlockHeader) : List HashInput :=
+  [powOuterOf H B h, powContextOf h]
 
 /-- Two inputs at the same position of two lists collide. The position matters:
 some collision of `H` always exists, so a bare existence claim says nothing. -/
@@ -897,7 +925,7 @@ structure HashEncoding where
 
 def hashEncoding : HashEncoding := ⟨HashInput.tag, HashInput.bytes⟩
 
-/-- §2.3: every input starts with its tag, the tag is one of the 17 in the
+/-- §2.3: every input starts with its tag, the tag is one of the 18 in the
 registry, different kinds of input have different tags, and no two different
 inputs have the same bytes. So no input of one kind is a prefix of an input of
 another, and there is no other kind. The reserved tags are not in the list:
@@ -905,8 +933,8 @@ another, and there is no other kind. The reserved tags are not in the list:
 transcripts. -/
 def HashInputFor (e : HashEncoding) : Prop :=
   (∀ x : HashInput, (e.bytes x).head? = some (e.tag x) ∧
-    e.tag x ∈ [0x00, 0x01, 0x02, 0x03, 0x04, 0x06, 0x07, 0x10, 0x11, 0x12, 0x20, 0x21, 0x22, 0x23,
-      0x24, 0x25, 0x30]) ∧
+    e.tag x ∈ [0x00, 0x01, 0x02, 0x03, 0x04, 0x06, 0x07, 0x08, 0x10, 0x11, 0x12, 0x20, 0x21, 0x22,
+      0x23, 0x24, 0x25, 0x30]) ∧
   (∀ x y : HashInput, e.tag x = e.tag y → x.ctorIdx = y.ctorIdx) ∧
   (∀ x y : HashInput, e.bytes x = e.bytes y → x = y)
 
@@ -945,7 +973,9 @@ def HashLayoutFor (bytes : HashInput → Bytes) : Prop :=
   (∀ (n : U64) (r : Hash32), bytes (.txRoot n r) = 0x03 :: (leBytes 8 n.1 ++ r.1)) ∧
   (∀ (n : U64) (r : Hash32), bytes (.witnessRoot n r) = 0x04 :: (leBytes 8 n.1 ++ r.1)) ∧
   (∀ h : BlockHeader, bytes (.blockId h) = 0x06 :: headerCodec.encode h) ∧
-  (∀ d : Hash32, bytes (.powOuter d) = 0x07 :: d.1) ∧
+  (∀ i n c : Hash32, bytes (.powOuter i n c) = 0x07 :: (i.1 ++ n.1 ++ c.1)) ∧
+  (∀ (p t w : Hash32) (ts : Timestamp) (nb : NBits), bytes (.powContext p t w ts nb) =
+    0x08 :: (p.1 ++ t.1 ++ w.1 ++ leBytes 8 ts.1.1 ++ leBytes 4 nb.1.1 ++ leBytes 4 1)) ∧
   (∀ b : BaseTx, bytes (.txid b) = 0x10 :: baseTxCodec.encode b) ∧
   (∀ w : TxWitness, bytes (.witnessHash w) = 0x11 :: txWitnessCodec.encode w) ∧
   (∀ t w : Hash32, bytes (.wtxid t w) = 0x12 :: (t.1 ++ w.1)) ∧
@@ -969,6 +999,7 @@ def HashLayoutStmt : Prop := HashLayoutFor HashInput.bytes
 structure Identifiers where
   hashInput : (Bytes → Hash32) → HashInput → Hash32
   blockId : (Bytes → Hash32) → BlockHeader → Hash32
+  powHash : (Bytes → Hash32) → (Bytes → Hash32) → BlockHeader → Hash32
   txid : (Bytes → Hash32) → BaseTx → Hash32
   witnessHash : (Bytes → Hash32) → TxWitness → Hash32
   wtxid : (Bytes → Hash32) → Transaction → Hash32
@@ -981,7 +1012,7 @@ structure Identifiers where
   rootsMatch : (Bytes → Hash32) → Block → Bool
 
 def identifiers : Identifiers :=
-  ⟨hashInput, blockId, txid, witnessHash, wtxid, singleSigLockingDigest, txMerkleRoot,
+  ⟨hashInput, blockId, powHash, txid, witnessHash, wtxid, singleSigLockingDigest, txMerkleRoot,
     witnessCommitmentRoot, SignedSpend.message, Block.txids, Block.wtxids, Block.rootsMatch⟩
 
 /-- That a hash input is hashed as its exact bytes, which hash input each
@@ -991,6 +1022,10 @@ def IdentifiersFor (i : Identifiers) : Prop :=
   ∀ H : Bytes → Hash32,
     (∀ x, i.hashInput H x = H x.bytes) ∧
     (∀ h, i.blockId H h = i.hashInput H (.blockId h)) ∧
+    (∀ (B : Bytes → Hash32) (h : BlockHeader), i.powHash H B h =
+      i.hashInput H (.powOuter (B (headerCodec.encode h)) h.nonce
+        (i.hashInput H (.powContext h.prevHash h.txMerkleRoot h.witnessCommitmentRoot h.timestamp
+          h.nBits)))) ∧
     (∀ b, i.txid H b = i.hashInput H (.txid b)) ∧
     (∀ w, i.witnessHash H w = i.hashInput H (.witnessHash w)) ∧
     (∀ t, i.wtxid H t =
@@ -1040,6 +1075,17 @@ def WtxidBindsFor (wtxid : (Bytes → Hash32) → Transaction → Hash32) : Prop
     t₁ = t₂ ∨ CollisionIn H (wtxidInputs H t₁) (wtxidInputs H t₂)
 
 def WtxidBindsStmt : Prop := WtxidBindsFor wtxid
+
+/-- One proof of work fixes one header: two headers with the same `pow_hash`
+are equal, or one of the two `SHA3-256` inputs behind it collides. `B` stands
+for `BLAKE3` and is arbitrary, so this rests on `SHA3-256` alone. Since
+`block_id` is a function of the header, one proof of work also fixes one
+`block_id`. -/
+def PowBindsFor (pow : (Bytes → Hash32) → (Bytes → Hash32) → BlockHeader → Hash32) : Prop :=
+  ∀ (H B : Bytes → Hash32) (h₁ h₂ : BlockHeader), pow H B h₁ = pow H B h₂ →
+    h₁ = h₂ ∨ CollisionIn H (powInputs H B h₁) (powInputs H B h₂)
+
+def PowBindsStmt : Prop := PowBindsFor powHash
 
 /-- A signed message fixes the network, the whole `Spend`, every spent output,
 both totals, the input index and the scheme, or two of the hash inputs behind
