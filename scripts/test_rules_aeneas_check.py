@@ -254,6 +254,19 @@ def emission.g (x : Std.U64) : Result Std.U64 := do
   let none ← Result.ok x
   Result.ok none
 def emission.h (merkle : emission.A) : Std.U64 := merkle.root
+def fees.add (x : Std.U64) : Result Std.U64 := Result.ok x
+def emission.i (fees : Std.U64) (x : Std.U64) : Result Std.U64 := fees.add x
+structure emission.B where
+  atoms : Std.U64
+def emission.P : emission.B := { atoms := 1#u64 }
+def emission.P.atoms : Std.U64 := 0#u64
+def emission.emission.P.atoms : Std.U64 := 0#u64
+inductive emission.E where
+| a : emission.E
+| b : emission.E
+def emission.E.j (r : core.result.Result emission.E Std.U8) : emission.E := match r with
+  | core.result.Result.Ok a => a
+  | _ => emission.E.b
 """
 HIDDEN = """core_types.emission.ok hides ok
 core_types.emission.Array.index_usize hides Array.index_usize
@@ -263,6 +276,11 @@ core_types.emission.merkle.root hides merkle.root
 the variable alloc of core_types.emission.f hides alloc
 the variable none of core_types.emission.g hides none
 the variable merkle of core_types.emission.h hides merkle.root
+the variable fees of core_types.emission.i hides fees.add
+core_types.emission.P.atoms hides the field emission.P.atoms
+core_types.emission.emission.P.atoms hides emission.P.atoms
+core_types.emission.emission.P.atoms hides the field emission.P.atoms
+a pattern in core_types.emission.E.j.match_1 has the variant emission.E.a
 """
 
 
@@ -278,7 +296,7 @@ class Names(unittest.TestCase):
                 file.write_text(text, encoding="utf-8")
                 self.lake_env(tmp, "lean", "-R", tmp, "-o", str(file.with_suffix(".olean")), str(file))
             found = self.lake_env(tmp, "lean", "--run", "Axioms.lean", status=1)
-        self.assertEqual(set(re.findall(r"^error: (.* hides .*)$", found, re.M)), set(HIDDEN.splitlines()))
+        self.assertEqual(set(re.findall(r"^error: (.* (?:hides|has the variant) .*)$", found, re.M)), set(HIDDEN.splitlines()))
 
     def lake_env(self, first: str, *command: str, status: int = 0) -> str:
         script = f'LEAN_PATH="{first}:$LEAN_PATH" exec "$@"'

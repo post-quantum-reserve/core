@@ -110,27 +110,86 @@ def variables (e : Expr) : Array (Name × Option Name) := Id.run do
     | _ => pure ()
   return found
 
+/-- The modules that `module` imports, directly or not. -/
+def importsOf (env : Environment) (module : Name) : NameSet := Id.run do
+  let mut todo := [module]
+  let mut found : NameSet := {}
+  while true do
+    let m :: rest := todo | break
+    todo := rest
+    let some i := env.getModuleIdx? m | continue
+    for i in env.header.moduleData[i.toNat]!.imports do
+      unless found.contains i.module do
+        found := found.insert i.module
+        todo := i.module :: todo
+  return found
+
+/-- If `n` is a constant that is a struct, the names of its fields, as Aeneas writes them. A trait
+implementation is one too. Aeneas gives its method and the field one name, so leave those out. -/
+def fieldsOf (env : Environment) (n : Name) : Array Name := Id.run do
+  let some (.defnInfo d) := env.find? n | return #[]
+  let some type := d.type.getForallBody.getAppFn.constName? | return #[]
+  let some info := getStructureInfo? env type | return #[]
+  let some (.inductInfo t) := env.find? type | return #[]
+  let value := d.value.getLambdaBody
+  let args := if t.ctors == value.getAppFn.constName?.toList then value.getAppArgs else #[]
+  let mut found := #[]
+  for h : i in [0:info.fieldNames.size] do
+    let field := n ++ info.fieldNames[i]
+    unless args[t.numParams + i]?.bind (·.getAppFn.constName?) == some field do found := found.push field
+  return found
+
+/-- Lean compiles a `match` to a constant that has the patterns in its type. If `n` is one, the variants
+without fields that stand inside a larger pattern, such as `E.a` in `(E.a, x)`. -/
+def innerVariants (env : Environment) (n : Name) : Array Name := Id.run do
+  let some info := env.find? n | return #[]
+  let mut found := #[]
+  let mut type := info.type
+  while let .forallE _ t b _ := type do
+    type := b
+    let branch := t.getForallBody
+    unless branch.getAppFn.isBVar do continue
+    for pattern in branch.getAppArgs do
+      for c in pattern.getAppArgs.flatMap (·.getUsedConstants) do
+        if let some (.ctorInfo c) := env.find? c then if c.numFields == 0 then found := found.push c.name
+  return found
+
 /-- Checks that Lean reads every name in `Generated.lean` as Aeneas means it.
 
 Aeneas writes the names of the Rust as they are. Lean looks for a name first among the variables, then
 in the namespace of the definition, and only then in the libraries. So with a Rust function
 `emission::ok`, every `ok` in `emission.rs` would be that function, and with a parameter `alloc`,
 `alloc.vec.Vec.push` would be a field of it. No name of the Rust may therefore be, or end in, a name
-that means something without it. -/
+that means something without it. Lean takes the last part of a name for a field only if it does not know
+the whole name. So with a struct `P` that is a constant, `P.f` must not be a name in a module `P`.
+
+In a pattern, Lean looks for a variant first. So in a method of an enum with a variant `a`, the variable
+`a` in `(a, x)` would be that variant, and no variable is left to check. Aeneas has no need for a variant
+of the Rust without fields inside a pattern, so none may be there. -/
 def checkNames (env : Environment) : List String := Id.run do
-  let generated := env.getModuleIdx? `RulesAeneas.Generated
+  let imports := importsOf env `RulesAeneas.Generated
   let mut rust : NameSet := {}
   let mut others : Array Name := #[]
   for (n, _) in env.constants.map₁.toList do
-    if env.getModuleIdxFor? n == generated then rust := rust.insert n else others := others.push n
+    let some m := moduleOf? env n | continue
+    if m == `RulesAeneas.Generated then rust := rust.insert n
+    else if imports.contains m then others := others.push n
   -- For example `none`, which Lean exports from `Option`.
-  for i in [0:env.header.moduleNames.size] do
-    others := others ++ (aliasExtension.getModuleEntries env i).map (·.1)
+  for m in imports do
+    if let some i := env.getModuleIdx? m then
+      others := others ++ (aliasExtension.getModuleEntries env i).map (·.1)
   let mut meant : NameSet := {}
   for n in others do
     for o in opened do
-      if o.isPrefixOf n && (o.isAnonymous || !isProtected env n) then
-        meant := meant.insert (n.replacePrefix o .anonymous)
+      let short := n.replacePrefix o .anonymous
+      if o.isPrefixOf n && (o.isAnonymous || !short.isAtomic || !isProtected env n) then
+        meant := meant.insert short
+  let mut fields : NameSet := {}
+  for n in others ++ rust.toArray do
+    for f in fieldsOf env n do
+      for o in `core_types :: opened do
+        if o.isPrefixOf f then fields := fields.insert (f.replacePrefix o .anonymous)
+  let lasts : NameSet := others.foldl (init := {}) fun s n => s.insert (n.replacePrefix n.getPrefix .anonymous)
   let first (n : Name) : Name := n.components.headD .anonymous
   let firsts : NameSet := meant.foldl (init := {}) fun s n => s.insert (first n)
   let short (n : Name) : Name := n.replacePrefix `core_types .anonymous
@@ -148,20 +207,27 @@ def checkNames (env : Environment) : List String := Id.run do
       let e := rest.foldl (· ++ ·) .anonymous
       if meant.contains e && !harmless.contains e || e != short n && rust.contains (`core_types ++ e) then
         errors := s!"{n} hides {e}" :: errors
+      let mut part := e
+      while !part.isAnonymous do
+        if fields.contains part then errors := s!"{n} hides the field {part}" :: errors
+        part := part.getPrefix
       rest := rest.tail
+    for v in innerVariants env n do
+      if rust.contains v then errors := s!"a pattern in {n} has the variant {short v}" :: errors
     if isNoConfusion env n then continue
     let some info := env.find? n | continue
     if info matches .thmInfo _ then continue
     for (x, type) in variables info.type ++ (info.value?.map variables).getD #[] do
       if firsts.contains x && !harmless.contains x then
         errors := s!"the variable {x} of {n} hides {x}" :: errors
-      -- With a variable `spend : codec.Spend`, `spend.f` could be `codec.Spend.f`.
-      let some type := type | continue
-      if !rust.contains type then continue
+      -- With a variable `spend : codec.Spend`, `spend.f` could be `codec.Spend.f`. With a variable
+      -- `spend : Std.U64`, it could be `UScalar.f`. So for a type that is not from the Rust, no `f`
+      -- may be the last part of a library name.
+      let known := type.filter fun t => rust.contains t && env.find? t matches some (.inductInfo _)
       for f in rust.toList do
         if (`core_types ++ x).isPrefixOf f && f != `core_types ++ x then
-          let e := type ++ first (f.replacePrefix (`core_types ++ x) .anonymous)
-          if rust.toList.any e.isPrefixOf then
+          let field := first (f.replacePrefix (`core_types ++ x) .anonymous)
+          if (known.map fun t => rust.toList.any (t ++ field).isPrefixOf).getD (lasts.contains field) then
             errors := s!"the variable {x} of {n} hides {short f}" :: errors
   return errors
 
