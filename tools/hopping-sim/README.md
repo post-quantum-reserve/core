@@ -58,7 +58,7 @@ Every input is explicitly classified below as either a fixed consensus rule from
    - **Model result (`5` seeds):** `3.95% (3.73..4.14)`.
 
 3. **Natural Poisson difficulty noise vs. the `5%` switching margin:**
-   - Each block innovation shifts $\ln D$ by $\frac{\ln 2}{H}(\tau - T)$ with mean-reversion rate $\frac{\ln 2}{H / T}$ per block ($N_H = H / T = 1,440$ blocks per 2-day half-life), giving stationary standard deviation $\sigma_{\ln D} \approx \sqrt{\frac{\ln 2}{2 N_H}} = \sqrt{\frac{0.69315}{2,880}} \approx 1.55\%$. Because $5\% > 3.2\sigma_{\ln D}$, a `10×` switcher at `D_parity = 1.0` triggers **`0.0` switches** across all `5` 90-day runs under `H = 2 days` (whereas under `H = 1 hour`, $N_H = 30 \implies \sigma_{\ln D} \approx 10.7\%$, triggering ~`600` noise-driven switches).
+   - Each block innovation shifts $\ln D$ by $\frac{\ln 2}{H}(\tau - T)$ with mean-reversion rate $\frac{\ln 2}{H / T}$ per block ($N_H = H / T = 1,440$ blocks per 2-day half-life), giving stationary standard deviation $\sigma_{\ln D} \approx \sqrt{\frac{\ln 2}{2 N_H}} = \sqrt{\frac{0.69315}{2,880}} \approx 1.55\%$. Because $5\% > 3.2\sigma_{\ln D}$, a `10×` switcher at `D_parity = 1.0` triggers **`0.0` switches** across all `5` 90-day runs under `H = 2 days` (whereas under `H = 1 hour`, $N_H = 30 \implies \sigma_{\ln D} \approx 10.7\%$, triggering about `500` noise-driven switches).
 
 ### 2. Permanent tenfold hash-rate increase (`1× → 10×` at `t = 0`, `H = 2 days`)
 
@@ -86,6 +86,10 @@ $$D(t) = 10 - 9 \cdot 2^{-t / H}$$
 
 By the same ODE, a **`1-day` (`0.5 H`) `10×` visitor** joining steady `1×` miners ($M = 11$ from $D_0 = 1$) drives difficulty at departure to $D_{\text{peak}} = 11 - 10 \cdot 2^{-0.5} = \mathbf{3.93\times}$ (simulated peak swing `4.13×`), and once the visitor leaves forever ($M \to 1$), $D(t)$ decays back to `1.0×`, returning net 90-day block issuance to zero deviation (`-0.05%`).
 
+### 3. Slow blocks while a group holds difficulty at parity (`D_parity = 5`, `10×` group)
+
+The group joins and leaves around $D = D_{\text{parity}}$, so the hash rate averages $D_{\text{parity}}$ and the group is present for a share $f = (D_{\text{parity}} - 1) / S = 4 / 10 = 40\%$ of the time. While it is away, blocks average $120 \times 5 = 600\text{ s}$ and $(1 + 1) e^{-1} = 73.58\%$ of that time is in waits over 10 minutes. While it is present they average $600 / 11 = 55\text{ s}$ and that share is $0.02\%$. Together: $0.6 \times 73.58 + 0.4 \times 0.02 = \mathbf{44.15\%}$. Simulated: **`44.41% (43.73..45.00)`**. The half-life does not appear in this sum.
+
 ## Summary of 90-Day Results
 
 Full tables (with `mean (min..max)` across `5` runs per row) are printed by `python3 tools/hopping-sim/hopping_sim.py`:
@@ -97,15 +101,28 @@ Full tables (with `mean (min..max)` across `5` runs per row) are printed by `pyt
 | Price `+50%` once at day 30 (`1×..10×`, `1h`, `H = 2 d`) | `1.49×` to `1.69×` | `1,619 s` to `2,711 s` (`27..45 min`) | `5.37%` to `24.16%` | `+0.88%` to `+1.15%` | `1.054×` to `1.077×` |
 | Price `-50%` once at day 30 (`1×..10×`, `1h`, `H = 2 d`) | `1.59×` to `1.72×` | `1,701 s` to `1,770 s` (`28..30 min`) | `5.71%` to `7.95%` | `-1.28%` to `-1.26%` | `1.259×` to `1.306×` |
 | 1-day visitor, never returns (`1×..10×`, `H = 2 d`) | `1.35×` to `4.13×` | `1,513 s` to `2,309 s` (`25..38 min`) | `4.08%` to `6.07%` | `-0.05%` to `-0.02%` | `1.059×` to `2.050×` |
+| `10×` group, other `D_parity` (`2`, `3`, `5`, `8`; `1h`, `H = 2 d`) | `1.14×` to `1.19×` | `2,765 s` to `6,624 s` (`46..110 min`) | `25.21%` to `44.41%` | `-0.22%` to `-0.02%` | `0.997×` to `1.001×` |
 | Comparison `H = 1 hour` (`1×..10×`, `10m..6h`) | `2.01×` to `21.77×` | `1,821 s` to `7,737 s` (`30..129 min`) | `6.00%` to `29.62%` | `-0.01%` to `+0.04%` | `0.977×` to `3.470×` |
 | Comparison `H = 12 hours` (`1×..10×`, `10m..6h`) | `1.14×` to `3.75×` | `1,777 s` to `3,594 s` (`30..60 min`) | `8.05%` to `27.71%` | `-0.06%` to `+0.21%` | `0.997×` to `1.266×` |
 | Comparison `H = 4 days` (`1×..10×`, `10m..6h`) | `1.10×` to `1.42×` | `1,869 s` to `2,394 s` (`31..40 min`) | `8.08%` to `16.88%` | `-0.48%` to `+0.64%` | `0.997×` to `1.023×` |
 
 ## Short Answer: How Bad the Swings Get, When, and For Whom
 
-- **How bad they get:** Under the spec's **2-day half-life (`172,800 s`)**, repeated profit-switching stays bounded even against a `10×` switching pool: peak-to-trough difficulty swings stay between **`1.11×` (`10 min` reaction) and `1.75×` (`6 h` reaction)**, longest inter-block waits average **`29–40 minutes`** (`48 min` in the worst run), wall time spent waiting inside `>10 min` gaps rises from `3.95%` (steady baseline) to **`8.0%–19.6%`**, and 90-day coin issuance stays within **`-0.25%` to `+0.50%`** of the `505,010 PQR` schedule. A `1-day` `10×` hit-and-run pushes difficulty briefly to **`~4.1×`** (longest wait **`~38–42 min`**) before decaying back to `1.0×` with **`-0.05%`** net 90-day issuance drift. Shortening the half-life to **`1 hour`** makes the same `10×` delayed hopper catastrophic: difficulty whipsaws **`21.8×`**, longest waits stretch to **`2.1–2.7 hours`**, and up to **`29.6%`** of all wall time is spent in `>10 min` block stalls. Lengthening the half-life to **`4 days`** trims the `10×, 6 h` cyclic swing only modestly (`1.75× → 1.42×`) while doubling the recovery lag and block offset (`2,880 · log₂(F)` blocks) after genuine permanent shifts.
-- **When they happen:** Swings only start when steady miners alone supply less hash rate than the outside market's parity difficulty (`D_parity > 1.0`), or when a sudden price jump or external visitor arrives; when steady miners already cover parity (`D_parity = 1.0`), `ASERT-2d` keeps random Poisson difficulty drift (`σ ≈ 1.55%`) well inside a `5%` switching margin so opportunistic dip-hunting never triggers. When hopping does occur, the worst slow-block lulls happen **immediately after a large (`3×–10×`) delayed pool exits** (having overshot parity difficulty during its `1 h–6 h` exit delay), during the **2–6 days after a `1-day` `10×` visitor departs**, or during the **2–6 days after a `-50%` price drop** drives switching hashpower off the chain permanently.
+The answer depends most on an input that nobody has measured: how much of the hash rate that the outside price supports the steady miners supply by themselves (`1 / D_parity`). The main tables assume `2/3`. With a `10×` group, a `1 h` delay and the spec's 2-day half-life:
+
+| Steady miners' share of parity | Wall time in `>10 min` waits | Longest wait, mean of 5 runs (worst run) |
+| --- | --- | --- |
+| `2/3` (`D_parity = 1.5`, main tables) | `14.28%` | `34 min` (`41 min`) |
+| `1/2` (`2`) | `25.21%` | `46 min` (`53 min`) |
+| `1/3` (`3`) | `39.22%` | `63 min` (`82 min`) |
+| `1/5` (`5`) | `44.41%` | `99 min` (`116 min`) |
+| `1/8` (`8`) | `29.58%` | `110 min` (`135 min`) |
+| Steady miners only | `3.95%` | `25 min` (`28 min`) |
+
+- **How bad they get:** Difficulty and issuance stay calm at the 2-day half-life: in the main grid difficulty swings `1.11×` to `1.75×` and issuance stays within `-0.25%` to `+0.50%` of plan. Waiting times do not. While the group is away, blocks average `120 × D_parity` seconds. At `D_parity = 1.5` the main grid spends `8.0%` to `19.6%` of the time in waits over 10 minutes, and a `+50%` price jump raises that to `24.2%`, with a longest wait of `45 min` (`66 min` in the worst run). With fewer steady miners it reaches `44%`.
+- **What the half-life changes:** With `D_parity = 1.5`, a `1 hour` half-life makes the slow `10×` group much worse (difficulty `21.8×`, longest wait `2.1` to `2.7 hours`), and `4 days` trims the swing from `1.75×` to `1.42×` while doubling the catch-up after a permanent change. It does not remove the slow blocks: with `--parity-difficulty 5` the `10×` group causes `42.7%` to `44.7%` at `12 hours`, `2 days` and `4 days` alike.
+- **When they happen:** Only when the steady miners alone supply less than parity (`D_parity > 1`) and the group is large enough to bring difficulty up to it (`1 + S > D_parity`). A smaller group joins once and stays. The slow blocks come each time the group leaves. A `10×` visitor who leaves after one day leaves difficulty at `3.93×`, so blocks average `471 s` at first and `296 s` two days later; the worst waits come in those first two days. A `-50%` price drop at `D_parity = 1.5` sends the group away for good, difficulty falls from about `1.5×` to `1×`, and there are fewer slow blocks than before it, not more.
 - **For whom:**
-  - **Users waiting for confirmations** bear almost all of the pain: they experience `12%–20%` of wall time in `>10 min` block intervals (and `30–48 min` tail waits) during the post-exit lulls after `3×–10×` hoppers leave.
-  - **The emission schedule** is protected: because parent-anchored ASERT depends only on total height and time drift from genesis, every closed difficulty cycle emits `0` net excess blocks, keeping 90-day issuance within a fraction of a percent of plan.
-  - **Steady miners vs. switching miners:** Unlike fixed-epoch retargeting (where hoppers mine an entire cheap epoch before difficulty moves), `ASERT-2d` raises difficulty on every block while hoppers are active. Fast (`10 min`) hoppers earn essentially the **same** coins per hash as steady miners (`steady / switching = 0.999×–1.005×` at `H = 2 d`; even at `H = 1 h`, fast hoppers gain at most `~1.5%–2.3%`), while **delayed (`1 h–6 h`) hoppers and `1-day` `10×` visitors earn *less* per unit of work than steady miners** (`steady / other = 1.055×` for `10×, 6 h` cyclic hopping and `2.050×` for a `1-day` `10×` visitor at `H = 2 d`, reaching `3.470×` at `H = 1 h`), because `(1 + S)×` active hash rate drives difficulty up far faster during their stay or exit delay than `1×` steady hash rate lets difficulty fall before they join.
+  - **Users waiting for confirmations** carry almost all of the cost.
+  - **The emission schedule** is protected, because ASERT depends only on total height and time since genesis.
+  - **Steady miners** lose almost nothing to the group per unit of work. A fast (`10 min`) group earns about the same (`0.999×` to `1.005×` at the 2-day half-life). A slow group or a one-day visitor earns less, because its own hash rate raises difficulty while it stays (`1.055×` for the `10×`, `6 h` group and `2.050×` for the `10×` visitor, steady against other).

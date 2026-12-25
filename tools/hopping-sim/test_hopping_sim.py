@@ -10,6 +10,7 @@ Every expected value cites an independent source rather than the tool's own outp
 
 from __future__ import annotations
 
+from dataclasses import replace
 from fractions import Fraction
 import json
 import math
@@ -368,6 +369,131 @@ class TestHoppingDynamics(unittest.TestCase):
         self.assertGreater(vis_res.steady_vs_other_per_work, 1.5)
 
 
+    def _spec(self, **changes: object) -> "hs.ScenarioSpec":
+        fields: dict[str, object] = {
+            "key": "t",
+            "label": "t",
+            "horizon_days": 30,
+            "half_life_secs": 172_800,
+            "steady_anchor_target": 1 << 200,
+            "initial_difficulty_mult": Fraction(1),
+            "parity_difficulty_mult": Fraction(1),
+            "steady_hashrate_mult": Fraction(1),
+            "switching_size_mult": Fraction(0),
+            "join_margin": Fraction(5, 100),
+            "reaction_delay_secs": 600,
+        }
+        fields.update(changes)
+        return hs.ScenarioSpec(**fields)  # type: ignore[arg-type]
+
+    def test_join_margin_and_both_delays_match_hand_turning_points(self) -> None:
+        # 10x group, D_parity = 3, join margin 50%, delay 1 day = 0.5 H. Same ODE as above:
+        #   leaves 1 day after D = 3 while M = 11:       peak   = 11 - (11 - 3) * 2^-0.5 = 5.343
+        #   joins 1 day after D = 3 / 1.5 = 2, M = 1:    trough = 1 + (2 - 1) * 2^-0.5   = 1.707
+        spec = self._spec(
+            initial_difficulty_mult=Fraction(3),
+            parity_difficulty_mult=Fraction(3),
+            switching_size_mult=Fraction(10),
+            join_margin=Fraction(1, 2),
+            reaction_delay_secs=86_400,
+        )
+        res = hs.run_scenario(spec, base_seed=5001, num_runs=3)
+        self.assertAlmostEqual(res.max_difficulty.mean, 11 - 8 * 2**-0.5, delta=0.3)
+        self.assertAlmostEqual(res.min_difficulty.mean, 1 + 2**-0.5, delta=0.1)
+
+    def test_one_day_visitor_coins_per_work_match_hand_block_count(self) -> None:
+        # 10x visitor for 1 day from D = 1: D_peak = 3.928932, so the day has
+        #   (86,400 + 172,800 * log2(3.928932)) / 120 = 3,562.8 blocks, 10/11 of them = 3,238.9
+        #   for the visitor's 10 units of work-days: 323.9 blocks per unit.
+        # The other 21,600 - 3,238.9 = 18,361.1 blocks of the 30 days pay the steady miners for
+        #   30 units: 612.0 blocks per unit. Ratio 612.0 / 323.9 = 1.890.
+        spec = self._spec(
+            visitor_size_mult=Fraction(10),
+            visitor_start_secs=5 * 86_400,
+            visitor_end_secs=6 * 86_400,
+        )
+        res = hs.run_scenario(spec, base_seed=6001, num_runs=5)
+        assert res.steady_vs_other_per_work is not None
+        self.assertAlmostEqual(res.steady_vs_other_per_work.mean, 1.890, delta=0.08)
+
+    def test_longest_wait_matches_extreme_value_of_exponential_waits(self) -> None:
+        # The longest of N = 64,800 waits with mean 120 s averages 120 * (ln N + 0.5772) = 1,399 s
+        # with standard deviation 120 * pi / sqrt(6) = 154 s, so 5 runs average within 4 * 69 s.
+        res = hs.run_scenario(self._spec(horizon_days=90), base_seed=7001, num_runs=5)
+        self.assertAlmostEqual(res.max_wait_secs.mean, 1_399.0, delta=276.0)
+        self.assertEqual(len({run.blocks_mined for run in res.runs}), 5)
+
+    def test_slow_time_share_when_group_holds_difficulty_at_parity(self) -> None:
+        # D_parity = 5, 10x group: present (5 - 1) / 10 = 40% of the time. Away, blocks average
+        # 600 s, so (1 + 1) * e^-1 = 73.576% of that time is slow; present, they average
+        # 600 / 11 s, so (1 + 11) * e^-11 = 0.020%. Total 0.6 * 73.576 + 0.4 * 0.020 = 44.15%.
+        self.assertAlmostEqual(100 * hs.analytical_hover_slow_time_share(5.0, 10.0), 44.15, places=2)
+        spec = self._spec(
+            initial_difficulty_mult=Fraction(5),
+            parity_difficulty_mult=Fraction(5),
+            switching_size_mult=Fraction(10),
+        )
+        res = hs.run_scenario(spec, base_seed=8001, num_runs=3)
+        self.assertAlmostEqual(res.slow_time_share_pct.mean, 44.15, delta=3.0)
+
+
+class TestReportWiring(unittest.TestCase):
+    """The printed rows use the inputs that their labels and issue #481 name."""
+
+    def test_suite_rows_use_the_inputs_of_issue_481(self) -> None:
+        suite = hs.build_full_suite()
+        grid = [(s, d) for s in (1, 3, 10) for d in (600, 3_600, 21_600)]
+        for name, half_life in (
+            ("main_2d", 172_800),
+            ("half_life_3600", 3_600),
+            ("half_life_43200", 43_200),
+            ("half_life_345600", 345_600),
+        ):
+            rows = suite[name]
+            self.assertEqual([(r.switching_size_mult, r.reaction_delay_secs) for r in rows], grid)
+            self.assertEqual({r.half_life_secs for r in rows}, {half_life})
+            self.assertEqual({r.parity_difficulty_mult for r in rows}, {Fraction(3, 2)})
+        self.assertEqual(
+            [(r.switching_size_mult, r.price_after_jump, r.visitor_size_mult) for r in suite["shocks_2d"]],
+            [(s, Fraction(3, 2), 0) for s in (1, 3, 10)]
+            + [(s, Fraction(1, 2), 0) for s in (1, 3, 10)]
+            + [(0, 1, s) for s in (1, 3, 10)],
+        )
+        self.assertEqual(
+            [(r.parity_difficulty_mult, r.initial_difficulty_mult, r.switching_size_mult) for r in suite["parity_2d"]],
+            [(p, p, s) for p in (2, 3, 5, 8) for s in (1, 3, 10)],
+        )
+        for rows in suite.values():
+            self.assertEqual({r.horizon_days for r in rows}, {90})
+
+    def test_table_columns_hold_the_metric_of_their_header(self) -> None:
+        self.assertEqual(hs._spread([1.0, 2.0, 6.0]), hs.MetricSpread(3.0, 1.0, 6.0))
+        run = hs.run_scenario(hs.build_full_suite(horizon_days=1)["main_2d"][0], 1, 1)
+        made_up = {
+            name: hs.MetricSpread(float(i), float(i), float(i))
+            for i, name in enumerate(
+                (
+                    "switches",
+                    "avg_wait_secs",
+                    "max_wait_secs",
+                    "slow_time_share_pct",
+                    "difficulty_swing_ratio",
+                    "issued_delta_pqr",
+                    "issued_delta_pct",
+                    "steady_vs_other_per_work",
+                ),
+                start=1,
+            )
+        }
+        row = hs.render_markdown_table([replace(run, **made_up)]).splitlines()[-1]
+        self.assertEqual(
+            row,
+            "| 1x switcher, 10 min delay | 1.0 (1.0..1.0) | 2.0 (2.0..2.0) | 3 (3..3) "
+            "| 4.00% (4.00..4.00) | 5.00x (5.00..5.00) | +6 PQR / +7.00% (+7.00..+7.00%) "
+            "| 8.000x (8.000..8.000) |",
+        )
+
+
 class TestDeterminismAndInputValidation(unittest.TestCase):
     """Verify byte-identical deterministic runs and strict untrusted-input refusal."""
 
@@ -415,6 +541,8 @@ class TestDeterminismAndInputValidation(unittest.TestCase):
             ["--anchor", "0"],
             ["--anchor", hex((1 << 252) + 1)],
             ["--anchor", "0xZZZ"],
+            ["--parity-difficulty", "1e999999999"],
+            ["--join-margin", "1e-300000000"],
         ]
         for args in bad_cli_cases:
             proc = subprocess.run(
@@ -422,6 +550,7 @@ class TestDeterminismAndInputValidation(unittest.TestCase):
                 capture_output=True,
                 text=True,
                 check=False,
+                timeout=30,
             )
             self.assertNotEqual(proc.returncode, 0, f"expected failure for {args}")
             self.assertIn("error:", proc.stderr, f"missing error prefix for {args}")
@@ -485,6 +614,9 @@ class TestDeterminismAndInputValidation(unittest.TestCase):
                 '{"parity_difficulty": true}',
                 '{"unknown_key": 1}',
                 '{"anchor_target": 0}',
+                '{"days": ' + "9" * 5_000 + "}",
+                '{"days": ' + "[" * 100_000 + "]" * 100_000 + "}",
+                '{"parity_difficulty": "1e5000000000"}',
             ]
             for idx, text in enumerate(bad_json_payloads):
                 cfg_file = tmp_dir / f"bad_{idx}.json"
@@ -494,6 +626,7 @@ class TestDeterminismAndInputValidation(unittest.TestCase):
                     capture_output=True,
                     text=True,
                     check=False,
+                    timeout=30,
                 )
                 self.assertNotEqual(proc.returncode, 0, f"expected failure for {text}")
                 self.assertIn("error:", proc.stderr)

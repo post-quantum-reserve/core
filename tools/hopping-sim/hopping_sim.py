@@ -59,8 +59,11 @@ DEFAULT_VISITOR_DURATION_SECS = 86_400  # [assumption] 1 day = 86,400 s
 GROUP_SIZES: tuple[int, ...] = (1, 3, 10)
 REACTION_DELAYS_SECS: tuple[int, ...] = (600, 3_600, 21_600)
 COMPARISON_HALF_LIVES_SECS: tuple[int, ...] = (3_600, 43_200, 345_600)
+# [assumption] Other values of D_parity: steady miners supply 1/2, 1/3, 1/5 and 1/8 of parity.
+SENSITIVITY_PARITIES: tuple[Fraction, ...] = (Fraction(2), Fraction(3), Fraction(5), Fraction(8))
 
 MAX_CONFIG_BYTES = 1_048_576  # 1 MiB cap on untrusted --config JSON input
+MAX_CONFIG_INT_DIGITS = 80  # 2^252 has 76 digits; far below Python's 4,300-digit int() limit
 MAX_HORIZON_DAYS = 3_650
 MAX_RUNS = 100
 
@@ -271,6 +274,22 @@ def analytical_poisson_slow_time_share(
         raise SimInputError("mean_spacing_secs must be > 0 and threshold_secs >= 0")
     x = threshold_secs / mean_spacing_secs
     return (1.0 + x) * math.exp(-x)
+
+
+def analytical_hover_slow_time_share(parity: float, group_size: float) -> float:
+    """Share of wall time in waits > 600 s while a group holds difficulty at D_parity.
+
+    The group joins and leaves around D = parity, so the average hash rate is parity and the
+    group is present for a share f = (parity - 1) / group_size of the time (needs f <= 1).
+    Blocks then average 120 * parity s without it and 120 * parity / (1 + group_size) s with it.
+    """
+    present = (parity - 1.0) / group_size
+    if not 0.0 <= present <= 1.0:
+        raise SimInputError("the group cannot hold difficulty at this parity")
+    away_mean = TARGET_SPACING_SECS * parity
+    return (1.0 - present) * analytical_poisson_slow_time_share(
+        away_mean
+    ) + present * analytical_poisson_slow_time_share(away_mean / (1.0 + group_size))
 
 
 # --- Simulation Data Structures & Engine ---
@@ -903,10 +922,29 @@ def build_full_suite(
             )
         )
 
+    parity_rows = [
+        ScenarioSpec(
+            key=f"parity_{parity}_s{size}",
+            label=f"D_parity = {parity}, {size}x switcher, 1 h delay",
+            horizon_days=horizon_days,
+            half_life_secs=SPEC_HALF_LIFE_SECS,
+            steady_anchor_target=anchor_target,
+            initial_difficulty_mult=parity,
+            parity_difficulty_mult=parity,
+            steady_hashrate_mult=Fraction(1, 1),
+            switching_size_mult=Fraction(size, 1),
+            join_margin=join_margin,
+            reaction_delay_secs=3_600,
+        )
+        for parity in SENSITIVITY_PARITIES
+        for size in GROUP_SIZES
+    ]
+
     out: dict[str, list[ScenarioSpec]] = {
         "hand_checks": hand_checks,
         "main_2d": main_2d,
         "shocks_2d": shocks,
+        "parity_2d": parity_rows,
     }
     for hl in COMPARISON_HALF_LIVES_SECS:
         out[f"half_life_{hl}"] = build_main_grid(
@@ -936,6 +974,9 @@ def _parse_positive_fraction(raw: Any, name: str, *, allow_zero: bool = False) -
         text = raw.strip()
         if not text or len(text) > 64:
             raise SimInputError(f"{name} string is empty or too long")
+        if "e" in text.lower():
+            # Fraction("1e999999999") would build a number with a billion digits.
+            raise SimInputError(f"write {name} as a decimal or a fraction, without an exponent")
         try:
             frac = Fraction(text)
         except (ValueError, ZeroDivisionError) as exc:
@@ -982,6 +1023,12 @@ def _no_duplicate_json_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return out
 
 
+def _bounded_json_int(text: str) -> int:
+    if len(text) > MAX_CONFIG_INT_DIGITS:
+        raise SimInputError(f"config contains an integer longer than {MAX_CONFIG_INT_DIGITS} digits")
+    return int(text)
+
+
 def _forbid_json_constant(constant: str) -> Any:
     raise SimInputError(f"non-finite JSON constant {constant!r} is forbidden")
 
@@ -1019,9 +1066,12 @@ def load_untrusted_config(path: Path) -> dict[str, Any]:
             text,
             object_pairs_hook=_no_duplicate_json_keys,
             parse_constant=_forbid_json_constant,
+            parse_int=_bounded_json_int,
         )
     except json.JSONDecodeError as exc:
         raise SimInputError(f"invalid JSON in '{path}': {exc}") from exc
+    except RecursionError as exc:
+        raise SimInputError(f"config file '{path}' is nested too deeply") from exc
 
     if not isinstance(parsed, dict):
         raise SimInputError(f"config root in '{path}' must be a JSON object")
@@ -1144,7 +1194,7 @@ def build_assumptions_manifest(
     planned_atoms = scheduled_supply_after(planned_blocks)
     return {
         "consensus_rules_from_spec": {
-            "source": "rfcs/specs/wave2-tier1-consensus.md v5.5 sections 3.2, 3.3, 3.3.1, 5",
+            "source": "rfcs/specs/wave2-tier1-consensus.md sections 3.2, 3.3, 3.3.1, 5",
             "target_spacing_secs": TARGET_SPACING_SECS,
             "spec_half_life_secs": SPEC_HALF_LIFE_SECS,
             "min_target": hex(MIN_TARGET),
@@ -1188,6 +1238,11 @@ def build_assumptions_manifest(
                 "join_margin_pct": round(100.0 * float(join_margin), 4),
                 "leave_margin_pct": 0.0,
                 "note": "Group decides to join when pay_here > (1 + margin) * pay_elsewhere and leave when pay_here < pay_elsewhere.",
+                "tag": "assumption",
+            },
+            "sensitivity_parities": {
+                "values": [float(p) for p in SENSITIVITY_PARITIES],
+                "note": "Section 5 repeats the 1 h rows with steady miners at 1/D_parity of parity hash rate.",
                 "tag": "assumption",
             },
             "switching_group_sizes_mult": {
@@ -1303,6 +1358,15 @@ def render_full_markdown_report(
                 render_markdown_table(results[f"half_life_{hl}"]),
             ]
         )
+
+    sections.extend(
+        [
+            "",
+            "## 5. How the Result Depends on the Steady Miners' Share (Spec Half-Life = 2 Days)",
+            "",
+            render_markdown_table(results["parity_2d"]),
+        ]
+    )
 
     return "\n".join(sections)
 
