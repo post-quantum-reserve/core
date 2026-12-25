@@ -149,6 +149,18 @@ def txChildAltered : Transaction :=
   ⟨.spend sChild, ⟨(txChildOuts ⟨[pay keyB (amt 2000)], by decide⟩).witness.1, by
     simp [txChildOuts, spendTx, MAX_TX_INPUTS]⟩, rfl⟩
 
+/-- Names output 0 of `txA` twice. -/
+def txChildTwice : Transaction :=
+  let op : OutPoint := ⟨txid toyHash (txA).base, toU32 0⟩
+  spendTx (mkSpend ⟨[input op, input op], by simp [MAX_TX_INPUTS]⟩ ⟨[pay keyB (amt 7000)], by decide⟩)
+    [payTo keyA (amt 4000), payTo keyA (amt 4000)] [keyA, keyA]
+
+/-- Spends output 0 of `txA` together with `0x02:3`. -/
+def txChildAndB : Transaction :=
+  spendTx (mkSpend ⟨[input ⟨txid toyHash (txA).base, toU32 0⟩, input (coin 0x02 3)], by simp [MAX_TX_INPUTS]⟩
+      ⟨[pay keyA (amt 11000)], by decide⟩)
+    [payTo keyA (amt 4000), coinB] [keyA, keyB]
+
 def sOne (op : OutPoint) (out : TxOut) : Spend :=
   mkSpend ⟨[input op], by simp [MAX_TX_INPUTS]⟩ ⟨[out], by simp [MAX_TX_OUTPUTS]⟩
 
@@ -402,6 +414,12 @@ def rows : List Row := [
     txs := [cbEmpty, txA, txChildOuts ⟨[burn 1, burn 1], by decide⟩], valid := false },
   { name := "output of the same block pays more than it holds",
     txs := [cbEmpty, txA, txChildOuts ⟨[pay keyB (amt 4001)], by decide⟩], valid := false },
+  { name := "output of the same block in two spends",
+    txs := [cbEmpty, txA, txChild, txChildOuts ⟨[pay keyB (amt 2000)], by decide⟩], valid := false },
+  { name := "output of the same block twice in one spend", txs := [cbEmpty, txA, txChildTwice],
+    valid := false },
+  { name := "spend an output of the same block with an older one", txs := [cbEmpty, txA, txChildAndB],
+    valid := true },
   { name := "spend two outputs of one transaction", txs := [cbEmpty, txThree, txTwoOfThree],
     valid := true },
   -- Every output is created
