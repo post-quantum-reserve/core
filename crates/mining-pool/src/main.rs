@@ -11,6 +11,7 @@ use node_rpc::server::Server;
 use serde::Deserialize;
 use serde_json::json;
 use std::error::Error;
+use std::fs::File;
 use std::io::ErrorKind;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::Path;
@@ -148,6 +149,7 @@ fn mine(to: &str, count: u16, port: u16, node: u16) -> Result<()> {
     let process = std::process::id().to_le_bytes();
     let machine = std::array::from_fn(|i| process.get(i).copied().unwrap_or(0));
     let mut miner = Miner::new(local(port), payee, Rules::DEFAULT.max_level, machine);
+    miner.node = Some(local(node));
     let (mut shares, mut blocks, mut problem) = (0, 0, None);
     let (mut late, mut refused) = (0, 0);
     for _ in 0..count {
@@ -216,16 +218,21 @@ fn whole_log(port: u16) -> Result<String> {
     }
 }
 
-/// A copy of the pool's log, and what was known before it was made. A block, or another program that
-/// remembers a longer log, can come while the copy is checked.
+/// A copy of the pool's log, and what was known before it was made. A block can come while the copy
+/// is checked.
 struct Copied {
     height: u64,
     earlier: Option<Seen>,
     log: String,
+    /// Programs in one directory copy, check and remember the log one after the other. Otherwise the
+    /// slower one would forget what the faster one saw.
+    _turn: File,
 }
 
 impl Copied {
     fn get(port: u16, node: u16) -> Result<Self> {
+        let turn = File::create(format!("pool-seen-{port}.lock"))?;
+        turn.lock()?;
         let earlier = match std::fs::read(seen_file(port)) {
             Ok(text) => Some(serde_json::from_slice(&text)?),
             Err(e) if e.kind() == ErrorKind::NotFound => None,
@@ -235,6 +242,7 @@ impl Copied {
             height: chain_height(local(node))?,
             earlier,
             log: whole_log(port)?,
+            _turn: turn,
         })
     }
 }
@@ -292,7 +300,9 @@ fn judge(copy: &Copied, port: u16, node: u16) -> Result<()> {
     if !report.faults.is_empty() {
         return Err(report.faults.join("\n").into());
     }
-    println!("Every share is real work, and every job pays what the log says.");
+    println!(
+        "Every share is real work, and every job on a block of the chain pays what the log says."
+    );
     let Some(seen) = report.seen() else {
         return Ok(());
     };

@@ -15,6 +15,7 @@ use core_types::Hash32;
 use node::rules::{blake3, sha3};
 use node_rpc::client::{call, CallError};
 use node_rpc::hex::Hex;
+use serde::de::IgnoredAny;
 use serde_json::json;
 use std::collections::BTreeSet;
 use std::net::SocketAddr;
@@ -24,6 +25,8 @@ const TRIES: u64 = 100_000;
 
 pub struct Miner {
     pub pool: SocketAddr,
+    /// The miner's own node. If it is set, the miner works only on blocks that this node has.
+    pub node: Option<SocketAddr>,
     pub payee: Hash32,
     /// The level to work at, if the target allows it. A lower one gives fewer and larger shares.
     pub level: u8,
@@ -41,6 +44,7 @@ impl Miner {
     pub fn new(pool: SocketAddr, payee: Hash32, level: u8, machine: [u8; 7]) -> Self {
         Miner {
             pool,
+            node: None,
             payee,
             level,
             machine,
@@ -64,6 +68,9 @@ impl Miner {
             .check()
             .map_err(|e| format!("the pool's job is wrong: {e}"))?;
         self.parent = checked.header.prev_hash;
+        if !self.parent_known()? {
+            return Err("the pool's job is on a block that your node does not have".into());
+        }
         let found = self.search(&checked.header, &checked.target);
         let nonce = found.ok_or("the target is too hard for this test miner")?;
         // A pool could give out two jobs under one number, so both are kept.
@@ -77,6 +84,19 @@ impl Miner {
         self.shares
             .insert((work.job, std::array::from_fn(|i| nonce[16 + i])));
         Ok(accepted)
+    }
+
+    /// Whether the job is on a block of the miner's own chain. A pool could otherwise keep a block
+    /// back and give out jobs on it. Each refusal would look late, and nobody could check yet what
+    /// the jobs pay.
+    fn parent_known(&self) -> Result<bool, String> {
+        let Some(node) = self.node else {
+            return Ok(true);
+        };
+        let params = json!({ "block_id": Hex(self.parent) });
+        let work: Option<IgnoredAny> =
+            call(node, "getworkabove", params).map_err(|e| e.to_string())?;
+        Ok(work.is_some())
     }
 
     /// Whether the pool's log has every job that this miner worked on, and every share that was

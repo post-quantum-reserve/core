@@ -1099,7 +1099,7 @@ fn a_miner_checks_the_log_after_an_error() {
     assert!(!good && fault.contains("lacks 1 job(s)"), "{fault}");
     // With nothing hidden, the error itself remains.
     let (good, said, fault) = run_miner(pool, net.node, &net.place.0);
-    assert!(said.contains("every job pays what the log says"), "{said}");
+    assert!(said.contains("Every share is real work"), "{said}");
     assert!(!good && fault.contains("something failed"), "{fault}");
 }
 
@@ -1359,7 +1359,7 @@ fn a_miner_remembers_the_log() {
     let other = Arc::new(Pool::open(&copy, net.node, RULES).unwrap());
     *swapped.pool.lock().unwrap() = other;
     let (good, said, fault) = run_miner(at, net.node, &net.place.0);
-    assert!(said.contains("every job pays what the log says"), "{said}");
+    assert!(said.contains("Every share is real work"), "{said}");
     assert!(!good && fault.contains("another log"), "{fault}");
     // It does not get used to the new one.
     let (good, _, fault) = run_miner(at, net.node, &net.place.0);
@@ -1398,12 +1398,40 @@ fn a_miner_counts_refused_shares() {
     assert!(!good && fault.contains("refused 3 share(s)"), "{fault}");
 }
 
-/// While one miner's program checks its copy of the log, another one in the same directory finishes.
-/// It remembers a longer log.
+/// A pool keeps a block back and gives out jobs on it. The miner's node is always one block behind,
+/// so each refused share would look late.
+#[test]
+fn a_miner_works_only_on_blocks_that_its_node_has() {
+    let net = network("unknown");
+    net.mine(&mut [net.miner([1; 32], 3)], 2);
+    let other = start_node(&net.place.0.join("other"));
+    let send = |height: u64| {
+        let params = json!({ "block": Hex(net.block(height).encode()) });
+        let answer: Value = call(other, "submitblock", params).unwrap();
+        assert_eq!(answer["status"], "active");
+    };
+    send(1);
+    let before = net.pool.info().unwrap().shares;
+    let (good, said, fault) = run_miner(net.at, other, &net.place.0);
+    assert!(said.contains("Found 0 share(s)"), "{said}");
+    assert!(
+        !good && fault.contains("a block that your node does not have"),
+        "{fault}"
+    );
+    assert_eq!(net.pool.info().unwrap().shares, before);
+    send(2);
+    let mut miner = net.miner([1; 32], 3);
+    miner.node = Some(other);
+    miner.step().unwrap();
+}
+
+/// While one miner's program checks its copy of the log, another one starts in the same directory.
 struct Meanwhile {
     pool: Arc<Pool>,
-    file: Mutex<PathBuf>,
+    node: SocketAddr,
+    dir: PathBuf,
     questions: AtomicU64,
+    second: Mutex<Option<std::thread::JoinHandle<bool>>>,
 }
 
 impl Service for Meanwhile {
@@ -1412,31 +1440,41 @@ impl Service for Meanwhile {
         if method == "getpoolinfo" && self.questions.fetch_add(1, Ordering::SeqCst) == 1 {
             let mut other = Miner::new(serve(self.pool.clone()), [1; 32], 3, [0; 7]);
             while other.step().unwrap().block.is_none() {}
-            let page: LogPage = call(other.pool, "getlog", json!({ "from": 0 })).unwrap();
-            let heads = parse_all(&page.text).heads().to_vec();
-            let seen = Seen {
-                shares: heads.len() - 1,
-                head: Hex(*heads.last().unwrap()),
-            };
-            let file = self.file.lock().unwrap();
-            std::fs::write(&*file, serde_json::to_vec(&seen).unwrap()).unwrap();
+            let (at, node, dir) = (*PORT.lock().unwrap(), self.node, self.dir.clone());
+            let second = std::thread::spawn(move || run_miner(at.unwrap(), node, &dir).0);
+            // It must not finish before the first one, however long that takes.
+            for _ in 0..20 {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                assert!(!second.is_finished(), "it did not wait");
+            }
+            *self.second.lock().unwrap() = Some(second);
         }
         self.pool.call(method, params)
     }
 }
 
+/// Where [`Meanwhile`] listens.
+static PORT: Mutex<Option<SocketAddr>> = Mutex::new(None);
+
+/// They take turns, so the file never forgets what one of them saw.
 #[test]
 fn two_miners_can_share_a_directory() {
     let net = network("share-directory");
     let service = Arc::new(Meanwhile {
         pool: net.pool.clone(),
-        file: Mutex::default(),
+        node: net.node,
+        dir: net.place.0.clone(),
         questions: AtomicU64::new(0),
+        second: Mutex::default(),
     });
     let at = serve(service.clone());
-    let name = format!("pool-seen-{}.json", at.port());
-    *service.file.lock().unwrap() = net.place.0.join(name);
+    *PORT.lock().unwrap() = Some(at);
     let (good, _, fault) = run_miner(at, net.node, &net.place.0);
     assert!(good, "{fault}");
-    assert!(service.questions.load(Ordering::SeqCst) >= 2);
+    let second = service.second.lock().unwrap().take().unwrap();
+    assert!(second.join().unwrap());
+    let file = format!("pool-seen-{}.json", at.port());
+    let seen = std::fs::read(net.place.0.join(file)).unwrap();
+    let seen: Seen = serde_json::from_slice(&seen).unwrap();
+    assert_eq!(seen.shares, net.pool.info().unwrap().shares);
 }
