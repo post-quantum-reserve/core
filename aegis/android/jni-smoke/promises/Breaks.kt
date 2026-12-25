@@ -281,6 +281,18 @@ enum class Break(val promise: Int, val says: String?, val history: Machine.() ->
         }
     }),
 
+    /** Found in review. After one failed read during a sync, a recovery took that sync although the freeze came later. */
+    TOO_EARLY(7, null, {
+        everyStep { n -> Machine(emptySet()).run {
+            Disk.arm(Fault.ONCE, n)
+            sync()
+            Disk.calm()
+            java.io.File(Phone.dir, "aegis.sealed").run { val b = readBytes(); delete(); Aegis.view(); writeBytes(b) }
+            must(7, Aegis.view().optString("result") == "error") { "a missing file does not freeze the phone" }
+            must(7, runCatching { Aegis.recover(Aegis.signer()) }.isFailure) { "a recovery accepts a sync from before the freeze" }
+        } }
+    }),
+
     /** #631: after a sync with the clock far ahead and blocks from the future, an honest server puts nothing right. */
     CLOCK_AHEAD(8, "no sync with an honest server", {
         Clock.skew = 400 * DAY

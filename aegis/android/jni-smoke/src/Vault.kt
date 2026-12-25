@@ -25,6 +25,7 @@ class Vault(context: Context) {
     private var landed = false
     private var known = -1L
     val inStep get() = known == generation
+    val frozen get() = !ready()
     fun distrust() { known = -1 }
 
     fun load() = ready().let { known = generation; if (config.exists()) Loaded(config.readBytes(), ledger.readBytes()) else Loaded(null, null) }

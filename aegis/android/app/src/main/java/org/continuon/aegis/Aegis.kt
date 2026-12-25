@@ -502,7 +502,7 @@ class ChainStore(context: Context, private val vault: Vault) {
             a.finishWrite(out)
             // Only an import made while frozen can authorise recovery, so a
             // snapshot imported before the freeze never counts as fresh.
-            reimported = if (vault.ready()) null else json
+            reimported = if (vault.frozen) json else null
             head = null
             storedAt = began
             digest = sha256(json)

@@ -134,6 +134,9 @@ class Vault(context: Context) {
         false
     }
 
+    /** Whether the phone is known to be frozen. [ready] also says no when something fails for a moment. */
+    val frozen: Boolean get() = !ready() && runCatching { FROZEN in aliases() }.getOrDefault(false)
+
     /** Recovery never adopts an older or unanchored ledger. Only the latest
      * authenticated snapshot, a new chain import and owner presence qualify. */
     /** [restored] must reopen the app from the file as it is now and save what
