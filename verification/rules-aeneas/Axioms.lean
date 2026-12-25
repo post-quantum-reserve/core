@@ -3,8 +3,8 @@ import Lean
 /-!
 Audit of the proofs, in the style of `lean/monetary-invariants/Axioms.lean`: the compiled
 environment is read with `importModules`, never from the printed output of an elaborated file. Run
-`lake build` first. With the name of a file, it writes there every module of this repository that the
-proofs use.
+`lake build` first. It writes every module of this repository that the proofs use to the first file, and
+it reads the second one, which `check.sh` writes.
 
 This file and `RulesAeneas/RustSpec.lean` are G1-locked, so a statement cannot be weakened, or left
 out of this list, without a maintainer's approval.
@@ -20,26 +20,41 @@ structure Claim where
   stmt : Name
   /-- The translated Rust function. -/
   rust : Name
+  /-- Its path in the Rust. `check.sh` gives it to Charon as a place to start from. -/
+  path : String
   /-- Proves that some other function fails the condition. -/
   refutation : Name
 
 /-- Every statement in `RustSpec.lean`. -/
 def claims : List Claim := [
   ⟨`RulesAeneas.scheduled_supply_matches, `RulesAeneas.ScheduledSupplyMatchesStmt,
-    `core_types.emission.scheduled_supply_after, `RulesAeneas.scheduled_supply_refuted⟩,
+    `core_types.emission.scheduled_supply_after,
+    "core_types::emission::scheduled_supply_after",
+    `RulesAeneas.scheduled_supply_refuted⟩,
   ⟨`RulesAeneas.subsidy_matches, `RulesAeneas.SubsidyMatchesStmt,
-    `core_types.emission.subsidy_at_height, `RulesAeneas.subsidy_refuted⟩,
+    `core_types.emission.subsidy_at_height,
+    "core_types::emission::subsidy_at_height",
+    `RulesAeneas.subsidy_refuted⟩,
   ⟨`RulesAeneas.div_rem_matches, `RulesAeneas.DivRemMatchesStmt,
-    `core_types.u256.U256.div_rem, `RulesAeneas.div_rem_refuted⟩,
+    `core_types.u256.U256.div_rem,
+    "core_types::u256::{core_types::u256::U256}::div_rem",
+    `RulesAeneas.div_rem_refuted⟩,
   ⟨`RulesAeneas.compress_matches, `RulesAeneas.CompressMatchesStmt,
-    `core_types.asert.compress, `RulesAeneas.compress_refuted⟩,
+    `core_types.asert.compress,
+    "core_types::asert::compress",
+    `RulesAeneas.compress_refuted⟩,
   ⟨`RulesAeneas.expand_matches, `RulesAeneas.ExpandMatchesStmt,
-    `core_types.asert.expand, `RulesAeneas.expand_refuted⟩,
+    `core_types.asert.expand,
+    "core_types::asert::expand",
+    `RulesAeneas.expand_refuted⟩,
   ⟨`RulesAeneas.header_read_matches, `RulesAeneas.HeaderReadMatchesStmt,
     `core_types.codec.BlockHeader.Insts.Core_typesCodecWire.read,
+    "core_types::codec::{impl core_types::codec::Wire for core_types::codec::BlockHeader}::read",
     `RulesAeneas.header_read_refuted⟩,
   ⟨`RulesAeneas.merkle_root_matches, `RulesAeneas.MerkleRootMatchesStmt,
-    `core_types.merkle.domain_merkle_root, `RulesAeneas.merkle_root_refuted⟩]
+    `core_types.merkle.domain_merkle_root,
+    "core_types::merkle::domain_merkle_root",
+    `RulesAeneas.merkle_root_refuted⟩]
 
 def moduleOf? (env : Environment) (n : Name) : Option Name :=
   (env.getModuleIdxFor? n).map fun i => env.header.moduleNames[i.toNat]!
@@ -49,7 +64,9 @@ def app? : Expr → Option (Name × Expr)
   | .app (.const p _) c => some (p, c)
   | _ => none
 
-def checkClaim (env : Environment) (c : Claim) : IO (List String) := do
+/-- Checks one claim. `started` has the name in Lean and the path of each function that Charon found when
+it looked up the paths in `check.sh`. -/
+def checkClaim (env : Environment) (started : Array String) (c : Claim) : IO (List String) := do
   let mut errors : List String := []
   let typeOf (n : Name) : Option Expr := match env.find? n with
     | some (.thmInfo t) => some t.type
@@ -68,6 +85,10 @@ def checkClaim (env : Environment) (c : Claim) : IO (List String) := do
         errors := s!"{c.refutation} does not refute {p} for another function" :: errors
     | none => errors := s!"{c.refutation} is not a theorem of the form ¬ {p} f" :: errors
   | _ => errors := s!"{c.stmt} is not a condition applied to one function" :: errors
+  -- Two functions in the Rust can have the same name in Lean, such as `emission::f` and a method `f` of a
+  -- type `emission`. If `emission.rs` has only `pub use other::f`, the translation leaves out `other::f`.
+  unless started.contains s!"{c.rust} {c.path}" do
+    errors := s!"{c.rust} is not the function that users call as {c.path}" :: errors
   return errors
 
 /-- Checks every axiom that `names` depend on. `sorry` is one too.
@@ -273,15 +294,16 @@ def checkNames (env : Environment) : List String := Id.run do
 def main (args : List String) : IO UInt32 := do
   initSearchPath (← findSysroot)
   let env ← importModules #[{ module := `RulesAeneas }] {} 0
-  if let [file] := args then
-    let root ← IO.FS.realPath (".." / "..")
-    let ours ← env.header.moduleNames.filterM fun n => do
-      let path := (← IO.FS.realPath (← findOLean n)).components
-      let folder := path.take (path.length - n.components.length)
-      return root.components.isPrefixOf folder && !("/".intercalate folder).contains "/.lake/packages/"
-    IO.FS.writeFile file ("\n".intercalate (ours.toList.map toString) ++ "\n")
+  let [used, started] := args | throw (IO.userError "usage: axioms USED STARTED, as in check.sh")
+  let started ← IO.FS.lines started
+  let root ← IO.FS.realPath (".." / "..")
+  let ours ← env.header.moduleNames.filterM fun n => do
+    let path := (← IO.FS.realPath (← findOLean n)).components
+    let folder := path.take (path.length - n.components.length)
+    return root.components.isPrefixOf folder && !("/".intercalate folder).contains "/.lake/packages/"
+  IO.FS.writeFile used ("\n".intercalate (ours.toList.map toString) ++ "\n")
   let mut errors := checkNames env
-  for c in claims do errors := errors ++ (← checkClaim env c)
+  for c in claims do errors := errors ++ (← checkClaim env started c)
   -- Every statement must be proved, and nothing in this package may be assumed.
   let names := env.constants.map₁.toList.map (·.1) |>.filter fun n =>
     ((moduleOf? env n).map (·.getRoot)) == some `RulesAeneas

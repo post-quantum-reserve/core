@@ -9,6 +9,7 @@ installed, as in the Rule Code Proofs job, which runs these tests for that reaso
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -27,16 +28,17 @@ CHARON = """#!/usr/bin/env bash
 set -e
 cargo build -q --locked
 while [ "$1" != --dest-file ]; do shift; done
-touch "$2"
+echo "$LLBC" > "$2"
 """
 AENEAS = """#!/usr/bin/env bash
 set -e
 while [ "$1" != -dest ]; do shift; done
 mkdir "$2" && cp "$GENERATED" "$2/Generated.lean"
+echo "$TRANSLATION" > "$2/translation.json"
 """
 LAKE = """#!/usr/bin/env bash
 echo "$*" >> "$LAKE_LOG"
-[ "$2" != axioms ] || echo "$USED" > "$3"
+[ "$2" != axioms ] || { echo "$USED" > "$3"; cat "$4"; }
 """
 # Only for a machine without Lean. It reads the imports as this repository writes them.
 LEAN = """#!/usr/bin/env python3
@@ -45,6 +47,13 @@ from pathlib import Path
 names = [re.findall(r"^(?:public )?import (.+)$", Path(p).read_text("utf-8"), re.M) for p in sys.argv[2:]]
 print(json.dumps({"imports": [{"errors": [], "result": {"imports": [{"module": n} for n in ns]}} for ns in names]}))
 """
+# What Charon and Aeneas write about a function at a path in check.sh, its loop, and one that it calls.
+LLBC = {"translated": {"fun_decls": [{"def_id": 0, "item_meta": {"started_from": True}},
+                                     {"def_id": 1, "item_meta": {"started_from": False}}, None]}}
+TRANSLATION = {"functions": [
+    {"def_id": 0, "lean_name": "core_types.a.f_loop", "rust_name": "core_types::a::f", "loop": {"id": 0}},
+    {"def_id": 0, "lean_name": "core_types.a.f", "rust_name": "core_types::a::f"},
+    {"def_id": 1, "lean_name": "core_types.b.g", "rust_name": "core_types::b::g"}]}
 REAL_LEAN = shutil.which("lean") is not None
 
 
@@ -75,6 +84,7 @@ class Check(unittest.TestCase):
         self.log = self.tmp / "lake.log"
         self.env = dict(os.environ, PATH=f"{tools}:{os.environ['PATH']}", LAKE_LOG=str(self.log),
                         USED="RulesAeneas\nRulesAeneas.Proofs\nWireCodec.CodecProofs",
+                        LLBC=json.dumps(LLBC), TRANSLATION=json.dumps(TRANSLATION),
                         GENERATED=str(REPO_ROOT / PACKAGE / "RulesAeneas" / "Generated.lean"))
 
     def write(self, path: str, text: str, append: bool = False) -> None:
@@ -121,6 +131,10 @@ class Check(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertIn("did not see: WireCodec.Hidden\n", result.stdout)
         self.assertNotIn("leanchecker", self.log.read_text(encoding="utf-8"))
+
+    def test_the_audit_gets_the_functions_that_charon_looked_up(self) -> None:
+        self.assertEqual(re.findall(r"^core_types\..*$", self.check().stdout, re.M),
+                         ["core_types.a.f core_types::a::f"])
 
     def test_a_drift_of_the_translation_is_refused(self) -> None:
         self.refused(f"{PACKAGE}/RulesAeneas/Generated.lean", "\n-- edited\n", "out of date", append=True)
@@ -323,7 +337,16 @@ class Audit(unittest.TestCase):
     def test_two_theorems_may_not_prove_each_other(self) -> None:
         self.assertRegex(self.audit(CIRCLE), r"(?m)^error: (first|second) uses the axiom sorryAx$")
 
-    def audit(self, modules: dict[str, str]) -> str:
+    def test_a_statement_is_about_the_function_that_users_call(self) -> None:
+        # The path of the second one is wrong. Charon did not find the third one, but it is translated.
+        started = ("core_types.emission.scheduled_supply_after core_types::emission::scheduled_supply_after\n"
+                   "core_types.asert.expand core_types::asert::expand::{core_types::other::asert}::expand\n")
+        found = self.audit({"Generated": "def core_types.asert.compress : Nat := 0\n"}, started)
+        self.assertNotIn("error: core_types.emission.scheduled_supply_after is not the function that", found)
+        self.assertIn("error: core_types.asert.expand is not the function that users call as", found)
+        self.assertIn("error: core_types.asert.compress is not the function that users call as", found)
+
+    def audit(self, modules: dict[str, str], started: str = "") -> str:
         files = {f"RulesAeneas/{name}": text for name, text in modules.items()}
         files["RulesAeneas"] = "".join(f"import RulesAeneas.{name}\n" for name in modules)
         with tempfile.TemporaryDirectory() as tmp:
@@ -332,7 +355,8 @@ class Audit(unittest.TestCase):
                 file.parent.mkdir(exist_ok=True)
                 file.write_text(text, encoding="utf-8")
                 self.lake_env(tmp, "lean", "-R", tmp, "-o", str(file.with_suffix(".olean")), str(file))
-            return self.lake_env(tmp, "lean", "--run", "Axioms.lean", status=1)
+            (Path(tmp) / "started").write_text(started, encoding="utf-8")
+            return self.lake_env(tmp, "lean", "--run", "Axioms.lean", f"{tmp}/used", f"{tmp}/started", status=1)
 
     def lake_env(self, first: str, *command: str, status: int = 0) -> str:
         script = f'LEAN_PATH="{first}:$LEAN_PATH" exec "$@"'

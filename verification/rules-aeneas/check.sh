@@ -117,8 +117,9 @@ modules.write_text("".join(f"{name}\n" for name in sorted(set(seen.values()) - t
 PY
 
 echo "=== Translating core-types ==="
-# Charon follows calls, so everything that these use is translated too. `--start-from` takes a
-# method of a type by its path, as for `div_rem`. The form `{core_types::u256::U256}::div_rem` fails.
+# Every function in the list of claims in Axioms.lean must be here. Charon follows calls, so everything
+# that these use is translated too. `--start-from` takes a method of a type by its path, as for `div_rem`.
+# The form `{core_types::u256::U256}::div_rem` fails.
 (
   cd "$here/../../crates/core-types"
   CARGO_TARGET_DIR="$tmp/target" charon cargo --preset=aeneas \
@@ -127,6 +128,8 @@ echo "=== Translating core-types ==="
     --start-from core_types::merkle::domain_merkle_root \
     --start-from '{impl core_types::codec::Wire for core_types::codec::BlockHeader}::read' \
     --start-from core_types::u256::U256::div_rem \
+    --start-from core_types::asert::compress \
+    --start-from core_types::asert::expand \
     --dest-file "$tmp/generated.llbc" -- --locked
 )
 # The source can also ask how it is compiled, so refuse that in every file that the compiler read.
@@ -156,7 +159,20 @@ for name in sorted(files):
         sys.exit(f"error: {name}: only #[cfg(test)] and #[cfg(kani)] are allowed here, because"
                  f" {found[0]} can give users other code than the code that is proved")
 PY
-aeneas -backend lean "$tmp/generated.llbc" -dest "$tmp/out"
+aeneas -emit-json -backend lean "$tmp/generated.llbc" -dest "$tmp/out"
+# A function elsewhere in the Rust can have the same name in Lean as one of these, or even the same path,
+# if it is inside another function. So list the ones that Charon found by looking up the paths above, as the
+# compiler does for users. Axioms.lean then compares them with the claims.
+python3 -I - "$tmp/generated.llbc" "$tmp/out/translation.json" "$tmp/started" <<'PY'
+import json, sys
+from pathlib import Path
+
+llbc, translation = (json.loads(Path(arg).read_text(encoding="utf-8")) for arg in sys.argv[1:3])
+started = {f["def_id"] for f in llbc["translated"]["fun_decls"] if f and f["item_meta"]["started_from"]}
+Path(sys.argv[3]).write_text("".join(
+    f"{f['lean_name']} {f['rust_name']}\n" for f in translation["functions"]
+    if f["def_id"] in started and "loop" not in f), encoding="utf-8")
+PY
 # Aeneas does not escape a double quote, so a string in the Rust could end early and go on as Lean code.
 # The rules need no strings. Names from the Rust can mislead Lean too, but they cannot run code, so
 # Axioms.lean checks them after the build.
@@ -179,7 +195,7 @@ export MATHLIB_NO_CACHE_ON_UPDATE=1
 # Aeneas's lakefile builds differently when CI is set. Always set it, so every machine does the same.
 export CI=true
 lake build --no-cache
-lake exe axioms "$tmp/used"
+lake exe axioms "$tmp/used" "$tmp/started"
 # Compare the list of modules from above with the ones that Lean really loaded.
 grep -qx RulesAeneas "$tmp/used"
 if missed=$(grep -vxF -e RulesAeneas -f "$tmp/modules" "$tmp/used"); then
