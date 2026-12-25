@@ -1,6 +1,6 @@
 # Peer-to-peer protocol, version 1 (draft)
 
-- **Status:** Draft for Testnet v0 ([#86](https://github.com/post-quantum-reserve/core/issues/86), slice N4). [`crates/node/src/p2p`](../crates/node/src/p2p/mod.rs) implements the messages, the handshake, the rule that data must have been asked for, the connections with their limits (section 11 lists them), the address table with the choice of peers (sections 10 and 10.1), and header sync (section 7). These parts are joined, so a node finds and keeps peers and fetches their headers. The consensus rules for headers sit behind an interface that only tests implement, until those rules are admitted. Block sync and relay are not implemented. Pre-launch: no coin exists yet.
+- **Status:** Draft for Testnet v0 ([#86](https://github.com/post-quantum-reserve/core/issues/86), slice N4). [`crates/node/src/p2p`](../crates/node/src/p2p/mod.rs) implements the messages, the handshake, the rule that data must have been asked for, the connections with their limits (section 11 lists them), the address table with the choice of peers (sections 10 and 10.1), header sync (section 7), and the download and serving of full blocks (section 8). These parts are joined, so a node finds and keeps peers, fetches their headers and blocks, and gives the blocks to its store. The consensus rules sit behind interfaces that only tests implement here, until those rules are admitted. Compact blocks and transaction relay are not implemented. Pre-launch: no coin exists yet.
 - **Not consensus.** This document is not part of the consensus definition and is never listed in `SPEC-MANIFEST.sha256`. It may change after launch without changing the coin: a node that speaks another peer protocol, or none, is on the same chain if it applies the same consensus rules. No message, limit or time in this file can make a block valid or invalid.
 - **Precedence:** [`CONSTITUTION.md`](../CONSTITUTION.md) and the frozen specification win over this file. Today that specification is the [wave 2 specification](../rfcs/specs/wave2-tier1-consensus.md) ("wave 2" below) and the locked Lean statements.
 - **Goal:** a team that has only this file and the frozen specification can write a node that talks to ours.
@@ -305,6 +305,21 @@ Wave 2 §3.4 fixes when an ID may be cached as invalid. This table adds only wha
 
 The invalid cache needs an entry only for a header that passed proof of work. A header that fails proof of work is cheap to check again, and caching those IDs would let anyone fill the cache for free.
 
+### 8.3 Choices of our node
+
+These are not part of the protocol, and another node can do them differently.
+
+- **Two threads of work.** The connections only check that a block belongs to its header, and put it on disk. One thread then gives the blocks to the store in height order, which checks them. So a slow check never holds up a peer. The bodies on disk (G28) are deleted at every start, and requested again.
+- **Caught up.** The node counts as behind again once it lacks more than 16 blocks of the best chain. Until then it follows the rules for new blocks.
+- **New blocks.** If only inbound peers were asked for a new block and an outbound one has it too, the node asks that one after 2 s, not 20 s. Otherwise an attacker could announce every block first and delay each one by 20 s.
+- **Stall time.** It is at most 94 s, because C3 ends the connection by then anyway. The rule watches one block at a time, the lowest missing one, and starts again when that changes.
+- **Speed.** All bytes from peers count, also those of a block that is still arriving. The speed during a stall is kept apart, as a lower bound. The node uses it only while it has measured nothing else for 1 s, as in a short catch-up. In a model of a 0.5 Mbit/s line, a short catch-up did not end without it, because the node asked too many peers each time and dropped them all.
+- **Fewer peers.** The node tries that for 60 s. If the speed has then fallen by more than half of what slow peers would explain, it asks ten again and does not try for 10 minutes.
+- **`notfound`.** The node does not ask that peer for the same or a later block for 10 minutes, unless the peer shows a better chain.
+- **Own failures.** After a failure of its own disk, the node waits 10 s before it tries again, and blames no peer.
+- **Compact blocks.** Until our node relays them, it answers form `1` with the full `block`.
+- **G25.** A day is a fixed period of 24 h that starts with the node. `notfound` does not count, because C7 pays for it.
+
 ## 9. Transactions
 
 - A node announces a transaction with `txinv`, by `wtxid`, after accepting it into its own mempool. It never announces one to a peer whose `flags` bit 0 is clear.
@@ -383,11 +398,11 @@ An attacker who controls all of a node's connections can hide the real chain fro
 
 - **When.** It opens the temporary connection when its newest block has a timestamp more than 30 minutes old. Each node adds a random 0 to 2 minutes, which it draws once at its start. Otherwise all nodes would ask the seeds in the same second. Old blocks that arrive now do not put this off. During the first sync all blocks are old, so there only their arrival counts. With honest mining on schedule and fresh timestamps, 30 minutes without a block happen by chance about 3 times in 10 million blocks `[computed]`. After the first sync, the node also opens it while blocks arrive, at a random time 10 to 110 minutes after the last one ended.
 - **To whom.** A random seed that it is not connected to. The seed may be in the address group of another outbound peer, so that hostile peers next to the seeds cannot prevent this check. If no seed can be reached, the node takes an address that worked before, and only then a new one, because an attacker can fill the other sources more easily. If a connection ends without an answer, the node tries another address at once. After an answer it waits at least 10 minutes, and no longer than that if somebody other than a seed answered.
-- **What it asks.** One `getheaders` from the last validated block (section 7.3). It sends no `getaddr`, no addresses and, once our node downloads blocks, no `getblock`. A temporary peer gives blocks only after it has become a full one.
+- **What it asks.** One `getheaders` from the last validated block (section 7.3). It sends no `getaddr`, no addresses and no `getblock`. A temporary peer gives blocks only after it has become a full one.
 - **What the others see.** Nothing. If they noticed a check, they would pass the blocks on just in time. So after the first sync, nothing that arrives on a temporary connection may change what any other peer gets. This matters because anyone can put questions to the node, and can have an honest peer of the node send it something:
   - A node names its best header in the `getheaders` that follows an announcement with an unknown parent. So it checks the headers in the first answer of a temporary peer and keeps only their number and the work of that chain. It ignores what that peer announces and starts no sync with it.
   - A node passes addresses on, and an address that only the temporary peer can have sent would show the check. Someone who gives a seed made-up addresses would see one within seconds. So the node drops every `addr` from a temporary peer, and `last_seen` does not show when a check has ended.
-  - The same will hold for transactions, and the node must not ask any other peer for a block that only a temporary one has shown.
+  - The node asks no other peer for a block that only a temporary one has shown. The same will hold for transactions.
   - In the other direction, the node does not announce its blocks to a temporary peer. A stranger could find a block there that hostile peers have made for this node alone.
 
   Once the peer is a full one, none of this applies, and the node asks it again like the others.
@@ -395,7 +410,7 @@ An attacker who controls all of a node's connections can hide the real chain fro
 - **What follows.** If the temporary peer is still there, it becomes a full one and gets a `getaddr`. An outbound peer in its address group leaves, and if there are still nine full peers, a random one of the suspects leaves too. If the temporary peer has gone, a random suspect leaves, unless a full place is free already. For the next 24 h the node acts as if no block arrived: it checks again 10 minutes after each check, and a free full place goes to a seed first.
 - **When it ends.** At once if the peer's chain has no more work than the validated one, and as soon as the missing blocks have arrived. Otherwise 10 minutes after the attempt, except that C11 limits a header sync during the first sync.
 
-Once our node downloads blocks, a block must not count as missing here if the node has received it but not checked it yet, or has found it invalid.
+A block does not count as missing here if the node has received it but not checked it yet, or has found it invalid.
 
 Only one of the suspects leaves, because the proof can be forged: a hostile seed that also mines can show a block that it kept to itself. If all suspects left, that seed could empty the node's full places at will, and other hostile peers would fill them sooner. As it is, the seed gets one full place, and the node checks more often for a day. The miner risks a block for that, and it works on the nodes that ask this seed until the real chain has caught up: about 25 of 10,000 on average `[computed]`. A node whose network stalls for 2 minutes just after the answer can raise a false alarm, at the same price.
 
@@ -483,7 +498,7 @@ These follow lesson [`L-261222-xsbe`](../lessons/entries/L-261222-xsbe.json): a 
 
 A limit shared by several peers can itself be a weapon, if hostile peers use it up and honest ones wait. So every shared limit either reserves a part for peers the node chose itself, or says who is replaced when it is full. An attacker with enough addresses in enough networks can still crowd out inbound peers. The node then relies on the peers it chose itself.
 
-**What counts.** A memory limit counts what the data occupies once parsed, including container overhead, not its length on the wire. The budget is passed to the code that reads the data, which checks it before allocating. In our node, the worst full block we built takes 4.7 times its length while it is decoded, and lists of the smallest transactions up to 22 times (`crates/node/tests/p2p_memory.rs`).
+**What counts.** A memory limit counts what the data occupies once parsed, including container overhead, not its length on the wire. The budget is passed to the code that reads the data, which checks it before allocating. In our node, the worst full block we built takes 4.7 times its length while it is decoded and 6.2 times while it is checked against its header. Lists of the smallest transactions take up to 22 and 36 times (`crates/node/tests/p2p_memory.rs`).
 
 **Tests.** Every row needs a test at exactly the limit, which passes, and one past it, which has the listed effect. Each memory row also needs a test that measures peak memory at the limit. Time limits use a controllable clock. Each limit also needs a test in which every peer is honest, at realistic speeds, that shows how often the limit acts. A limit that often acts on honest peers needs a new value or trigger, whatever it does against an attacker. A row without these tests is not implemented.
 
@@ -564,7 +579,7 @@ The parts of G5 keep peers from blocking each other. A slow peer can hold memory
 
 A new inbound peer needs a place in G1 only once its handshake is complete, so an unfinished connection never pushes out a peer. A connection that has lost its place still holds a socket until the node has stopped working for it, for example reading a block from disk. G31 bounds those too. The node MUST also stop reading data for a peer that has gone. Without both, a few addresses that connect, ask for a block and leave used up all file handles of a test node.
 
-**Implemented:** C1 to C14, C18 to C20, C22 to C24, G1 to G5, G11 to G13, G20, G21, G24, G27 and G29 to G31, in [`crates/node/src/p2p`](../crates/node/src/p2p/mod.rs). The other rows belong to block sync and relay. G22 is not checked yet, because most of what it adds up does not exist.
+**Implemented:** C1 to C14, C18 to C20, C22 to C24, G1 to G7, G9, G11 to G14, G20, G21, G24, G25 and G27 to G31, in [`crates/node/src/p2p`](../crates/node/src/p2p/mod.rs). The other rows belong to the relay of compact blocks and transactions. G22 is not checked yet, because most of what it adds up does not exist.
 
 G22 leaves room for the other memory rows at the same time. G4, G5, G8, G15, G17, G20 and G26 add up to 180 MiB. C15, C17 and C19 take about 54 MiB for 123 peers at 32 bytes per ID, C18 at most 39 MiB, if every request is a `getblocktxn` of full length, and C24 31 MiB. In our node G27 takes at most 22 MiB and G29 less than 15 MiB (`crates/node/tests/p2p_memory.rs`). Together that is 341 MiB, before container overhead `[computed]`. G22 was 320 MiB in earlier drafts, which left out C18, C24 and G29.
 

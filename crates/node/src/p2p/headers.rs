@@ -2,7 +2,8 @@
 //!
 //! Every header here passed [`HeaderRules`]. The tree knows two chains: the *best* one, which has
 //! the most work of all stored headers, and the *active* one, whose blocks this node has fully
-//! validated. Only the active one is served to peers.
+//! validated. Only the active one is served to peers. It also knows which blocks the block store
+//! has, and so which are missing.
 //!
 //! Status: the tree is in memory only, at about 320 bytes per header.
 
@@ -20,6 +21,10 @@ pub const MAX_SIDE_HEADERS: usize = 100_000;
 /// How many of them are left after some had to go. Looking for the branch with the least work takes
 /// a walk over all headers, so a peer must not be able to cause one with every header it sends.
 pub const SIDE_HEADERS_KEPT: usize = 90_000;
+
+/// How far below the end of a branch the tree looks for what the branch shares with another chain. A
+/// longer branch counts as one that shares nothing.
+const MAX_WALK: usize = 4_096;
 
 /// The consensus rules that header sync depends on.
 ///
@@ -99,6 +104,18 @@ struct Stored {
     header: BlockHeader,
     height: u64,
     work: ChainWork,
+    /// Whether the block store has the block. It then has all earlier ones of the chain too.
+    has_block: bool,
+}
+
+/// The first blocks of a chain that the block store does not have, in a row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Missing {
+    /// Height of the first one.
+    pub from: u64,
+    pub ids: Vec<Hash32>,
+    /// Whether the chain goes on after them.
+    pub more: bool,
 }
 
 /// The IDs of one chain by height, from genesis.
@@ -142,6 +159,7 @@ impl HeaderTree {
             header: genesis,
             height: 0,
             work: ChainWork::ZERO,
+            has_block: true,
         };
         HeaderTree {
             genesis: link,
@@ -198,9 +216,26 @@ impl HeaderTree {
         self.active.height()
     }
 
+    pub fn height(&self, id: &Hash32) -> Option<u64> {
+        self.stored.get(id).map(|s| s.height)
+    }
+
+    /// Whether this node has validated this block and it is on the best validated chain.
+    pub fn is_active(&self, id: &Hash32) -> bool {
+        self.stored
+            .get(id)
+            .is_some_and(|s| self.active.has(s.height, id))
+    }
+
     /// The last block that this node has validated.
     pub fn active(&self) -> Hash32 {
         self.active.0.last().copied().unwrap_or(self.genesis.id)
+    }
+
+    /// The last `count` blocks of the validated chain, or fewer.
+    pub fn last_active(&self, count: usize) -> &[Hash32] {
+        let from = self.active.0.len().saturating_sub(count);
+        self.active.0.get(from..).unwrap_or_default()
     }
 
     /// The work of the chain that ends in a stored header.
@@ -264,6 +299,7 @@ impl HeaderTree {
             height: parent.height + 1,
             work,
             header,
+            has_block: false,
         };
         self.stored.insert(id, stored);
         self.inserted += 1;
@@ -283,7 +319,154 @@ impl HeaderTree {
         let before = self.active.0.len();
         let (left, moved) = follow(&self.stored, &mut self.active, &self.best, id);
         self.moved(moved);
-        Some(self.active.0.split_off(before - left)).inspect(|new| self.active.0.extend(new))
+        let new = self.active.0.split_off(before - left);
+        self.active.0.extend(&new);
+        new.iter().for_each(|id| self.set_block(id));
+        Some(new)
+    }
+
+    /// The headers of the active chain that are not on the one that ends in `before`, oldest first. If
+    /// there are more than `max`, only the last one.
+    pub fn new_since(&self, before: &Hash32, max: usize) -> Vec<BlockHeader> {
+        let mut id = *before;
+        // Genesis is on every chain. If the old branch is gone, only the last header is sure to be new.
+        let mut shared = None;
+        while let Some(s) = self.stored.get(&id) {
+            if self.active.has(s.height, &id) {
+                shared = Some(s.height as usize + 1);
+                break;
+            }
+            id = s.header.prev_hash;
+        }
+        let new = shared.and_then(|n| self.active.0.get(n..));
+        let new = new.filter(|new| new.len() <= max);
+        let last = || self.active.0.last().map_or(&[][..], std::slice::from_ref);
+        let new = new.unwrap_or_else(last);
+        new.iter()
+            .filter_map(|id| self.header(id).cloned())
+            .collect()
+    }
+
+    /// The block store has the block of this header.
+    pub fn set_block(&mut self, id: &Hash32) {
+        if let Some(stored) = self.stored.get_mut(id) {
+            stored.has_block = true;
+        }
+    }
+
+    /// The block store turned out not to have this block.
+    pub fn unset_block(&mut self, id: &Hash32) {
+        let on_active = |s: &Stored| self.active.has(s.height, id);
+        if self.stored.get(id).is_some_and(|s| !on_active(s)) {
+            if let Some(stored) = self.stored.get_mut(id) {
+                stored.has_block = false;
+            }
+        }
+    }
+
+    pub fn has_block(&self, id: &Hash32) -> bool {
+        self.stored.get(id).is_some_and(|s| s.has_block)
+    }
+
+    /// The first `max` blocks that the block store lacks on the chain that ends in `tip`. `None` if
+    /// it lacks none, or if this chain is not the best one and lacks more than 4,096.
+    pub fn missing(&self, tip: &Hash32, max: usize) -> Option<Missing> {
+        if *tip == self.best() {
+            let from = self.best.0.partition_point(|id| self.has_block(id));
+            let left = self.best.0.get(from..).filter(|left| !left.is_empty())?;
+            return Some(Missing {
+                from: from as u64,
+                ids: left.iter().take(max).copied().collect(),
+                more: left.len() > max,
+            });
+        }
+        let (mut id, mut from) = (*tip, 0);
+        let mut ids = Vec::new();
+        while let Some(s) = self.stored.get(&id).filter(|s| !s.has_block) {
+            if ids.len() == MAX_WALK {
+                return None;
+            }
+            ids.push(id);
+            from = s.height;
+            id = s.header.prev_hash;
+        }
+        ids.reverse();
+        let more = ids.len() > max;
+        ids.truncate(max);
+        let is_any = !ids.is_empty();
+        is_any.then_some(Missing { from, ids, more })
+    }
+
+    /// How many of the `missing` blocks, counted from the first, are on the chain that ends in `tip`.
+    pub fn shared(&self, missing: &Missing, tip: &Hash32) -> usize {
+        let mut id = *tip;
+        for _ in 0..MAX_WALK {
+            let Some(s) = self.stored.get(&id) else {
+                return 0;
+            };
+            let at = s.height.checked_sub(missing.from);
+            let Some(at) = at.and_then(|at| usize::try_from(at).ok()) else {
+                return 0;
+            };
+            if missing.ids.get(at) == Some(&id) {
+                return at + 1;
+            }
+            // Above the last of them, the best chain is known without a walk.
+            if let Some(last) = missing.ids.last().filter(|_| at >= missing.ids.len()) {
+                let top = missing.from + missing.ids.len() as u64 - 1;
+                if self.best.has(s.height, &id) && self.best.has(top, last) {
+                    return missing.ids.len();
+                }
+            }
+            id = s.header.prev_hash;
+        }
+        0
+    }
+
+    /// Forgets a header whose block is invalid, and all that follow it. Returns their IDs. Nothing
+    /// happens if it is on the active chain.
+    pub fn remove_branch(&mut self, id: &Hash32, rules: &impl HeaderRules) -> HashSet<Hash32> {
+        let mut gone = HashSet::new();
+        let first = match self.stored.get(id) {
+            Some(s) if !self.active.has(s.height, id) => s.number,
+            _ => return gone,
+        };
+        // Parents were stored before their children.
+        let later = self.stored.iter().filter(|(_, s)| s.number > first);
+        let mut later: Vec<_> = later.map(|(id, s)| (s.number, *id)).collect();
+        later.sort_unstable();
+        gone.insert(*id);
+        for (_, id) in later {
+            let parent = self.stored.get(&id).map(|s| s.header.prev_hash);
+            if parent.is_some_and(|parent| gone.contains(&parent)) {
+                gone.insert(id);
+            }
+        }
+        for id in &gone {
+            self.stored.remove(id);
+        }
+        self.find_best(rules);
+        gone
+    }
+
+    fn find_best(&mut self, rules: &impl HeaderRules) {
+        let mut best: Option<(Hash32, &Stored)> = None;
+        for (id, s) in &self.stored {
+            let is_better = best.is_none_or(|(_, b)| {
+                // The first of two equal ones, as when they arrived.
+                rules.outworks(&s.work, &b.work)
+                    || !rules.outworks(&b.work, &s.work) && s.number < b.number
+            });
+            if is_better {
+                best = Some((*id, s));
+            }
+        }
+        if let Some((id, _)) = best {
+            follow(&self.stored, &mut self.best, &self.active, id);
+        }
+        let on_chain = |(id, s): &(&Hash32, &Stored)| self.on_chain(s.height, id);
+        self.beside = self.stored.len() - self.stored.iter().filter(on_chain).count();
+        self.recount();
     }
 
     /// A sync has ended, so the headers it stored may now count in G21.

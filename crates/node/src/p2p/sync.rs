@@ -20,7 +20,7 @@ use core_types::chainwork::ChainWork;
 use core_types::codec::{block_id, BlockHeader, HEADER_BYTES};
 use core_types::Hash32;
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::net::IpAddr;
 use std::time::Duration;
 
@@ -47,6 +47,8 @@ pub const MAX_DEFERRED_FUTURE: u64 = 7_200;
 /// Headers kept until their time comes: from one peer (C20) and in all (G12).
 pub const MAX_DEFERRED_PER_PEER: usize = 32;
 pub const MAX_DEFERRED: usize = 1_024;
+/// IDs of invalid blocks that the node remembers (G14).
+pub const MAX_INVALID: usize = 4_096;
 /// Messages to send, in this order.
 pub type Out = Vec<(PeerId, Message)>;
 
@@ -66,6 +68,10 @@ struct Peer {
     /// How many headers a temporary peer has shown after the first sync, and the work of its chain.
     /// They are not in the tree, see [`HeaderSync::is_check`].
     ahead: Option<(usize, ChainWork)>,
+    /// The first ID of the locator it was last asked with.
+    asked_from: Hash32,
+    /// The header with the most work whose block the peer says it has validated.
+    has: Option<Hash32>,
     ip: IpAddr,
     /// The number of the last `getheaders`. If all peers shared one count, each could see when the
     /// node asks somebody else.
@@ -141,6 +147,33 @@ enum Phase {
     Done,
 }
 
+/// The invalid blocks that the node remembers (G14), from the oldest.
+#[derive(Default)]
+struct Invalid {
+    ids: HashSet<Hash32>,
+    order: VecDeque<Hash32>,
+}
+
+impl Invalid {
+    fn insert(&mut self, id: Hash32) {
+        if self.ids.insert(id) {
+            self.order.push_back(id);
+            if self.order.len() > MAX_INVALID {
+                self.order.pop_front().map(|old| self.ids.remove(&old));
+            }
+        }
+    }
+}
+
+/// A peer that block sync can ask.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Supplier {
+    pub id: PeerId,
+    pub outbound: bool,
+    /// The last block it says it has validated.
+    pub has: Hash32,
+}
+
 /// The headers of a node, and its header syncs.
 pub struct HeaderSync<R> {
     rules: R,
@@ -171,15 +204,27 @@ pub struct HeaderSync<R> {
     serving: bool,
     /// Since when there is no outbound peer.
     alone_since: Option<Duration>,
+    invalid: Invalid,
+    /// The last block of the chain with the most work of which this node has every block, whether it
+    /// has validated them or not.
+    received: Hash32,
+    /// The last validated block that this node has announced, or chose not to.
+    announced: Hash32,
+    /// What the last temporary peer has shown: the work of its chain, and its IDs.
+    shown: Option<(ChainWork, Vec<Hash32>)>,
+    /// The work of such a chain that turned out to be invalid.
+    dismissed: Option<ChainWork>,
     out: Out,
 }
 
 impl<R: HeaderRules> HeaderSync<R> {
     pub fn new(genesis: BlockHeader, rules: R, hash: Hash, now: Now) -> Self {
+        let tree = HeaderTree::new(genesis, hash);
+        let start = tree.genesis().id;
         HeaderSync {
             rules,
             hash,
-            tree: HeaderTree::new(genesis, hash),
+            tree,
             peers: BTreeMap::new(),
             syncs: Vec::new(),
             leader: None,
@@ -194,6 +239,11 @@ impl<R: HeaderRules> HeaderSync<R> {
             first_sync: true,
             serving: false,
             alone_since: Some(now.mono),
+            invalid: Invalid::default(),
+            received: start,
+            announced: start,
+            shown: None,
+            dismissed: None,
             out: Vec::new(),
         }
     }
@@ -222,6 +272,7 @@ impl<R: HeaderRules> HeaderSync<R> {
     pub fn add_own(&mut self, header: BlockHeader) -> bool {
         let id = block_id(&self.hash, &header);
         if self.tree.contains(&id) {
+            self.tree.set_block(&id);
             return true;
         }
         let Some(parent) = self.tree.end(&header.prev_hash) else {
@@ -231,6 +282,7 @@ impl<R: HeaderRules> HeaderSync<R> {
             return false;
         };
         self.store(vec![(id, work, header)], false);
+        self.tree.set_block(&id);
         self.tree.contains(&id)
     }
 
@@ -238,28 +290,112 @@ impl<R: HeaderRules> HeaderSync<R> {
     /// it once the first sync has ended. Returns the new height, or `None` if the header is not
     /// stored.
     pub fn activate(&mut self, id: Hash32) -> Option<(u64, Out)> {
-        let new = self.tree.activate(id)?;
-        let from = if new.len() > MAX_ANNOUNCED_HEADERS {
-            new.len() - 1
-        } else {
-            0
-        };
-        let new = new.iter().skip(from);
-        let headers: Vec<_> = new.filter_map(|id| self.tree.header(id).cloned()).collect();
-        if self.serving && !headers.is_empty() {
-            for (peer, state) in &self.peers {
-                let has_it = state.known.is_some_and(|k| self.tree.is_before(&id, &k));
-                if has_it || self.is_check(*peer) {
-                    continue;
-                }
-                let announcement = Headers {
-                    request_id: 0,
-                    headers: headers.clone(),
-                };
-                self.out.push((*peer, Message::Headers(announcement)));
-            }
+        let height = self.connect(id)?;
+        self.announce();
+        Some((height, std::mem::take(&mut self.out)))
+    }
+
+    /// Like [`HeaderSync::activate`], but announces nothing. For a node that is catching up.
+    pub fn connect(&mut self, id: Hash32) -> Option<u64> {
+        self.tree.activate(id)?;
+        Some(self.tree.active_height())
+    }
+
+    /// Puts the announcements of the validated blocks since the last call into the next [`Out`].
+    pub fn announce(&mut self) {
+        let tip = self.tree.active();
+        let before = std::mem::replace(&mut self.announced, tip);
+        if !self.serving || before == tip {
+            return;
         }
-        Some((self.tree.active_height(), std::mem::take(&mut self.out)))
+        let headers = self.tree.new_since(&before, MAX_ANNOUNCED_HEADERS);
+        for (peer, state) in &self.peers {
+            let has_it = state.known.is_some_and(|k| self.tree.is_before(&tip, &k));
+            if has_it || self.is_check(*peer) {
+                continue;
+            }
+            let announcement = Headers {
+                request_id: 0,
+                headers: headers.clone(),
+            };
+            self.out.push((*peer, Message::Headers(announcement)));
+        }
+    }
+
+    /// Takes the messages that wait to be sent.
+    pub fn take_out(&mut self) -> Out {
+        std::mem::take(&mut self.out)
+    }
+
+    /// The block with this ID is invalid, and so are all that build on it. The headers are
+    /// forgotten, and a peer that sends one of them again breaks a rule. Returns the IDs.
+    pub fn mark_invalid(&mut self, id: Hash32) -> HashSet<Hash32> {
+        self.invalid.insert(id);
+        let mut gone = self.tree.remove_branch(&id, &self.rules);
+        gone.insert(id);
+        self.syncs.retain(|sync| {
+            let end = sync.end.as_ref().map(|end| end.tip().id);
+            !gone.contains(&sync.stored) && end.is_none_or(|end| !gone.contains(&end))
+        });
+        for peer in self.peers.values_mut() {
+            peer.known.take_if(|id| gone.contains(id));
+            peer.has.take_if(|id| gone.contains(id));
+        }
+        self.resume.take_if(|id| gone.contains(id));
+        if gone.contains(&self.received) {
+            self.received = self.tree.active();
+        }
+        // The lasting peers did right not to pass it on.
+        let shown = self.shown.take_if(|(_, ids)| ids.contains(&id));
+        self.dismissed = shown.map(|(work, _)| work).or(self.dismissed);
+        gone
+    }
+
+    /// Whether this block was found invalid.
+    pub fn is_invalid(&self, id: &Hash32) -> bool {
+        self.invalid.ids.contains(id)
+    }
+
+    /// The node has every block of the chain that ends in this one.
+    pub fn set_received(&mut self, id: Hash32) {
+        self.received = id;
+    }
+
+    /// The peers that can be asked for blocks. A temporary one never is: hostile peers must not
+    /// notice it, and it may be hostile itself.
+    pub fn suppliers(&self) -> Vec<Supplier> {
+        let full = self.peers.iter().filter(|(_, p)| !p.temporary);
+        full.filter_map(|(id, p)| {
+            Some(Supplier {
+                id: *id,
+                outbound: p.outbound,
+                has: p.has?,
+            })
+        })
+        .collect()
+    }
+
+    /// Whether a chain that ends in stored header `a` has more work than one that ends in `b`.
+    pub fn is_better(&self, a: &Hash32, b: &Hash32) -> bool {
+        match (self.tree.work(a), self.tree.work(b)) {
+            (Some(a), Some(b)) => self.rules.outworks(&a, &b),
+            _ => false,
+        }
+    }
+
+    /// The block store turned out not to have this block.
+    pub fn block_is_gone(&mut self, id: &Hash32) {
+        self.tree.unset_block(id);
+    }
+
+    /// The block store has the block of this header, on whatever branch.
+    pub fn block_is_stored(&mut self, id: &Hash32) {
+        self.tree.set_block(id);
+    }
+
+    /// Whether the first sync goes on.
+    pub fn is_first_sync(&self) -> bool {
+        self.first_sync
     }
 
     /// The first sync has ended: every block of the chosen chain is connected.
@@ -281,6 +417,8 @@ impl<R: HeaderRules> HeaderSync<R> {
             outbound,
             temporary: kind == Some(Outbound::Temporary),
             ahead: None,
+            asked_from: self.tree.genesis().id,
+            has: None,
             ip,
             requests: 0,
             asked: None,
@@ -384,6 +522,16 @@ impl<R: HeaderRules> HeaderSync<R> {
         Some(ids)
     }
 
+    /// The peer says that it has validated the chain up to this header.
+    fn validated(&mut self, id: PeerId, header: Hash32) {
+        let before = self.peers.get(&id).and_then(|p| p.has);
+        if self.tree.contains(&header) && before.is_none_or(|b| !self.is_better(&b, &header)) {
+            if let Some(peer) = self.peers.get_mut(&id) {
+                peer.has = Some(header);
+            }
+        }
+    }
+
     fn shown(&mut self, id: PeerId, header: Hash32) {
         let (Some(work), Some(peer)) = (self.tree.work(&header), self.peers.get_mut(&id)) else {
             return;
@@ -418,10 +566,14 @@ impl<R: HeaderRules> HeaderSync<R> {
         }
     }
 
-    /// Whether a chain with this work has more than the validated blocks.
+    /// Whether a chain with this work has more than the blocks that this node has. Those that wait to
+    /// be checked count. A chain that a temporary peer has shown is not missing if it is invalid.
     pub fn lacks(&self, work: &ChainWork) -> bool {
-        let active = self.tree.work(&self.tree.active());
-        active.is_some_and(|active| self.rules.outworks(work, &active))
+        let has = |id| {
+            let known = self.tree.work(&id);
+            known.is_some_and(|known| !self.rules.outworks(work, &known))
+        };
+        self.dismissed != Some(*work) && !has(self.tree.active()) && !has(self.received)
     }
 
     // ------------------------------------------------------------ receiving
@@ -441,6 +593,12 @@ impl<R: HeaderRules> HeaderSync<R> {
                 None => Some(Verdict::Keep),
             }
         };
+        // An answer without headers says that the peer has no more than it was asked from, or that it
+        // is still in its first sync. Then it will say so when it is asked for a block.
+        let from = self.peers.get(&id).map(|p| p.asked_from);
+        if let Some(last) = last.or(from.filter(|_| is_answer)) {
+            self.validated(id, last);
+        }
         if let Some(last) = last {
             self.shown(id, last);
         }
@@ -490,6 +648,9 @@ impl<R: HeaderRules> HeaderSync<R> {
         };
         let checked = self.check(base.clone(), headers, now)?;
         if self.is_check(id) {
+            let ids = checked.ok.iter().map(|(id, _, _)| *id).collect();
+            self.shown = Some((checked.end.work, ids));
+            self.dismissed = None;
             self.peers.get_mut(&id)?.ahead = Some((checked.ok.len(), checked.end.work));
             return Some(Verdict::Keep);
         }
@@ -656,6 +817,9 @@ impl<R: HeaderRules> HeaderSync<R> {
             }
             let work = self.rules.chain_work(&tail, &header)?;
             let id = block_id(&self.hash, &header);
+            if self.is_invalid(&id) {
+                return None;
+            }
             tail.push(link(id, &header), work);
             let time = header.timestamp.get();
             if future.is_empty() && time <= now.unix.saturating_add(MAX_FUTURE) {
@@ -708,6 +872,9 @@ impl<R: HeaderRules> HeaderSync<R> {
     // ------------------------------------------------------------ headers from the future
 
     fn defer(&mut self, from: PeerId, headers: Vec<(BlockHeader, ChainEnd)>) {
+        if let Some((first, _)) = headers.first() {
+            self.validated(from, first.prev_hash);
+        }
         for (header, end) in headers {
             let id = end.tip().id;
             if self.deferred.values().any(|d| d.end.tip().id == id) {
@@ -732,9 +899,10 @@ impl<R: HeaderRules> HeaderSync<R> {
             if first.key().0 > now.unix.saturating_add(MAX_FUTURE) {
                 break;
             }
-            let Deferred { header, end, .. } = first.remove();
+            let Deferred { from, header, end } = first.remove();
             if self.is_enough(&end.work) {
                 self.store(vec![(end.tip().id, end.work, header)], false);
+                self.validated(from, end.tip().id);
             }
         }
     }
@@ -885,6 +1053,7 @@ impl<R: HeaderRules> HeaderSync<R> {
             return;
         };
         peer.asked = Some(purpose);
+        peer.asked_from = locator.first().copied().unwrap_or(peer.asked_from);
         peer.asked_at = self.tree.inserted();
         peer.next = None;
         peer.requests = peer.requests.checked_add(1).unwrap_or(1);

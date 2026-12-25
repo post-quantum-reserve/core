@@ -130,6 +130,8 @@ pub enum Answer {
     Missing,
     /// The request breaks a rule, so the connection ends.
     Refused(Violation),
+    /// The peer has had enough (G25), so the connection ends.
+    Enough,
 }
 
 /// The rest of the node, which decides what messages mean.
@@ -180,6 +182,7 @@ struct Shared<H> {
     clock: Clock,
     memory: Memory,
     at_tip: AtomicBool,
+    received: Arc<AtomicU64>,
     table: Mutex<Table>,
     random: RandomState,
     counter: AtomicU64,
@@ -269,6 +272,7 @@ impl<H: Handler> Network<H> {
             clock,
             memory: Memory::new(),
             at_tip: AtomicBool::new(false),
+            received: Arc::default(),
             table: Mutex::default(),
             random: RandomState::new(),
             counter: AtomicU64::new(0),
@@ -364,6 +368,11 @@ impl<H: Handler> Network<H> {
     /// Whether the node has caught up with the chain. Blocks may then use the reserve of G5.
     pub fn set_at_tip(&self, at_tip: bool) {
         self.shared.at_tip.store(at_tip, Ordering::SeqCst);
+    }
+
+    /// Counts the bytes that have arrived on all connections.
+    pub fn received(&self) -> Arc<AtomicU64> {
+        self.shared.received.clone()
     }
 
     /// Connections, unfinished ones included.
@@ -661,7 +670,10 @@ impl<H: Handler> Shared<H> {
     // ------------------------------------------------------------ reading
 
     fn read(&self, link: &Link) -> Result<(), Closed> {
-        let mut socket = link.socket.get().ok_or(Closed::Here)?;
+        let mut socket = Counted {
+            socket: link.socket.get().ok_or(Closed::Here)?,
+            bytes: &self.received,
+        };
         loop {
             self.wait_to_read(link)?;
             if let Err(why) = self.read_frame(link, &mut socket) {
@@ -910,6 +922,7 @@ impl<H: Handler> Shared<H> {
                 return self.write_stored(link, kind, length, source, start, socket);
             }
             Answer::Refused(violation) => return Err(violation.into()),
+            Answer::Enough => return Err(Closed::Here),
             Answer::Missing => match wanted {
                 Wanted::Block(id) | Wanted::Compact(id) => {
                     Message::NotFound(NotFound::Blocks(vec![*id]))
@@ -967,6 +980,20 @@ impl<H: Handler> Shared<H> {
         let header = header.finish(magic(&self.config.genesis_id));
         socket.write_all(&header).map_err(Closed::Io)?;
         parts(&mut |part| socket.write_all(part).map_err(Closed::Io))
+    }
+}
+
+/// Counts what it reads.
+struct Counted<'a> {
+    socket: &'a TcpStream,
+    bytes: &'a AtomicU64,
+}
+
+impl Read for Counted<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let read = self.socket.read(buffer)?;
+        self.bytes.fetch_add(read as u64, Ordering::Relaxed);
+        Ok(read)
     }
 }
 

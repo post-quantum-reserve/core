@@ -658,10 +658,10 @@ fn a_busy_handler_holds_memory() {
     let busy = BUSY.lock().unwrap();
     raw.send(&Message::FeeFilter(888));
     assert_eq!(a.next(), Told::Addresses(id, 0, 888));
-    // 1,024 + 24 × 8 bytes.
+    // 1,024 + 40 × 8 bytes.
     // The payload is gone by then.
     assert_eq!(a.network.free_memory()[0], 8 << 20);
-    assert_eq!(a.network.free_memory()[2], (16 << 20) - 1_216);
+    assert_eq!(a.network.free_memory()[2], (16 << 20) - 1_344);
     drop(busy);
 }
 

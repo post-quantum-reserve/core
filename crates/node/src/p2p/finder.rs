@@ -347,6 +347,11 @@ impl Finder {
         None
     }
 
+    /// Whether there is an address that could take the place of an outbound peer.
+    pub fn knows_another(&mut self) -> bool {
+        self.pick().is_some()
+    }
+
     fn open(&self, kind: Outbound) -> usize {
         self.conns.values().filter(|c| c.kind == Some(kind)).count()
     }
