@@ -286,7 +286,7 @@ The receiver:
 
 - selects at most three peers, normally those that recently delivered new blocks first. At least one is a peer it chose itself (outbound);
 - uses each push of a block it does not have yet, up to three peers at once (G9). The first peer to push gets no exclusive right to deliver, because it could then delay the block by staying silent;
-- drops a push, and charges it to C6, if it already has the block, if the same peer already pushed it, or if its chain does not have more work than the best one;
+- drops every push that it does not use, and charges it to C6 and C7. That is so if it already has the block or knows that it is invalid, if the parent is unknown, if the same peer already pushed it, or if its chain does not have more work than the best one;
 - deselects a peer whose push did not rebuild, or whose `blocktxn` took more than 20 s.
 
 The sender may push before it has fully validated the block, but only if it has fully validated the parent, checked every header rule, holds the whole body, and checked that both roots match. A peer is therefore not disconnected for pushing a block that later turns out to be invalid. It is disconnected if the header is invalid.
@@ -324,7 +324,7 @@ These are not part of the protocol, and another node can do them differently.
 - **Own failures.** After a failure of its own disk, the node waits 10 s before it tries again, and blames no peer.
 - **Blocks being checked.** While the node checks a block that has arrived and writes it to disk, it asks nobody else for it.
 - **Compact blocks.** The node pushes a block as soon as its body matches the header, if it is the next one after the validated chain. A peer that got it this way gets no announcement. The thread that gives blocks to the store also rebuilds compact ones, so that only one at a time takes the memory of a full block. The node asks for a compact block with form `1` only if it has a mempool, and only for the block after its validated chain. After a restart it has no recent blocks in memory. It then answers form `1` with the full `block`, and `getblocktxn` with `notfound`, until new blocks have come.
-- **Who pushes.** Each peer that delivers a new block goes to the front of the three. If none of them is outbound, an outbound one that has the validated tip joins them. A peer whose push was of no use, or that took more than 20 s, is not selected again for 10 minutes. While the node is behind, it selects nobody.
+- **Who pushes.** Each peer that delivers a new block goes to the front of the three. If none of them is outbound, an outbound one that has the validated tip joins them. A peer whose push was of no use, or that took more than 20 s, is not selected again for 10 minutes. The 20 s count from the push, also if the node has to request the full block, and also if another peer brings the block first. While the node is behind, it selects nobody. Without a mempool it selects nobody either, because three pushes would then bring nearly the whole block three times.
 - **G25.** A day is a fixed period of 24 h that starts with the node. The whole answer is counted before it is sent, so that many at once cannot exceed the limit. What was not sent when the connection ends is given back. Otherwise peers could use up the limit for everybody by asking and leaving. `notfound` does not count, because C7 pays for it.
 
 ## 9. Transactions

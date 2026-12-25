@@ -241,8 +241,9 @@ impl Node {
         self.go_on();
     }
 
-    /// The peer pushes the next block of its chain, but nothing else happens yet.
-    fn push(&mut self, id: u64) -> Pushed {
+    /// The peer pushes the next block of its chain, but nothing else happens yet. Returns whether
+    /// the node uses it.
+    fn push(&mut self, id: u64) -> bool {
         let peer = PeerId(id);
         let (chain, count) = self.peers[&peer];
         self.peers.insert(peer, (chain, count + 1));
@@ -1021,7 +1022,7 @@ fn who_pushes_blocks() {
         .into_iter()
         .chain((3..=6).map(|id| (id, None)))
         .collect();
-    let (mut node, chain) = caught_up(20, 9, &peers);
+    let (mut node, chain) = caught_up(20, 10, &peers);
     assert_eq!(node.relay(), []);
     let give = |node: &mut Node, id: u64, height: usize| {
         node.peers.insert(PeerId(id), (0, height - 1));
@@ -1030,21 +1031,25 @@ fn who_pushes_blocks() {
         assert_eq!(node.height(), height as u64);
         node.asked();
     };
+    // Without a mempool each push would bring the whole block again.
+    give(&mut node, 1, 21);
+    assert_eq!((node.selected(), node.relay()), (vec![], vec![]));
+    node.blocks.use_compact();
     // An inbound peer alone could hold blocks back.
-    give(&mut node, 3, 21);
+    give(&mut node, 3, 22);
     assert_eq!(node.selected(), [3, 1]);
     assert_eq!(node.relay(), [(3, true), (1, true)]);
-    give(&mut node, 4, 22);
+    give(&mut node, 4, 23);
     assert_eq!(node.selected(), [4, 3, 1]);
     assert_eq!(node.relay(), [(4, true)]);
     // The last one is the only outbound one, so the one before it goes.
-    give(&mut node, 5, 23);
+    give(&mut node, 5, 24);
     assert_eq!(node.selected(), [5, 4, 1]);
     assert_eq!(node.relay(), [(3, false), (5, true)]);
-    give(&mut node, 2, 24);
+    give(&mut node, 2, 25);
     assert_eq!(node.selected(), [2, 5, 4]);
     assert_eq!(node.relay(), [(1, false), (2, true)]);
-    give(&mut node, 5, 25);
+    give(&mut node, 5, 26);
     assert_eq!(node.selected(), [5, 2, 4]);
     assert_eq!(node.relay(), []);
     // Another outbound one takes its place, and without any nobody is selected.
@@ -1060,6 +1065,7 @@ fn who_pushes_blocks() {
 #[test]
 fn nobody_pushes_to_a_node_that_is_behind() {
     let (mut node, chain) = caught_up(20, 40, &[(1, FULL_PEER)]);
+    node.blocks.use_compact();
     node.announce(1);
     node.deliver(PeerId(1), chain.ids[21]);
     assert_eq!(node.relay(), [(1, true)]);
@@ -1069,7 +1075,7 @@ fn nobody_pushes_to_a_node_that_is_behind() {
     assert_eq!(node.selected(), []);
     // A push that comes now would have to wait for 17 others.
     node.peers.insert(PeerId(1), (0, 59));
-    assert_eq!(node.push(1), Pushed::Drop);
+    assert!(!node.push(1));
 }
 
 /// What becomes of a pushed block.
@@ -1080,25 +1086,25 @@ fn which_pushes_are_used() {
     let peers: Vec<_> = peers.into_iter().chain(inbound).collect();
     let (mut node, chain) = caught_up(20, 3, &peers);
     // Up to three peers at once, of which two are inbound (G9).
-    assert_eq!(node.push(4), Pushed::Use);
-    assert_eq!(node.push(5), Pushed::Use);
-    assert_eq!(node.push(6), Pushed::Drop);
-    assert_eq!(node.push(1), Pushed::Use);
-    assert_eq!(node.push(2), Pushed::Drop);
+    assert!(node.push(4));
+    assert!(node.push(5));
+    assert!(!node.push(6));
+    assert!(node.push(1));
+    assert!(!node.push(2));
     // Nobody else is asked meanwhile.
     node.go_on();
     assert_eq!(node.asked(), []);
     assert!(node.blocks.is_owed(PeerId(4), &chain.ids[21]));
     // After 20 s those three do not count any more. Neither the same peer again.
     node.now += secs(20);
-    assert_eq!(node.push(3), Pushed::Use);
+    assert!(node.push(3));
     node.peers.insert(PeerId(3), (0, 20));
-    assert_eq!(node.push(3), Pushed::Charge);
+    assert!(!node.push(3));
     node.deliver_as(PeerId(3), chain.ids[21], true);
     assert_eq!(node.height(), 21);
     assert!(!node.blocks.is_owed(PeerId(4), &chain.ids[21]));
     // The node has it now.
-    assert_eq!(node.push(7), Pushed::Charge);
+    assert!(!node.push(7));
     // Its parent is unknown to the node, so the header is not stored.
     node.peers.insert(PeerId(7), (0, 22));
     let header = node.chains[0].headers[23].clone();
@@ -1109,8 +1115,7 @@ fn which_pushes_are_used() {
         headers: vec![header],
     };
     node.headers.headers(PeerId(7), headers, now);
-    let pushed = node.blocks.pushed(&node.headers, PeerId(7), id, now);
-    assert_eq!(pushed, Pushed::Drop);
+    assert!(!node.blocks.pushed(&node.headers, PeerId(7), id, now));
 }
 
 /// A push with less work than the best chain is of no use, and one that the same peer was asked for
@@ -1120,11 +1125,11 @@ fn pushes_without_a_place() {
     let (mut node, chain) = caught_up(20, 3, &[(1, FULL_PEER), (2, FULL_PEER)]);
     node.chains.push(chain.clone().cut(18).grow(1, EASY, 9));
     node.peers.insert(PeerId(2), (1, 18));
-    assert_eq!(node.push(2), Pushed::Charge);
+    assert!(!node.push(2));
     node.announce(1);
     assert_eq!(node.asked(), [(1, vec![chain.ids[21]])]);
     node.peers.insert(PeerId(1), (0, 20));
-    assert_eq!(node.push(1), Pushed::Drop);
+    assert!(!node.push(1));
 }
 
 /// Requests for compact blocks: only from a peer that may not push, and only for the next block.
@@ -1182,29 +1187,33 @@ fn when_compact_blocks_are_requested() {
 #[test]
 fn a_push_that_does_not_fit() {
     let (mut node, chain) = caught_up(20, 3, &[(1, FULL_PEER), (2, FULL_PEER)]);
+    node.blocks.use_compact();
     node.announce(1);
     node.deliver(PeerId(1), chain.ids[21]);
     node.asked();
+    node.asked_compact.clear();
     assert_eq!(node.relay(), [(1, true)]);
-    assert_eq!(node.push(1), Pushed::Use);
+    assert!(node.push(1));
     node.now += secs(15);
     let now = node.now();
     node.blocks.not_rebuilt(PeerId(1), chain.ids[22], now);
     node.go_on();
     assert_eq!(node.asked(), [(1, vec![chain.ids[22]])]);
     assert_eq!(node.relay(), [(1, false)]);
-    // It has 20 s from now on.
+    // It has 20 s from the push on, and not from the request.
     node.peers.insert(PeerId(2), (0, 21));
     node.announce(2);
-    node.pass(secs(19));
-    assert_eq!(node.asked(), []);
+    node.pass(Duration::from_millis(4_999));
+    assert_eq!((node.asked(), node.asked_compact.len()), (vec![], 0));
+    node.pass(Duration::from_millis(1));
+    assert_eq!(node.asked_compact, [(2, chain.ids[22])]);
     node.deliver(PeerId(1), chain.ids[22]);
     assert_eq!(node.height(), 22);
     assert_eq!(node.selected(), []);
     // If somebody else has delivered the block, nothing is asked.
-    assert_eq!(node.push(1), Pushed::Use);
+    assert!(node.push(1));
     node.peers.insert(PeerId(2), (0, 22));
-    assert_eq!(node.push(2), Pushed::Use);
+    assert!(node.push(2));
     node.deliver_as(PeerId(2), chain.ids[23], true);
     let now = node.now();
     node.blocks.not_rebuilt(PeerId(1), chain.ids[23], now);
@@ -1212,12 +1221,32 @@ fn a_push_that_does_not_fit() {
     assert_eq!(node.asked(), []);
 }
 
+/// A peer that pushes and then never sends the transactions, while another one brings each block.
+#[test]
+fn who_never_finishes_loses_its_place() {
+    let peers = [(1, FULL_PEER), (2, FULL_PEER), (3, None)];
+    let (mut node, chain) = caught_up(20, 3, &peers);
+    node.blocks.use_compact();
+    node.announce(1);
+    node.deliver(PeerId(1), chain.ids[21]);
+    assert_eq!(node.selected(), [1]);
+    assert!(node.push(1));
+    node.peers.insert(PeerId(3), (0, 21));
+    assert!(node.push(3));
+    node.deliver_as(PeerId(3), chain.ids[22], true);
+    node.pass(Duration::from_millis(19_999));
+    assert_eq!(node.selected(), [3, 1]);
+    node.pass(Duration::from_millis(1));
+    // Peer 3 is inbound, so another outbound one joins it.
+    assert_eq!(node.selected(), [3, 2]);
+}
+
 /// Who pushes a block may not have checked it yet (§8.2).
 #[test]
 fn an_invalid_push_costs_nothing() {
     let (mut node, chain) = caught_up(20, 1, &[(1, FULL_PEER), (2, FULL_PEER)]);
     node.bad.insert(chain.ids[21]);
-    assert_eq!(node.push(1), Pushed::Use);
+    assert!(node.push(1));
     node.deliver_as(PeerId(1), chain.ids[21], true);
     assert!(node.headers.is_invalid(&chain.ids[21]));
     assert!(!node.acts.contains(&Action::Disconnect(PeerId(1))));

@@ -817,6 +817,44 @@ fn a_push_does_not_wait_for_the_check() {
     assert!(matches!(pushed_to.next(), Some(Message::Headers(_))));
 }
 
+/// A block is not pushed before its parent is validated (§8.1).
+#[test]
+fn no_push_before_the_parent_is_checked() {
+    let chain = Blocks::new().grow(5, b"a");
+    let old = chain.clone().cut(3);
+    let (time, node, mut raw, _socket, ids) = asked_by_hand(&old);
+    for id in ids {
+        raw.send(&Message::Block(chain.find(&id).unwrap()));
+    }
+    until(&time, &[&node], || node.service.is_synced());
+    let mut pushed_to = Raw::connect(&node);
+    pushed_to.send(&Message::SetRelay(true));
+    pushed_to.send(&Message::Ping(1));
+    pushed_to.until(&old, |m| *m == Message::Pong(1));
+    let gate = node.disk.gate.clone();
+    let closed = gate.lock().unwrap();
+    for height in [4, 5] {
+        raw.announce(&chain, height);
+        raw.until(&chain, |m| {
+            matches!(m, Message::GetBlock(GetBlock::Full(_)))
+        });
+        raw.send(&Message::Block(chain.blocks[height].clone()));
+    }
+    // The node has handled both by the time it answers.
+    raw.send(&Message::Ping(2));
+    raw.until(&chain, |m| *m == Message::Pong(2));
+    pushed_to.send(&Message::Ping(2));
+    let is_4 =
+        |m: &Message| matches!(m, Message::CmpctBlock(c) if c.header == chain.blocks[4].header);
+    pushed_to.until(&old, is_4);
+    assert_eq!(pushed_to.next(), Some(Message::Pong(2)));
+    drop(closed);
+    // Now it is validated itself.
+    let is_5 =
+        |m: &Message| matches!(m, Message::CmpctBlock(c) if c.header == chain.blocks[5].header);
+    pushed_to.until(&old, is_5);
+}
+
 /// A node with a mempool, whose only peer is written by hand and shall push blocks now.
 fn pushed_by_hand(chain: &Blocks, synced: usize, pool: &Arc<TestPool>) -> (Time, Node, Raw) {
     let time = Time::new();
@@ -916,9 +954,10 @@ fn an_invalid_compact_block() {
     soon(|| node.is_invalid(&chain.ids[5]));
     raw.send(&Message::Ping(1));
     raw.until(&chain, |m| *m == Message::Pong(1));
-    // It says that again.
+    // Another peer can push it later without having checked it either, which is not a rule broken.
     raw.send(&Message::CmpctBlock(compact(&chain, 5, 1)));
-    assert!(raw.is_closed(&chain));
+    raw.send(&Message::Ping(2));
+    raw.until(&chain, |m| *m == Message::Pong(2));
 
     let chain = Blocks::new().grow(3, b"a").grow_invalid();
     let time = Time::new();

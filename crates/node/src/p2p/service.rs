@@ -16,7 +16,7 @@
 //! message is sent, or while a block is read, written or checked. The lock of the compact blocks comes
 //! after it.
 
-use super::blocks::{Action, BlockSync, Outcome, Pushed, NEAR};
+use super::blocks::{Action, BlockSync, Outcome, NEAR};
 use super::compact::{Partial, Partials, Pool, Recent, RecentBlocks, TxnAnswer};
 use super::connection::{Closed, Wanted, MAX_QUEUED_BYTES};
 use super::finder::{evict_inbound, Finder, Now};
@@ -651,6 +651,10 @@ impl<R: HeaderRules> Joined<R> {
         let work = {
             let chains = &mut *self.chains();
             let now = self.now();
+            if is_push && chains.headers.is_invalid(&id) {
+                // The peer may not have checked the block yet (§8.2), so it only pays for it.
+                return Verdict::Charge;
+            }
             if is_push {
                 let announcement = Headers {
                     request_id: 0,
@@ -663,11 +667,11 @@ impl<R: HeaderRules> Joined<R> {
             }
             let is_used = match &mut chains.blocks {
                 Some(blocks) if is_push && matches!(verdict, Verdict::Keep) => {
-                    let pushed = blocks.pushed(&chains.headers, peer, id, now);
-                    if pushed == Pushed::Charge {
+                    let is_used = blocks.pushed(&chains.headers, peer, id, now);
+                    if !is_used {
                         verdict = Verdict::Charge;
                     }
-                    pushed == Pushed::Use
+                    is_used
                 }
                 Some(blocks) if !is_push => {
                     let is_missing = blocks.is_missing(&chains.headers, &id);
@@ -1106,7 +1110,7 @@ mod tests {
     use super::*;
     use crate::chain::BlockLink;
     use core_types::chainwork::ChainWork;
-    use core_types::codec::{BlockHeader, NBits, Timestamp};
+    use core_types::codec::*;
     use std::net::Ipv4Addr;
     use std::sync::mpsc;
     use std::thread;
@@ -1130,10 +1134,30 @@ mod tests {
         }
     }
 
+    /// Every header is valid and adds 1 to the work.
+    struct AnyHeader;
+
+    impl HeaderRules for AnyHeader {
+        fn chain_work(&self, parent: &ChainEnd, _: &BlockHeader) -> Option<ChainWork> {
+            Some(ChainWork([parent.work.0[0] + 1, 0, 0, 0, 0, 0]))
+        }
+        fn outworks(&self, a: &ChainWork, b: &ChainWork) -> bool {
+            a > b
+        }
+        fn threshold(&self, _: &ChainEnd) -> ChainWork {
+            ChainWork::ZERO
+        }
+        fn height_bound(&self, _: &BlockLink, _: u64) -> u64 {
+            u64::MAX
+        }
+    }
+
     fn joined() -> Arc<Joined<NoRules>> {
-        let clock = Clock::Manual(Arc::default());
+        joined_with(NoRules, Clock::Manual(Arc::default()), |_, _| [0; 32])
+    }
+
+    fn joined_with<R: HeaderRules>(rules: R, clock: Clock, hash: Hash) -> Arc<Joined<R>> {
         let now = Now::read(&clock);
-        let hash = |_, _: &[u8]| [0; 32];
         let finder = Finder::new(finder::Config::default(), hash, [0; 32], now);
         let genesis = BlockHeader {
             nonce: [0; 32],
@@ -1143,7 +1167,7 @@ mod tests {
             timestamp: Timestamp::new(1_800_000_000).unwrap(),
             n_bits: NBits::new(0x2010_0000).unwrap(),
         };
-        let headers = HeaderSync::new(genesis, NoRules, hash, now);
+        let headers = HeaderSync::new(genesis, rules, hash, now);
         Arc::new(Joined {
             network: OnceLock::new(),
             clock,
@@ -1212,6 +1236,127 @@ mod tests {
         // The network does not have this peer any more.
         joined.send(&network, out);
         assert_eq!(joined.chains().headers.syncs(), 0);
+    }
+
+    /// A block with only a coinbase. Each `salt` gives another one.
+    fn small_block(prev_hash: Hash32, salt: u8) -> Block {
+        let empty = || BoundedVec::new(vec![]).unwrap();
+        let coinbase = Coinbase::new(1, empty(), BoundedVec::new(vec![]).unwrap()).unwrap();
+        let witnesses = BoundedVec::new(vec![]).unwrap();
+        let coinbase = Transaction::new(BaseTx::Coinbase(coinbase), witnesses).unwrap();
+        Block {
+            header: BlockHeader {
+                nonce: [salt; 32],
+                prev_hash,
+                tx_merkle_root: [0; 32],
+                witness_commitment_root: [0; 32],
+                timestamp: Timestamp::new(1_800_000_120).unwrap(),
+                n_bits: NBits::new(0x2010_0000).unwrap(),
+            },
+            txs: BoundedVec::new(vec![coinbase]).unwrap(),
+        }
+    }
+
+    /// Two peers push blocks to a node that has caught up. The network does not know them, and no
+    /// thread rebuilds anything.
+    fn with_pushes(test: impl Fn(&Network<Joined<AnyHeader>>, &dyn Fn(u64, Hash32, u8) -> bool)) {
+        let clock = || Clock::Manual(Arc::new(AtomicU64::new(1_800_086_400_000_000_000)));
+        let mut joined =
+            Arc::into_inner(joined_with(AnyHeader, clock(), crate::rules::sha3)).unwrap();
+        let now = joined.now();
+        let mut blocks = BlockSync::new(Arc::default(), now);
+        {
+            let chains = &mut *lock(&joined.chains);
+            let mut out = Out::new();
+            for n in [1, 2] {
+                let ip = Ipv4Addr::new(20, n, 0, 1).into();
+                let id = PeerId(n.into());
+                out.extend(chains.headers.connected(id, Some(Outbound::Full), ip, now));
+                blocks.connected(id, true, 0, 0, now);
+            }
+            // They have no headers but the first.
+            while let Some((id, message)) = out.pop() {
+                if let Message::GetHeaders(request) = message {
+                    let nothing = Headers {
+                        request_id: request.request_id,
+                        headers: vec![],
+                    };
+                    out.extend(chains.headers.headers(id, nothing, now).1);
+                }
+            }
+            blocks.go_on(&mut chains.headers, now);
+            assert!(blocks.is_synced());
+            chains.blocks = Some(blocks);
+        }
+        joined.jobs = None;
+        let config = Config {
+            genesis_id: [0; 32],
+            services: 0,
+            agent: String::new(),
+            wants_transactions: false,
+        };
+        let network = Network::new(config, joined, crate::rules::sha3, clock()).unwrap();
+        // Whether the push was free.
+        let push = |peer: u64, prev_hash: Hash32, salt: u8| {
+            let block = small_block(prev_hash, salt);
+            let compact = CmpctBlock {
+                header: block.header,
+                nonce: 0,
+                full: vec![(0, block.txs.as_slice()[0].clone())],
+                short_ids: vec![[salt; 6]],
+            };
+            let joined = network.handler();
+            match joined.compact(&network, PeerId(peer), compact, true) {
+                Verdict::Keep => true,
+                Verdict::Charge => false,
+                Verdict::Disconnect => panic!("{peer}, {salt}"),
+            }
+        };
+        test(&network, &push);
+    }
+
+    fn id_of(prev_hash: Hash32, salt: u8) -> Hash32 {
+        block_id(&crate::rules::sha3, &small_block(prev_hash, salt).header)
+    }
+
+    /// A push costs the peer nothing only if the node uses it (§11).
+    #[test]
+    fn useless_pushes_are_charged() {
+        with_pushes(|network, push| {
+            let joined = network.handler();
+            let genesis = joined.chains().headers.tree().genesis().id;
+            assert!(push(1, genesis, 1));
+            assert!(!push(1, genesis, 1), "the same again");
+            // Each has another unknown parent.
+            for n in 0..20 {
+                assert!(!push(1, [n; 32], 2), "{n}");
+            }
+            // An honest peer may push a block that this node has already found invalid (§8.2).
+            assert!(push(1, genesis, 3));
+            let id = id_of(genesis, 3);
+            assert!(joined.chains().headers.mark_invalid(id).contains(&id));
+            assert!(!push(2, genesis, 3));
+        });
+    }
+
+    /// G8: the oldest of 17 has no place, so nobody owes it any more.
+    #[test]
+    fn a_partial_block_without_a_place() {
+        with_pushes(|network, push| {
+            let joined = network.handler();
+            let genesis = joined.chains().headers.tree().genesis().id;
+            let peer = |salt: u8| u64::from(salt % 2) + 1;
+            let owed = || {
+                let chains = joined.chains();
+                let blocks = chains.blocks.as_ref().unwrap();
+                let is_owed = |s: &u8| blocks.is_owed(PeerId(peer(*s)), &id_of(genesis, *s));
+                (0..17).filter(is_owed).collect::<Vec<u8>>()
+            };
+            assert!((0..16).all(|salt| push(peer(salt), genesis, salt)));
+            assert_eq!(owed(), (0..16).collect::<Vec<_>>());
+            assert!(push(peer(16), genesis, 16));
+            assert_eq!(owed(), (1..17).collect::<Vec<_>>());
+        });
     }
 
     /// A node that has a block of 200 bytes for every ID.
@@ -1303,7 +1448,20 @@ mod tests {
             locator: vec![genesis],
             stop_id: [0; 32],
         });
-        let kinds = [headers, Wanted::Addresses, Wanted::Block(genesis)];
+        let bytes = small_block([0; 32], 1).encode();
+        let recent = Recent::new(joined.hash, genesis, bytes, 0).unwrap();
+        lock(&joined.relay).recent.add(recent);
+        let transactions = Wanted::BlockTxn(GetBlockTxn {
+            block_id: genesis,
+            indexes: vec![0],
+        });
+        let kinds = [
+            headers,
+            Wanted::Addresses,
+            Wanted::Block(genesis),
+            Wanted::Compact(genesis),
+            transactions,
+        ];
         for (n, wanted) in kinds.iter().enumerate() {
             *lock(&joined.served) = Served::new(Duration::ZERO);
             let id = PeerId(n as u64);

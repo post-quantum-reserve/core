@@ -148,16 +148,6 @@ struct Peer {
     full_until: Duration,
 }
 
-/// What to do with a compact block that a peer pushed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Pushed {
-    /// Rebuild it. The peer counts as asked for it from now on.
-    Use,
-    Drop,
-    /// It is of no use, so it counts as data nobody asked for (C6).
-    Charge,
-}
-
 impl Peer {
     /// How long it has owed blocks since it delivered one. A `notfound` does not start this again, or
     /// a peer could keep its place for ever.
@@ -614,14 +604,15 @@ impl BlockSync {
 
     // ------------------------------------------------------------ compact blocks
 
-    /// A peer pushed a compact block, whose header has been handled.
+    /// A peer pushed a compact block, whose header has been handled. Returns whether to rebuild it.
+    /// The peer then counts as asked for it. Any other push counts as data nobody asked for (C6).
     pub fn pushed<R: HeaderRules>(
         &mut self,
         headers: &HeaderSync<R>,
         id: PeerId,
         block: Hash32,
         now: Now,
-    ) -> Pushed {
+    ) -> bool {
         let holders = self.holders(&block);
         let recent = holders.iter().filter(|(_, at)| now.mono < *at + ASK_AGAIN);
         let recent: Vec<_> = recent.map(|(id, _)| self.is_outbound(*id)).collect();
@@ -630,33 +621,30 @@ impl BlockSync {
         let is_outbound = self.is_outbound(id);
         let has_room = self.has_room(id);
         let Some(peer) = self.peers.get_mut(&id) else {
-            return Pushed::Drop;
+            return false;
         };
-        let tree = headers.tree();
         if peer.pushed.contains(&block) {
-            return Pushed::Charge;
+            return false;
         }
         peer.pushed.push_back(block);
         if peer.pushed.len() > PUSHES_KEPT {
             peer.pushed.pop_front();
         }
-        if !tree.contains(&block) {
-            return Pushed::Drop; // it may be deferred, or header sync asks for what is before it
-        }
-        if !is_wanted || !headers.is_better(&block, &tree.active()) {
-            return Pushed::Charge;
+        // An unknown one may be deferred, or header sync asks for what is before it.
+        if !is_wanted || !headers.is_better(&block, &headers.tree().active()) {
+            return false;
         }
         let is_owed = holders.iter().any(|(holder, _)| *holder == id);
         let is_allowed = recent.len() < MAX_SILENT && (is_outbound || inbound < MAX_SILENT_INBOUND);
         if !self.synced || is_owed || !is_allowed || !has_room {
-            return Pushed::Drop;
+            return false;
         }
         peer.owes.push(Owed {
             id: block,
             since: now.mono,
             arrived: false,
         });
-        Pushed::Use
+        true
     }
 
     /// Whether this peer was asked for the block, and nobody has delivered it yet.
@@ -666,15 +654,11 @@ impl BlockSync {
     }
 
     /// What the peer sent did not become the block, or it lacks the transactions. Asks it for the
-    /// full block.
+    /// full block. The 20 s of §8 go on, or a peer could hold a block back for twice as long.
     pub fn not_rebuilt(&mut self, id: PeerId, block: Hash32, now: Now) {
         self.deselect(id, now);
         if !self.is_owed(id, &block) {
             return self.unsent(id, &[block]);
-        }
-        if let Some(peer) = self.peers.get_mut(&id) {
-            let owed = peer.owes.iter_mut().filter(|o| o.id == block);
-            owed.for_each(|o| o.since = now.mono);
         }
         let message = Message::GetBlock(GetBlock::Full(vec![block]));
         self.out.push(Action::Send(id, message));
@@ -699,10 +683,11 @@ impl BlockSync {
         &self.selected
     }
 
-    /// The peer has delivered a new block, so it comes first.
+    /// The peer has delivered a new block, so it comes first. Without a mempool nobody is selected,
+    /// because each push would then bring nearly the whole block once more.
     fn select(&mut self, id: PeerId, now: Now) {
         let may_push = |p: &Peer| !p.is_leaving && now.mono >= p.no_push_until;
-        if !self.synced || !self.peers.get(&id).is_some_and(may_push) {
+        if !self.uses_compact || !self.synced || !self.peers.get(&id).is_some_and(may_push) {
             return;
         }
         self.selected.retain(|other| *other != id);
@@ -724,8 +709,22 @@ impl BlockSync {
         }
     }
 
+    /// Whether the peer has let the node wait for 20 s. If it pushed the block, that counts even if
+    /// somebody else has delivered it by now.
+    fn is_too_slow(&self, id: PeerId, now: Now) -> bool {
+        self.peers.get(&id).is_some_and(|p| {
+            let mut late = p.owes.iter().filter(|o| now.mono >= o.since + ASK_AGAIN);
+            late.any(|o| !o.arrived || p.pushed.contains(&o.id))
+        })
+    }
+
     /// Tells the peers who shall push compact blocks and who no longer.
     fn tell<R: HeaderRules>(&mut self, headers: &HeaderSync<R>, now: Now) {
+        for id in self.selected.clone() {
+            if self.is_too_slow(id, now) {
+                self.deselect(id, now);
+            }
+        }
         let (peers, synced) = (&self.peers, self.synced);
         let can = |id: &PeerId| peers.get(id).is_some_and(|p| !p.is_leaving);
         self.selected.retain(|id| synced && can(id));
@@ -1175,11 +1174,6 @@ impl BlockSync {
                 )
             };
             let next = can.min_by_key(rank).copied();
-            for (id, _) in holders.iter().filter(|(_, at)| now.mono >= *at + ASK_AGAIN) {
-                if self.selected.contains(id) {
-                    self.deselect(*id, now);
-                }
-            }
             for (id, at) in &holders {
                 if let Some(peer) = self
                     .peers
