@@ -184,6 +184,12 @@ class Machine(private val open: Set<Break>, private val log: (String) -> Unit = 
         return r
     }
 
+    /** As the app's screens do: without the key there is no unlock prompt, and nothing happens. */
+    private fun unlocked(op: (java.security.Signature) -> JSONObject): JSONObject {
+        val key = try { Aegis.signer() } catch (e: Exception) { return JSONObject().put("result", "error").put("error", e.message) }
+        return op(key)
+    }
+
     // ------------------------------------------------------------ Steps
 
     fun run(s: Step) {
@@ -301,7 +307,7 @@ class Machine(private val open: Set<Break>, private val log: (String) -> Unit = 
         val h = hex(script)
         val old = model.payees[name]
         val next = Payee(old?.cooling ?: Rule(-hours * HOUR), old?.caps ?: Model.PAYEE.associateWith { Rule(Long.MAX_VALUE) }, (old?.since ?: emptyMap()) + (h to Clock.real))
-        val r = ask("add payee", model.copy(payees = model.payees + (name to next)), { Aegis.addPayee(Aegis.signer(), name, typed, "typed", hours * HOUR) })
+        val r = ask("add payee", model.copy(payees = model.payees + (name to next)), { unlocked { Aegis.addPayee(it, name, typed, "typed", hours * HOUR) } })
         if (r.optString("result") == "ok") must(1, !own) { "the owner's own address was saved as the payee $name" }
         return r
     }
@@ -311,7 +317,7 @@ class Machine(private val open: Set<Break>, private val log: (String) -> Unit = 
     fun remove(name: String) {
         // Held payments to the payee are cancelled with it (specification §4.2).
         val left = model.payments.filterValues { it.at != At.HELD || name !in it.names }
-        ask("remove payee", model.copy(payees = model.payees - name, payments = left), { Aegis.config(Aegis.signer()) { h, s -> Native.appRemovePayee(h, s, name, Aegis.now()) } })
+        ask("remove payee", model.copy(payees = model.payees - name, payments = left), { unlocked { Aegis.config(it) { h, s -> Native.appRemovePayee(h, s, name, Aegis.now()) } } })
     }
 
     private fun rule(r: Random) {
@@ -357,7 +363,7 @@ class Machine(private val open: Set<Break>, private val log: (String) -> Unit = 
             val k = if (kind == "window") "window ${o.getString("chain")}" else kind
             model.copy(rules = model.rules + (k to model.rules.getValue(k).ask(x, Model.rules(v).getValue(k))))
         }
-        return ask("change a rule", after, { Aegis.setRule(Aegis.signer(), o) })
+        return ask("change a rule", after, { unlocked { Aegis.setRule(it, o) } })
     }
 
     // ------------------------------------------------------------ Paying

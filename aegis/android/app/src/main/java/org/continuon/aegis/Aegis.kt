@@ -221,12 +221,12 @@ object Aegis {
      * the file first. Everything that acts on [handle] asks this before it does.
      */
     @Synchronized
-    fun ready(): Boolean = ::vault.isInitialized && vault.ready() && (handle != 0L && vault.inStep || reload())
+    fun ready(): Boolean = ::vault.isInitialized && (handle != 0L || reload()) && vault.ready() && (vault.inStep || reload())
 
     /** [handle], as recent as it can be, also while frozen: a sync needs only
      * the account, and a recovery that failed halfway needs a new sync. */
     private fun latest(): Long {
-        if (!ready() && handle == 0L && ::vault.isInitialized) reload()
+        ready()
         return handle
     }
 

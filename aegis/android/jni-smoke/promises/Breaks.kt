@@ -187,19 +187,50 @@ enum class Mended(val history: Machine.() -> Unit) {
      * Found by this machine. The app died between putting a new file in place
      * and syncing the folder. Started again, it committed to that file, still
      * without syncing. If the phone lost power within the next seconds, the
-     * file was gone, and the phone was frozen without a way back.
+     * file was gone, and the phone was frozen without a way back. The power
+     * can also fail during the save itself.
      */
     UNSYNCED({
-        everyStep { n ->
+        for (kind in listOf(Fault.KILL, Fault.POWER)) everyStep { n ->
             sync()
             Disk.synced()
-            Disk.arm(Fault.KILL, n)
-            val (name, script) = "Payee $n" to byteArrayOf(0, 20) + sha256(byteArrayOf(n.toByte())).copyOf(20)
+            Disk.arm(kind, n)
+            // Another one each time: adding the same payee again saves nothing.
+            val name = "Payee $kind $n"
+            val script = byteArrayOf(0, 20) + sha256(name.toByteArray()).copyOf(20)
             runCatching { Aegis.addPayee(Aegis.signer(), name, Address.of(script), "typed", DAY) }
-            Phone.restart()
+            if (kind == Fault.KILL) Phone.restart()
             Phone.restart(Disk.pendingNames)
             val added = Payee(Rule(-DAY), Model.PAYEE.associateWith { Rule(Long.MAX_VALUE) }, mapOf(hex(script) to Clock.real))
             agree(listOf(model, model.copy(payees = model.payees + (name to added))), "after a crash and a power cut")
+            check(Disk.hit || name in model.payees) { "nothing failed, and nothing was saved" }
+        }
+    }),
+
+    /**
+     * Found in review. A Keystore that fails can answer as if nothing were
+     * there. Asked at the wrong moment, a frozen phone then went on without
+     * its owner, and a phone that was only starting froze.
+     */
+    SILENT({
+        val file = java.io.File(Phone.dir, "aegis.sealed")
+        everyStep { n ->
+            Phone.stop()
+            Disk.arm(Fault.ONCE, n)
+            Phone.start()
+            Aegis.view()
+            Disk.calm()
+            agree(listOf(model), "after a start with one failure")
+        }
+        val b = file.readBytes()
+        file.delete()
+        Phone.restart()
+        file.writeBytes(b)
+        everyStep { n ->
+            Phone.restart()
+            Disk.arm(Fault.ONCE, n)
+            must(7, Aegis.view().optString("result") == "error") { "a frozen phone goes on without its owner" }
+            Disk.calm()
         }
     })
 }

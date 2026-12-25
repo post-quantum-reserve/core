@@ -77,9 +77,20 @@ class Vault(context: Context) {
 
     private var marker: String? = null
 
+    /** [marker] was read once: until then null does not mean that there is none. */
+    private var opened = false
+
     private fun generation(alias: String) = alias.removePrefix(PREFIX).substringBefore('.').toLong()
 
-    private fun latest(): String? = ks.aliases().toList()
+    /** A Keystore that fails answers with an empty list and only logs it. The
+     * app has keys there before it writes its first file, so that is an error,
+     * and not a phone whose records or whose freeze are gone. Ask this, and not
+     * containsAlias, wherever "no" would let the app go on: that says "no" too
+     * when it fails. */
+    private fun aliases(): List<String> = ks.aliases().toList()
+        .also { check(it.isNotEmpty() || marker == null && !file.baseFile.exists()) { "The phone's Keystore does not answer." } }
+
+    private fun latest(names: List<String> = aliases()): String? = names
         .filter { it.startsWith(PREFIX) }
         .maxByOrNull(::generation)
 
@@ -105,7 +116,7 @@ class Vault(context: Context) {
             // No commit marker yet. The seal key alone is an interrupted first
             // write (the key is made before the file), never a lost state:
             // once anything is committed a marker always exists.
-            if (file.baseFile.exists() || ks.containsAlias(FROZEN)) freeze()
+            if (file.baseFile.exists() || FROZEN in aliases()) freeze()
             return null
         }
         if (!file.baseFile.exists()) freeze()
@@ -116,9 +127,9 @@ class Vault(context: Context) {
 
     fun currentGeneration(): Long = marker?.let(::generation) ?: 0L
 
-    fun ready(): Boolean = try {
+    fun ready(): Boolean = opened && try {
         checkedBytes()
-        !ks.containsAlias(FROZEN)
+        FROZEN !in aliases()
     } catch (_: Exception) {
         false
     }
@@ -147,7 +158,7 @@ class Vault(context: Context) {
             recovering = false
         }
         ks.deleteEntry(FROZEN)
-        check(!ks.containsAlias(FROZEN))
+        check(FROZEN !in aliases())
     }
 
     /**
@@ -156,9 +167,11 @@ class Vault(context: Context) {
      * marker stays and the next call tries again.
      */
     private fun settle() {
-        val pending = ks.aliases().toList().filter { it.startsWith(PENDING) }
+        val names = aliases()
+        val pending = names.filter { it.startsWith(PENDING) }
         if (pending.isEmpty()) return
-        val committed = latest()
+        // From the same list: a write that landed must not be taken for one that did not.
+        val committed = latest(names)
         val nextGen = (committed?.let(::generation) ?: 0L) + 1
         val raw = if (file.baseFile.exists()) file.readFully() else null
         for (p in pending) {
@@ -172,7 +185,7 @@ class Vault(context: Context) {
                 check(ks.containsAlias(name))
                 marker = name
                 // If cleanup is interrupted, latest() still selects the highest one.
-                for (old in ks.aliases().toList()) if (old.startsWith(PREFIX) && old != name) runCatching { ks.deleteEntry(old) }
+                for (old in names) if (old.startsWith(PREFIX) && old != name) runCatching { ks.deleteEntry(old) }
             }
             runCatching { ks.deleteEntry(p) }
         }
@@ -191,6 +204,7 @@ class Vault(context: Context) {
         current = null
         settle()
         marker = latest()
+        opened = true
         val raw = checkedBytes() ?: return Loaded(null, null, null, null).also { current = it }
         require(raw.size > IV_LEN) { "sealed file truncated" }
         val c = Cipher.getInstance(AES_MODE)
@@ -338,7 +352,7 @@ class Vault(context: Context) {
     }
 
     private fun configKey() {
-        if (ks.containsAlias(CONFIG_ALIAS)) return
+        if (CONFIG_ALIAS in aliases()) return
         fun gen(strongBox: Boolean) {
             val g = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, KEYSTORE)
             g.initialize(

@@ -136,9 +136,10 @@ object Keys {
     class Store : KeyStoreSpi() {
         override fun engineLoad(s: InputStream?, p: CharArray?) {}
         override fun engineGetKey(a: String, p: CharArray?) = keys[a]
-        override fun engineGetCertificate(a: String) = certs[a]
-        override fun engineContainsAlias(a: String) = a in keys
-        override fun engineAliases(): Enumeration<String> = Collections.enumeration(keys.keys.toList())
+        // Android's own class only logs an error here, and answers as if nothing were there.
+        override fun engineGetCertificate(a: String): Certificate? = if (Disk.fails()) null else certs[a]
+        override fun engineContainsAlias(a: String) = !Disk.fails() && a in keys
+        override fun engineAliases(): Enumeration<String> = Collections.enumeration(if (Disk.fails()) emptyList() else keys.keys.toList())
         override fun engineDeleteEntry(a: String) { step(); keys.remove(a); certs.remove(a) }
         override fun engineSize() = keys.size
         override fun engineGetCertificateChain(a: String): Array<Certificate>? = null
