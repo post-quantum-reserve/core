@@ -8,6 +8,7 @@ members = [
     "crates/node",
     "crates/node-rpc",
     "crates/devnet",
+    "crates/mining-pool",
     "crates/wallet",
     "crates/wallet-online",
     "crates/aegis-check",
@@ -84,6 +85,10 @@ opt-level = 3
 
 # The tests of crates/devnet pass hundreds of blocks through its hexadecimal text.
 [profile.dev.package.node-rpc]
+opt-level = 3
+
+# Every share of the tests is a proof of work.
+[profile.dev.package.mining-pool]
 opt-level = 3
 
 # `cargo kani` replaces a function by a stand-in only when this is on. The proofs in
