@@ -42,7 +42,7 @@ Ctrl-C or SIGTERM stops the node after the block that it is checking. A second s
 
 The node ends by itself, with an error and exit code 1, when it cannot go on, for example when a write to its database fails in a way that needs a new start. A service manager should then start it again.
 
-While the disk is full, the node keeps its last good state and refuses new blocks. If a block from another node cannot be put aside in `bodies/`, the node reports the failure and goes on when there is room again. If the write to `blk*.dat` or `index.redb` fails, it ends as above.
+While the disk is full, the node keeps its last good state and refuses new blocks. If a block from another node cannot be put aside in `bodies/`, the node reports the failure and tries again. If a write to `blk*.dat`, `index.redb` or `headers.redb` fails, it ends as above. New headers are written once a minute, so a node whose disk stays full usually ends within a minute.
 
 | In the directory | Content | If it is lost |
 | --- | --- | --- |
