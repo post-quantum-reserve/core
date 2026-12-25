@@ -8,10 +8,11 @@ use core_types::codec::{Block, Transaction, Wire};
 use core_types::emission::subsidy_at_height;
 use core_types::Hash32;
 use devnet::genesis::GENESIS_ID;
-use devnet::rules::{regtest, StandInSpending};
+use devnet::rules::regtest;
 use node::chain::Coins;
 use node::error::StoreError;
 use node::rules::{Rules, SpendRules};
+use node::spending::Spending;
 use node_rpc::hex::encode;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -241,7 +242,7 @@ fn a_full_block_takes_no_more() {
 }
 
 /// Spending rules that let a single transaction spend coins too early, but not a block.
-struct Careless(StandInSpending);
+struct Careless(Spending);
 
 impl SpendRules for Careless {
     fn connect(
@@ -312,7 +313,7 @@ fn what_is_no_payment_is_refused() {
 }
 
 /// Rules that fail once when told to, as a disk can.
-struct Failing(StandInSpending);
+struct Failing(Spending);
 
 static FAIL: AtomicBool = AtomicBool::new(false);
 
@@ -429,10 +430,12 @@ static CHECKS: AtomicUsize = AtomicUsize::new(0);
 /// However many payments wait, a new one costs the check of its own signatures.
 #[test]
 fn a_waiting_payment_is_checked_once_per_tip() {
-    let rules = regtest(|_, public, message, signature| {
-        CHECKS.fetch_add(1, Ordering::Relaxed);
-        *signature == quick_signature(public, message)
-    });
+    let rules = regtest(Spending::with_test_signatures(
+        |_, public, message, signature| {
+            CHECKS.fetch_add(1, Ordering::Relaxed);
+            *signature == quick_signature(public, message)
+        },
+    ));
     let node = TestNode::with("once", rules, || common::NOW);
     let blocks = node.grow(&owner(), 725);
     let paid = |i: usize, twist| {
