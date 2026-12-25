@@ -1,6 +1,6 @@
 # L1 roadmap to Mainnet
 
-Status as of 2026-12-23 (`main` at `9a143f4`), from the files on `main` and the open issues and pull requests. This page records state and order. It decides nothing: rules live in [`ARCHITECTURE.md`](../ARCHITECTURE.md), the [wave 2 specification](../rfcs/specs/wave2-tier1-consensus.md) and the [Constitution](../CONSTITUTION.md). The Aegis phone verifier is a separate product with its own [roadmap](../aegis/roadmap.md). PR heads move with each review round, so the tables give exit gates rather than commit hashes. The gates decided on 23 and 24 December and the [testnet work list](#testnet-work-list) were updated on 2026-12-24.
+Status as of 2026-12-23 (`main` at `9a143f4`), from the files on `main` and the open issues and pull requests. This page records state and order. It decides nothing: rules live in [`ARCHITECTURE.md`](../ARCHITECTURE.md), the [wave 2 specification](../rfcs/specs/wave2-tier1-consensus.md) and the [Constitution](../CONSTITUTION.md). The Aegis phone verifier is a separate product with its own [roadmap](../aegis/roadmap.md). PR heads move with each review round, so the tables give exit gates rather than commit hashes. The gates decided on 23, 24 and 25 December and the [testnet work list](#testnet-work-list) were last updated on 2026-12-25.
 
 Testnet v0 needs seven locked Lean specifications and a node that validates blocks, which does not exist yet. Three specifications are locked and proved (DomainMerkle, AsertSpec, EmissionSpec), and none is admitted yet. The node's foundations and storage (slices N0 and N2) are on `main`. The critical path runs through the wire codec (#87, PR #427), then SpendSpec, then `crates/node` (#86). Everything after Testnet v0 is specified in outline only.
 
@@ -9,7 +9,7 @@ flowchart TD
     A["1. Admit consensus rules (ARCHITECTURE §8)<br/>Specified, not yet admitted: DomainMerkle, AsertSpec, EmissionSpec, ChainSpec (no genesis)<br/>Done: BLAKE3 and SLH-DSA §8(b)<br/>Open PR: CodecSpec #427<br/>No spec on main: WeightSpec, SpendSpec"]
     B["2. Build crates/node (#86) in slices N0–N4<br/>N0 and N2 done"]
     G1{{"Testnet v0 launch"}}
-    C["3. Close the pre-Mainnet gates<br/>Emission sign-off, coin types, shared-signature decision,<br/>GPU miner and pool,<br/>Rust rule code proved to match the specs,<br/>264-signature benchmark, fuzzing, supply soundness,<br/>reproducible builds, genesis tool"]
+    C["3. Close the pre-Mainnet gates<br/>Emission sign-off, coin types, shared-signature decision,<br/>GPU miner, FPGA design and pool,<br/>Rust rule code proved to match the specs,<br/>264-signature benchmark, fuzzing, supply soundness,<br/>reproducible builds, genesis tool"]
     G2{{"Candidate freeze: manifest (#253)"}}
     D["4. Red-team window and bug bounty<br/>Public testnet running the frozen rules"]
     G3{{"T_freeze: at least 7 days before genesis"}}
@@ -70,7 +70,7 @@ These items come from the [study of other chains on 2026-12-23](./comparative-ch
 | T9 | RPC limits on request size, batch count, response size and concurrent calls. [Built](./node-rpc.md#2-limits) | N3 | Each limit is tested at its value and one past it |
 | T10 | `getchainspec`: prints the genesis ID, limits, emission constants and accepted types that the validator really uses. [Built](./node-rpc.md#getchainspec), except the limits of the spending rules | N3 | Changing any constant fails a comparison test |
 | T11 | Work above a payment, as raw work and an equivalent number of blocks, without advice. [Built](./node-rpc.md#getworkabove-block_id) | N3 | The RPC returns both values, checked against hand-worked chains |
-| T12 | Mining that is ready and never stops: the GPU miner and pool of the launch gate (#95), and no node warning ever stops mining | N3, #95 | The conditions of the launch gate in section 3 are met, and a testnet node mines on a tip that is several days old |
+| T12 | Mining that is ready and never stops: the GPU miner, FPGA design and pool of the launch gate (#95), and no node warning ever stops mining | N3, #95 | The conditions of the launch gate in section 3 are met, and a testnet node mines on a tip that is several days old |
 
 ## 3. Pre-Mainnet gates
 
@@ -86,7 +86,8 @@ After Mainnet there is no later ([`ARCHITECTURE.md`](../ARCHITECTURE.md) §1), s
 | Header `chain_mmr_root` (+32 B) | #72 | [Omitted](https://github.com/post-quantum-reserve/core/issues/72#issuecomment-8017617136). The header stays at 144 B. Wave 2 and `ARCHITECTURE.md` still list the option and are corrected with #527 |
 | Extra `scheme_id` slots | #63, #72 | Category-5 (256-bit) signatures [omitted](https://github.com/post-quantum-reserve/core/issues/72#issuecomment-7994314719). Compact hash signatures (#63) undecided |
 | Open GPU miner with measured speeds, and an open pool without custody, shown on the public testnet and set up by an outside person from the documentation | #95 | [Firm launch condition](https://github.com/post-quantum-reserve/core/issues/95#issuecomment-7997490086). Kernel merged (#535), no speed claim yet; the pool is not started |
-| Open-hardware PoW reference, `GENESIS_NBITS` inputs, quantum PoW cost | #95, #132 | Research |
+| Open FPGA design for `pow_hash`, with speed and power measured on a named card | #95 | [Firm launch condition](https://github.com/post-quantum-reserve/core/issues/95#issuecomment-8054105754) since 2026-12-25. Not started |
+| Open chip design (RTL), `GENESIS_NBITS` inputs, quantum PoW cost | #95, #132 | Research. The chip design is unsettled: RFC-002 still promises it before Block 0 and the [threat model](./threat-model.md) lists it as part of the main mitigation, but it is not a launch condition. Keep or drop that promise before the freeze |
 | Supply soundness across blocks and reorgs (`issued_supply ≤ scheduledSupplyAfter(tip)`), plus any admitted templates. Single-block conservation is SpendSpec's, before Testnet v0 | ARCHITECTURE §8 | Not started |
 | Release-mode fuzzing of every consensus decoder | ARCHITECTURE §8 | Not started |
 | Reproducible release builds verified by several operators | #71, #99 | Not started; needed before the red-team window, whose draft terms in [`INCENTIVES.md`](../INCENTIVES.md#draft-red-team-window-and-bug-bounty) assume a reproducible release |
