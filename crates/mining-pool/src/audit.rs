@@ -4,6 +4,7 @@ use crate::book::{split, Rules};
 use crate::job::read_coinbase;
 use crate::journal::parse;
 use crate::ledger::{Entry as LogEntry, Job, Ledger};
+use crate::pool::LogPage;
 use core_types::asert::expand;
 use core_types::block::expected_n_bits;
 use core_types::codec::{pow_context, Block, BlockHeader, Wire};
@@ -19,6 +20,7 @@ use serde_json::json;
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
+use std::time::{Duration, Instant};
 
 /// What to remember of a log: its number of shares, and the digest after them. A log that goes on
 /// has the same digest at that place for ever, so nothing that was shown once can be left out later.
@@ -27,6 +29,32 @@ use std::net::SocketAddr;
 pub struct Seen {
     pub shares: usize,
     pub head: Hex<Hash32>,
+}
+
+/// The largest log that [`copy_log`] takes for the programs, and the longest time.
+pub const MOST_LOG_BYTES: usize = 1 << 30;
+pub const MOST_LOG_TIME: Duration = Duration::from_secs(600);
+
+/// Copies the whole log of a pool that nobody needs to trust. It could send text without an end, so
+/// more than `most` bytes are an error, and so are pages that still come after the time `within`.
+pub fn copy_log(pool: SocketAddr, most: usize, within: Duration) -> Result<String, String> {
+    let start = Instant::now();
+    let mut log = String::new();
+    loop {
+        let from = log.len() as u64;
+        let page: LogPage =
+            call(pool, "getlog", json!({ "from": from })).map_err(|e| e.to_string())?;
+        if page.text.is_empty() {
+            return Ok(log);
+        }
+        if page.text.len() > most - log.len() {
+            return Err(format!("the pool's log has more than {most} bytes"));
+        }
+        if start.elapsed() > within {
+            return Err(format!("the pool's log did not end within {within:?}"));
+        }
+        log.push_str(&page.text);
+    }
 }
 
 /// What an audit found. The pool kept its promises if `faults` is empty.
@@ -211,6 +239,10 @@ pub fn audit(
             return Ok(report);
         }
     }
+    if ledger.id().is_none() {
+        report.faults.push("the log is empty".into());
+        return Ok(report);
+    }
     let book = ledger.book();
     report.heads = ledger.heads().to_vec();
     report.shares = book.shares();
@@ -298,9 +330,15 @@ fn payments_right(
     if reward < subsidy_at_height(job.height) {
         return Err("it does not pay the whole subsidy");
     }
-    // Before the first share there is nobody to pay but the first miner.
-    if !known || job.shares == 0 && job.paid.len() <= 1 {
+    if !known {
         return Ok(());
+    }
+    // Before the first share there is nobody to pay but the first miner.
+    if job.shares == 0 && reward > 0 {
+        let right = job.paid == [(0, reward)];
+        return right
+            .then_some(())
+            .ok_or("it does not pay what the log says");
     }
     let book = ledger.book();
     let claims = book.claims(&ledger.rules, job.shares, reward, |earlier| {

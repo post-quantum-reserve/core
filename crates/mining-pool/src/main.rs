@@ -1,10 +1,10 @@
 //! `pqr-pool`: a mining pool for the local test network, a miner for it, and its auditor.
 #![forbid(unsafe_code)]
 
-use mining_pool::audit::{audit, chain_height, Seen};
+use mining_pool::audit::{audit, chain_height, copy_log, Seen, MOST_LOG_BYTES, MOST_LOG_TIME};
 use mining_pool::book::Rules;
 use mining_pool::miner::Miner;
-use mining_pool::pool::{AccountInfo, LogPage, Pool, PoolInfo};
+use mining_pool::pool::{AccountInfo, Pool, PoolInfo};
 use node_rpc::client::call;
 use node_rpc::hex::Hex;
 use node_rpc::server::Server;
@@ -206,18 +206,6 @@ fn balance(atoms: i64) -> String {
     format!("{kind}: {}", coins_text(atoms.unsigned_abs()))
 }
 
-fn whole_log(port: u16) -> Result<String> {
-    let mut log = String::new();
-    loop {
-        let from = log.len() as u64;
-        let page: LogPage = call(local(port), "getlog", json!({ "from": from }))?;
-        if page.text.is_empty() {
-            return Ok(log);
-        }
-        log.push_str(&page.text);
-    }
-}
-
 /// A copy of the pool's log, and what was known before it was made. A block can come while the copy
 /// is checked.
 struct Copied {
@@ -241,7 +229,7 @@ impl Copied {
         Ok(Self {
             height: chain_height(local(node))?,
             earlier,
-            log: whole_log(port)?,
+            log: copy_log(local(port), MOST_LOG_BYTES, MOST_LOG_TIME)?,
             _turn: turn,
         })
     }

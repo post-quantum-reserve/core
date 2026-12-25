@@ -178,7 +178,8 @@ impl Book {
 
     /// Everybody's claim on a block that pays `reward`, comes after the first `shares` shares and
     /// extends a chain with the blocks that `counts` accepts. The claims add up to `reward`, unless
-    /// there is no work yet.
+    /// there is no work yet. `reward` is at most all coins there can be, 21,000,000. Much larger
+    /// numbers would not fit into the arithmetic.
     pub fn claims(
         &self,
         rules: &Rules,

@@ -204,6 +204,14 @@ struct JobParams {
     job: u32,
 }
 
+/// A block for a new job.
+struct Planned {
+    /// How many shares it counts.
+    shares: usize,
+    paid: Vec<(u32, u64)>,
+    block: Block,
+}
+
 impl State {
     fn record(&mut self, entry: &Entry) -> Result<(), PoolError> {
         if self.broken {
@@ -228,6 +236,46 @@ impl State {
         }
         let number = self.ledger.number(payee);
         number.ok_or(PoolError::Other("the new miner is missing"))
+    }
+
+    /// The template's block, with its reward split by all the work so far. `active` says which of
+    /// the found blocks count.
+    fn plan(&mut self, template: &Template, active: &[bool]) -> Result<Planned, PoolError> {
+        let (height, reward) = (template.height, template.reward_atoms);
+        let shares = self.ledger.book().shares();
+        let paid = match self.first {
+            // Before the first share there is nobody to pay but the log's first miner. After a
+            // restart, that need not be the one who asks first.
+            Some(first) if shares == 0 && reward > 0 => {
+                if self.ledger.miners().is_empty() {
+                    self.payee_known(&first)?;
+                }
+                vec![(0, reward)]
+            }
+            _ => {
+                let (book, rules) = (self.ledger.book(), &self.ledger.rules);
+                let claims = book.claims(rules, shares, reward, |at| {
+                    active.get(at).is_some_and(|active| *active)
+                });
+                split(rules, &claims, reward)
+            }
+        };
+        let mut payments = Vec::new();
+        for &(miner, atoms) in &paid {
+            let payee = self.ledger.payee(miner);
+            let payee = payee.ok_or(PoolError::Other("a miner is missing"))?;
+            payments.push((*payee, atoms));
+        }
+        let mark = self.ledger.mark(shares);
+        let mark = mark.ok_or(PoolError::Other("the log's digest is missing"))?;
+        let bad = |_| PoolError::Other("the node's template cannot be used");
+        let block = Block::decode(&template.block.0).map_err(bad)?;
+        let block = with_payments(block, height, &mark, &payments).map_err(bad)?;
+        Ok(Planned {
+            shares,
+            paid,
+            block,
+        })
     }
 
     /// Records good work. Returns the encoded block if it is one.
@@ -328,12 +376,11 @@ impl Pool {
     }
 
     fn try_job(&self, payees: usize) -> Result<Tried, PoolError> {
-        let (first, shares) = {
+        {
             let state = self.state()?;
-            (state.first, state.ledger.book().shares())
-        };
-        if first.is_none() && shares == 0 {
-            return Ok(Tried::Done);
+            if state.first.is_none() && state.ledger.book().shares() == 0 {
+                return Ok(Tried::Done);
+            }
         }
         // The digest is replaced below, so nobody is ever paid at it.
         let params = json!({
@@ -347,42 +394,16 @@ impl Pool {
         if info.tip.0 != template.parent.0 {
             return Ok(Tried::NewTip);
         }
-        self.state()?.compared.extend(compared);
-
-        let (height, reward) = (template.height, template.reward_atoms);
-        let (paid, payments, mark) = {
+        let mut planned = {
             let mut state = self.state()?;
-            // Before the first share there is nobody to pay but the first miner.
-            let first = match first {
-                Some(first) if shares == 0 && reward > 0 => Some(state.payee_known(&first)?),
-                _ => None,
-            };
-            let (book, rules) = (state.ledger.book(), &state.ledger.rules);
-            let claims = book.claims(rules, shares, reward, |at| {
-                active.get(at).is_some_and(|active| *active)
-            });
-            let paid = match first {
-                Some(first) => vec![(first, reward)],
-                None => split(rules, &claims, reward),
-            };
-            let mut payments = Vec::new();
-            for &(miner, atoms) in &paid {
-                let payee = state.ledger.payee(miner);
-                let payee = payee.ok_or(PoolError::Other("a miner is missing"))?;
-                payments.push((*payee, atoms));
-            }
-            let mark = state.ledger.mark(shares);
-            let mark = mark.ok_or(PoolError::Other("the log's digest is missing"))?;
-            (paid, payments, mark)
+            state.compared.extend(compared);
+            state.plan(&template, &active)?
         };
-        if payments.len() > payees {
-            return Ok(Tried::MorePayees(payments.len()));
+        if planned.paid.len() > payees {
+            return Ok(Tried::MorePayees(planned.paid.len()));
         }
 
-        let bad = |_| PoolError::Other("the node's template cannot be used");
-        let block = Block::decode(&template.block.0).map_err(bad)?;
-        let block = with_payments(block, height, &mark, &payments).map_err(bad)?;
-        let check = json!({ "block": Hex(block.encode()) });
+        let check = json!({ "block": Hex(planned.block.encode()) });
         let checked: Checked = call(self.node, "checktemplate", check)?;
         if !checked.valid {
             let info: ChainInfo = call(self.node, "getchaininfo", json!({}))?;
@@ -393,11 +414,25 @@ impl Pool {
         }
 
         let mut state = self.state()?;
+        // A job counts every share before it. If some came during the check, the reward is split
+        // again. The node need not check that: it is the same sum, and there is room for it.
+        if state.ledger.book().shares() != planned.shares {
+            planned = state.plan(&template, &active)?;
+            if planned.paid.len() > payees {
+                return Ok(Tried::MorePayees(planned.paid.len()));
+            }
+        }
+        let Planned {
+            shares,
+            paid,
+            block,
+        } = planned;
         // If nothing is new since a job of the same second, it is that job again.
         let known = state.ledger.job_of(&pow_context(&sha3, &block.header));
         let next = u32::try_from(state.ledger.jobs().len());
         let next = next.map_err(|_| PoolError::Other("there are too many jobs"))?;
         let job = known.unwrap_or(next);
+        let height = template.height;
         let work = Work::of(job, height, &block);
         let work = work.ok_or(PoolError::Other("the job has no coinbase"))?;
         if known.is_none() {

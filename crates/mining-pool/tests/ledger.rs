@@ -142,14 +142,12 @@ fn jobs_and_miners() {
     let tail = work(&ledger, 0, None);
     ledger.apply(&share(0, tail)).unwrap();
     assert_eq!(add(&mut ledger, 1, 2, 1), Err(Fault::BadJob));
-    // It can come while the job is made, so the job need not have it.
-    add(&mut ledger, 1, 0, 1).unwrap();
-    // The next job must.
-    assert_eq!(add(&mut ledger, 2, 0, 1), Err(Fault::BadJob));
-    add(&mut ledger, 2, 1, 1).unwrap();
+    // It must count all the work before it.
+    assert_eq!(add(&mut ledger, 1, 0, 1), Err(Fault::BadJob));
+    add(&mut ledger, 1, 1, 1).unwrap();
     // The same header again, under another number.
-    assert_eq!(add(&mut ledger, 2, 1, 1), Err(Fault::Repeated));
-    assert_eq!(ledger.jobs().len(), 3);
+    assert_eq!(add(&mut ledger, 1, 1, 1), Err(Fault::Repeated));
+    assert_eq!(ledger.jobs().len(), 2);
 }
 
 /// The log says what each job pays, and the header must have exactly that. An operator could
@@ -241,7 +239,7 @@ fn shares() {
         assert_eq!(ledger.apply(&share(0, first)), Err(Fault::Repeated));
     }
     ledger.apply(&share(0, second)).unwrap();
-    ledger.apply(&job(&ledger, 16, 1, 1)).unwrap();
+    ledger.apply(&job(&ledger, 16, 2, 1)).unwrap();
     assert_eq!(ledger.apply(&share(0, second)), Err(Fault::Stale));
     assert_eq!(ledger.book().shares(), 2);
 }

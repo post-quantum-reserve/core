@@ -10,7 +10,7 @@ use core_types::u256::U256;
 use core_types::weight::W_MAX;
 use core_types::Hash32;
 use devnet::genesis::{genesis_block, GENESIS_ID};
-use mining_pool::audit::{audit, chain_height, Report, Seen};
+use mining_pool::audit::{audit, chain_height, copy_log, Report, Seen};
 use mining_pool::book::Rules;
 use mining_pool::job::{coinbase_weight, read_coinbase, with_payments, Work};
 use mining_pool::journal::parse;
@@ -34,6 +34,7 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 /// Directories that are deleted at the end of a test.
 struct Place(PathBuf);
@@ -1444,7 +1445,7 @@ impl Service for Meanwhile {
             let second = std::thread::spawn(move || run_miner(at.unwrap(), node, &dir).0);
             // It must not finish before the first one, however long that takes.
             for _ in 0..20 {
-                std::thread::sleep(std::time::Duration::from_millis(50));
+                std::thread::sleep(Duration::from_millis(50));
                 assert!(!second.is_finished(), "it did not wait");
             }
             *self.second.lock().unwrap() = Some(second);
@@ -1477,4 +1478,143 @@ fn two_miners_can_share_a_directory() {
     let seen = std::fs::read(net.place.0.join(file)).unwrap();
     let seen: Seen = serde_json::from_slice(&seen).unwrap();
     assert_eq!(seen.shares, net.pool.info().unwrap().shares);
+}
+
+/// Miners find block 1. The operator then writes a job for block 2 as if there were no work yet, or
+/// as if the last share had come too late for it. Both would take what the miners earned.
+#[test]
+fn a_job_counts_all_work_before_it() {
+    let net = network("all-work");
+    let mut miner = net.miner([1; 32], 3);
+    // Without a new job until a block is found.
+    while miner.step().unwrap().block.is_none() || net.pool.info().unwrap().shares < 2 {}
+    let log = net.log();
+    // The pool's own last job is on the last block. The operator writes another one.
+    let last = log.trim_end().rfind('\n').unwrap() + 1;
+    assert!(log[last..].contains("\"job\""));
+    let forged = || Forged::new(log[..last].to_owned());
+    let all = forged().shares();
+    for count in [0, all - 1] {
+        let mut forged = forged();
+        let mark = forged.ledger.mark(count).unwrap();
+        let (block, height) = operators_block(net.node, &mark);
+        let entry = forged.entry(&Block::decode(&block).unwrap(), count, height);
+        assert_eq!(forged.ledger.apply(&entry), Err(Fault::BadJob), "{count}");
+    }
+    let mut forged = forged();
+    let mark = forged.ledger.mark(all).unwrap();
+    let (block, height) = operators_block(net.node, &mark);
+    let job = forged.job(&Block::decode(&block).unwrap(), all, height);
+    let fault = format!("job {job}: it does not pay what the log says");
+    assert_eq!(forged.audit(net.node).faults, [fault]);
+}
+
+/// Before the first share, a job pays the log's first miner and nobody else.
+#[test]
+fn the_first_job_pays_the_first_miner() {
+    let net = network("first-miner");
+    net.miner([1; 32], 3).work().unwrap();
+    assert_eq!(net.audit().faults, [""; 0]);
+    let mut forged = Forged::new(net.log());
+    let mark = forged.ledger.mark(0).unwrap();
+    let (block, height) = operators_block(net.node, &mark);
+    let job = forged.job(&Block::decode(&block).unwrap(), 0, height);
+    let fault = format!("job {job}: it does not pay what the log says");
+    assert_eq!(forged.audit(net.node).faults, [fault]);
+
+    // The pool starts again, and somebody else asks first.
+    let copy = net.place.0.join("copy");
+    std::fs::create_dir(&copy).unwrap();
+    std::fs::write(copy.join(LOG_NAME), net.log()).unwrap();
+    let pool = Arc::new(Pool::open(&copy, net.node, RULES).unwrap());
+    let mut other = Miner::new(serve(pool), [2; 32], 3, [0; 7]);
+    other.work().unwrap();
+    other.step().unwrap();
+    let page: LogPage = call(other.pool, "getlog", json!({ "from": 0 })).unwrap();
+    assert!(page.text.contains("\"share\""));
+    assert_eq!(audit_now(RULES, &page.text, net.node).faults, [""; 0]);
+}
+
+/// A log without the first line is no log. A pool could otherwise answer with nothing.
+#[test]
+fn an_empty_log_is_a_fault() {
+    let net = network("empty");
+    let faults = audit_now(RULES, "", net.node).faults;
+    assert_eq!(faults, ["the log is empty"]);
+}
+
+/// A node at which a share comes in while the pool has its next job checked.
+struct Busy {
+    node: SocketAddr,
+    pool: Mutex<Option<Arc<Pool>>>,
+    share: Mutex<Option<Value>>,
+}
+
+impl Service for Busy {
+    fn call(&self, method: &str, params: Params<'_>) -> Result<Box<RawValue>, RpcError> {
+        let params: Value = params.read()?;
+        let checks = method == "checktemplate";
+        if let Some(share) = self.share.lock().unwrap().take_if(|_| checks) {
+            let pool = self.pool.lock().unwrap().clone().unwrap();
+            let sent: Value = call(serve(pool), "submitshare", share).unwrap();
+            assert_eq!(sent["shares"], 2);
+        }
+        call(self.node, method, params)
+            .map_err(|e| RpcError::new(RpcError::INTERNAL, e.to_string()))
+    }
+}
+
+#[test]
+fn a_share_can_come_while_a_job_is_made() {
+    let net = network("busy");
+    let busy = Arc::new(Busy {
+        node: net.node,
+        pool: Mutex::default(),
+        share: Mutex::default(),
+    });
+    let place = net.place.0.join("busy");
+    let pool = Arc::new(Pool::open(&place, serve(busy.clone()), RULES).unwrap());
+    *busy.pool.lock().unwrap() = Some(pool.clone());
+    let at = serve(pool.clone());
+    let mut miners = [1, 2].map(|i: u8| Miner::new(at, [i; 32], 3, [0; 7]));
+    let work = miners[0].work().unwrap();
+    let nonces = miners.each_mut().map(|miner| no_block(miner, &work));
+    let share = |i: usize| json!({ "job": work.job, "locking_digest": Hex(miners[i].payee), "nonce": Hex(nonces[i]) });
+    let _: Value = call(at, "submitshare", share(0)).unwrap();
+    *busy.share.lock().unwrap() = Some(share(1));
+    pool.refresh().unwrap();
+    // The new job pays both.
+    let paid = pool.work(&[1; 32]).unwrap().check().unwrap().payments;
+    let paid: Vec<_> = paid.iter().map(|(payee, _)| *payee).collect();
+    assert_eq!(paid, [[1; 32], [2; 32]]);
+    let page: LogPage = call(at, "getlog", json!({ "from": 0 })).unwrap();
+    assert_eq!(audit_now(RULES, &page.text, net.node).faults, [""; 0]);
+}
+
+/// Its log is ten bytes in pages of four, or never ends.
+struct Endless(bool);
+
+impl Service for Endless {
+    fn call(&self, _: &str, params: Params<'_>) -> Result<Box<RawValue>, RpcError> {
+        let from = params.read::<Value>()?["from"].as_u64().unwrap();
+        let left = if self.0 { 4 } else { 10 - from.min(10) };
+        let text = "\n".repeat(left.min(4) as usize);
+        let next = from + text.len() as u64;
+        result(&LogPage { text, next })
+    }
+}
+
+/// A pool can send a log that does not end. The programs stop at a size and after a time.
+#[test]
+fn a_log_has_limits() {
+    let minute = Duration::from_secs(60);
+    let ten = serve(Arc::new(Endless(false)));
+    assert_eq!(copy_log(ten, 10, minute).unwrap().len(), 10);
+    let more = copy_log(ten, 9, minute).unwrap_err();
+    assert_eq!(more, "the pool's log has more than 9 bytes");
+    let endless = serve(Arc::new(Endless(true)));
+    let more = copy_log(endless, 1_000, minute).unwrap_err();
+    assert_eq!(more, "the pool's log has more than 1000 bytes");
+    let late = copy_log(endless, usize::MAX, Duration::from_millis(50)).unwrap_err();
+    assert_eq!(late, "the pool's log did not end within 50ms");
 }

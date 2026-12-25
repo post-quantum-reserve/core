@@ -135,8 +135,6 @@ pub struct Ledger {
     jobs: Vec<Job>,
     /// The job of each `pow_context`.
     numbers_of_jobs: HashMap<Hash32, u32>,
-    /// How many shares there were when the last job was added.
-    before_job: usize,
     /// The head after each number of shares. Empty before the first line.
     heads: Vec<Hash32>,
 }
@@ -168,7 +166,6 @@ impl Ledger {
             numbers: HashMap::new(),
             jobs: Vec::new(),
             numbers_of_jobs: HashMap::new(),
-            before_job: 0,
             heads: Vec::new(),
         }
     }
@@ -314,10 +311,9 @@ impl Ledger {
                 let bytes = [&[0; 32][..], &header.0].concat();
                 let header = BlockHeader::decode(&bytes).map_err(|_| Fault::BadJob)?;
                 let target = expand(header.n_bits.get()).ok_or(Fault::BadJob)?;
-                // A job is made after the one before it, so it knows all shares that came before
-                // that one. Without this, a pool could go on paying for old work.
-                let known = self.before_job..=self.book.shares();
-                if !known.contains(shares) || *height == 0 {
+                // Exactly the shares before it. A pool could otherwise leave out the newest ones, and
+                // go on paying for old work. It could even take a block as if there were no work.
+                if *shares != self.book.shares() || *height == 0 {
                     return Err(Fault::BadJob);
                 }
                 let context = pow_context(&sha3, &header);
@@ -334,7 +330,6 @@ impl Ledger {
                 }
                 let number = u32::try_from(self.jobs.len()).map_err(|_| Fault::BadJob)?;
                 self.numbers_of_jobs.insert(context, number);
-                self.before_job = self.book.shares();
                 self.jobs.push(Job {
                     context,
                     shares: *shares,
