@@ -346,9 +346,10 @@ fn submit_file(
         return Err(format!(
             "Not submitted: {id}\n\
              It would cancel another payment that waits for a block and spends the same coin: {}\n\
-             If you sent that one instead of this one, there is nothing to do. Otherwise wait until \
-             it is in a block and more have followed. Then submit this one again, which says \
-             whether you can pay anew.\n{still}",
+             If you sent that one instead of this one, there is nothing to do. If this one was meant \
+             to replace that one, use send with --instead-of and the file of that one. Otherwise \
+             wait until it is in a block and more have followed. Then submit this one again, which \
+             says whether you can pay anew.\n{still}",
             rivals.join(", ")
         ));
     }
@@ -504,5 +505,28 @@ mod tests {
         let service = Arc::new(Moves(AtomicU8::new(0), texts));
         std::thread::spawn(move || server.serve(service));
         assert_eq!(waiting(node).unwrap(), [after]);
+    }
+
+    #[test]
+    fn any_shared_coin_counts() {
+        let coin = |n, vout| OutPoint {
+            txid: [n; 32],
+            vout,
+        };
+        let spend = |coins: &[OutPoint]| {
+            let input = |prevout: &OutPoint| TxIn {
+                prevout: *prevout,
+                min_input_age_blocks: 0,
+            };
+            let BaseTx::Spend(mut spend) = payment(coins[0], OURS, 5).base().clone() else {
+                panic!()
+            };
+            spend.inputs = BoundedVec::new(coins.iter().map(input).collect()).unwrap();
+            spend
+        };
+        let two = spend(&[coin(1, 0), coin(2, 0)]);
+        assert!(share_a_coin(&two, &spend(&[coin(3, 0), coin(2, 0)])));
+        // Another output of the same transaction is another coin.
+        assert!(!share_a_coin(&two, &spend(&[coin(2, 1)])));
     }
 }
