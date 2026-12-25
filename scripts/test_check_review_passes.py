@@ -191,9 +191,14 @@ class RequiredFamilyTests(unittest.TestCase):
         "muse": "via OpenRouter (meta/muse-ember-1.1), session gen-4e5f6a7b",
         "human": "(human)",
         "human2": "(human)",
+        "gemma": "via OpenRouter (google/gemma-3-27b-it), session gen-8c9d0e1f",
+        "gpt-oss": "via Antigravity (GPT-OSS 120B), session agy-8c9d0e1f",
+        "gpt-neox": "via OpenRouter (EleutherAI/gpt-neox-20b), session gen-2a3b4c5d",
+        "glm": "via Codex CLI (GLM-5 in Codex CLI), session codex-8c9d0e1f",
     }
 
-    def count(self, assisted_by, reviewers, files=("AGENTS.md",), codex_app=False):
+    def count(self, assisted_by, reviewers, files=("AGENTS.md",), codex_app=False, sha=HEAD_SHA, verdict="APPROVE"):
+        """sha and verdict are those of the last reviewer."""
         models = self.MODELS
 
         class Reviewed(_FakeGitHub):
@@ -211,7 +216,9 @@ class RequiredFamilyTests(unittest.TestCase):
                     out = [{"user": {"login": f"r-{name}"}, "html_url": "https://example.org/" + name,
                             "created_at": "2026-12-25T00:00:00Z",
                             "body": (f"Reviewer: @r-{name} {models[name]} — non-author\n"
-                                     f"Commit Reviewed: {HEAD_SHA}\nVerdict: APPROVE")} for name in reviewers]
+                                     f"Commit Reviewed: {sha if name == reviewers[-1] else HEAD_SHA}\n"
+                                     f"Verdict: {verdict if name == reviewers[-1] else 'APPROVE'}")}
+                           for name in reviewers]
                     if codex_app:
                         state = ('{"code_review":{"commit_sha":"%s","status":"completed",'
                                  '"has_unresolved_findings":false}}' % HEAD_SHA)
@@ -249,6 +256,30 @@ class RequiredFamilyTests(unittest.TestCase):
                 self.assertGreaterEqual(len(result["counted"]), 2)
                 self.assertEqual((result["state"], result["description"]),
                                  ("failure", f"No counted Codex or Gemini pass on head {HEAD_SHA[:7]}"))
+
+    def test_a_gemini_pass_must_itself_count(self) -> None:
+        stale = self.count(self.CLAUDE, ("deepseek", "muse", "gemini"), sha="b" * 40)
+        self.assertEqual((stale["state"], stale["description"]),
+                         ("failure", f"No counted Codex or Gemini pass on head {HEAD_SHA[:7]}"))
+        blocked = self.count(self.CLAUDE, ("deepseek", "muse", "gemini"), verdict="REQUEST CHANGES")
+        self.assertEqual((blocked["state"], blocked["description"]), ("failure", "1 pass(es) on head request changes"))
+
+    def test_other_models_of_the_two_families_do_not_replace_it(self) -> None:
+        for name in ("gemma", "gpt-oss", "gpt-neox", "glm"):
+            with self.subTest(name=name):
+                result = self.count(self.CLAUDE, ("deepseek", name))
+                self.assertEqual(len(result["counted"]), 2)
+                self.assertEqual((result["state"], result["description"]),
+                                 ("failure", f"No counted Codex or Gemini pass on head {HEAD_SHA[:7]}"))
+        # An earlier Gemma pass does not take the place of the Gemini one.
+        self.assertEqual(self.count(self.CLAUDE, ("gemma", "deepseek", "gemini"))["state"], "success")
+
+    def test_names_that_codex_and_gemini_passes_use(self) -> None:
+        for name in ("GPT-6", "GPT-6.2 Sol", "gpt-6-codex", "openai/gpt-6", "GPT, version not shown", "ChatGPT 6 Pro",
+                     "Codex", "Codex GitHub App", "Gemini 4 Carbon", "Gemini, version not shown",
+                     "google/gemini-3.1-pro-preview", "Google Gemini 3 Pro"):
+            with self.subTest(name=name):
+                self.assertTrue(check_review_passes.REQUIRED_MODEL.match(name))
 
     def test_no_exemption_when_both_families_helped_write_it(self) -> None:
         result = self.count(self.GEMINI + "\n" + self.GPT, ("deepseek", "muse", "gemini", "codex"))
