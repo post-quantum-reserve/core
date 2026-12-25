@@ -21,6 +21,7 @@ members = [
     "crates/work-harness",
     "crates/slh-verify",
     "hardware/gpu",
+    "hardware/fpga",
 ]
 
 [workspace.package]
