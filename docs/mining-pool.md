@@ -268,7 +268,7 @@ target/release/pqr-pool account <address>
 target/release/pqr-pool audit
 ```
 
-`mine` can run several times at once, with different addresses. Many blocks are then `side_branch`: a block takes about 15 hashes here, so miners often find two at the same height. On a real network this is rare.
+`mine` can run several times at once, with different addresses. A few blocks are then `side_branch`: a block takes about 15 hashes here, so two miners can find one at the same height. With three miners at once, 125 of 129 blocks were in the chain `[measured, one run]`.
 
 | Method | Answer |
 | --- | --- |
