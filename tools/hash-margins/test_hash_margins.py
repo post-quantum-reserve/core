@@ -243,6 +243,11 @@ class TestHashMargins(unittest.TestCase):
         self.assertIn("~2^86.3 * W_max^(1/6)", cost_2a["quantum_bht_unlimited_mem"])
         self.assertNotIn(">=", cost_2a["quantum_bht_unlimited_mem"])
         self.assertIn("not proved for SHA3-256 as built", cost_2a["quantum_bht_unlimited_mem"])
+        # A constant BLAKE3 (CodecProofs pow_needs_collision uses one): a 0x08 birthday collision
+        # (2^128) makes the outer inputs equal for every shared nonce, then one PoW grind (W).
+        self.assertTrue(cost_2a["classical_if_blake3_constant"].startswith("2^128 + W "))
+        self.assertTrue(cost_2a["quantum_if_blake3_constant"].startswith("2^85.3 + (pi/4) * sqrt(W) "))
+        self.assertIn("2^128 + W", report["_raw"]["q5"]["iff_summary"])
 
     def test_no_blake3_failure_alone_shares_a_proof_of_work(self) -> None:
         """wave2 v5.7: the outer 0x07 input fixes the nonce and a 0x08 digest of the rest of the header,

@@ -798,8 +798,12 @@ def analyze_two_parent_pow() -> dict[str, Any]:
                 "Find headers H_1 != H_2 (e.g. on parents P_1 != P_2) whose 97-byte outer inputs "
                 "0x07 || BLAKE3(H_i) || nonce_i || SHA3-256(0x08 || H_i[32..144]) differ but share one "
                 "SHA3-256 digest that meets min(T_1, T_2). Equal outer inputs would need equal nonces, "
-                "equal BLAKE3 digests and a SHA3-256 collision on the 0x08 inputs, which costs more, so "
-                "no BLAKE3 collision or claw alone shares a proof of work (wave2 v5.7, PowBindsStmt)"
+                "equal BLAKE3 digests and a SHA3-256 collision on the 0x08 inputs, which costs "
+                "2^256 * sqrt(W_max) with a generic BLAKE3. No BLAKE3 collision or claw alone shares a "
+                "proof of work (wave2 v5.7, PowBindsStmt). The 2^128 * sqrt(W_max) figure assumes a "
+                "generic BLAKE3: if BLAKE3 gave no protection at all (a constant function), one 0x08 "
+                "collision on header[32..144] makes the outer inputs equal for every shared nonce, so "
+                "SHA3-256 alone gives the floor 2^128 + W"
             ),
             "failing_function_and_property": (
                 "SHA3-256 collision resistance on 97-byte 0x07-tagged inputs, filtered by the target"
@@ -810,6 +814,8 @@ def analyze_two_parent_pow() -> dict[str, Any]:
             ],
             "generic_cost": {
                 "classical": "2^128 * sqrt(W_max) = 2^256 / sqrt(min(T_1, T_2) + 1) filtered birthday evaluations (>= 2^128)",
+                "classical_if_blake3_constant": "2^128 + W (a 0x08 birthday collision on header[32..144], then one shared nonce grind; the SHA3-256-only floor; needs equal n_bits and heights)",
+                "quantum_if_blake3_constant": "2^85.3 + (pi/4) * sqrt(W) queries (BHT for the 0x08 collision with 2^85.3 memory, then Grover; an attack cost, not a lower bound)",
                 "quantum_bht_unlimited_mem": "~2^86.3 * W_max^(1/6) queries (an upper bound from BHT with a Grover-filtered table of 2^85.3 * W_max^(-1/3) entries; not a lower bound; the 2^20 and 2^40 memory floors of Note 000095 are not proved for SHA3-256 as built)",
             },
         },
@@ -865,7 +871,10 @@ def analyze_two_parent_pow() -> dict[str, Any]:
             "accidental satisfaction costs W_1 * W_2. The cheapest generic path, a target-filtered "
             "0x07 collision, costs 2^128 * sqrt(W) classically, more than mining two separate blocks "
             "(W_1 + W_2) whenever W < 2^254; the BHT attack (~2^86.3 * W^(1/6)) costs more than two "
-            "Grover mining runs for every W <= 2^255 (an attack cost, not a proved lower bound)."
+            "Grover mining runs for every W <= 2^255 (an attack cost, not a proved lower bound). "
+            "Those two figures assume a generic BLAKE3. If BLAKE3 gave no protection at all, SHA3-256 "
+            "alone still costs 2^128 + W (a 0x08 collision, then one shared nonce grind), more than "
+            "mining two blocks whenever W < 2^128."
         ),
         "header_bytes": HEADER_BYTES,
         "blake3_chunks": 1,
@@ -1033,11 +1042,19 @@ def build_report(cfg: Config) -> dict[str, Any]:
         ),
         SummaryRow(
             section="5. Shared PoW",
-            metric="Cheapest generic shared-PoW path: target-filtered outer 0x07-SHA3 collision (BLAKE3 carries no weight)",
+            metric="Cheapest generic shared-PoW path: target-filtered outer 0x07-SHA3 collision (generic BLAKE3)",
             value="2^128 * sqrt(W_max) classical (>= 2^128) / ~2^86.3 * W_max^(1/6) BHT",
             log2_value=">=128.0",
             classification="generic (random-oracle filtered birthday bound)",
             citation="wave2 sections 2.1-2.3 (v5.7), 3.3; CodecSpec PowBindsStmt; FIPS 202",
+        ),
+        SummaryRow(
+            section="5. Shared PoW",
+            metric="SHA3-256-only floor if BLAKE3 gave no protection (constant): 0x08 collision + one shared nonce grind (same n_bits & h)",
+            value="2^128 + W classical / 2^85.3 + (pi/4)*sqrt(W) BHT",
+            log2_value="128.0",
+            classification="generic (random-oracle birthday collision + PoW)",
+            citation="wave2 sections 2.2-2.3 (v5.7), 3.3; CodecSpec PowBindsStmt and pow_needs_collision",
         ),
         SummaryRow(
             section="5. Shared PoW",
