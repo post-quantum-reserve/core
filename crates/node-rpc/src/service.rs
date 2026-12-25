@@ -117,6 +117,8 @@ const PENDING_BYTES: usize = 2_000_000;
 
 #[derive(Serialize)]
 struct Waiting {
+    /// If it changes from one page to the next, the pages do not fit together.
+    tip: Hex<Hash32>,
     transactions: Vec<Hex<Vec<u8>>>,
     /// What to pass as `after` for the rest.
     next: Option<u64>,
@@ -284,6 +286,7 @@ impl<F: ArchiveFs, I: UtxoIndex, R: TemplateRules> State<F, I, R> {
         let (page, rest) = arrivals.split_at(count);
         let transactions = page.iter().map(|(_, p)| Hex(p.bytes.to_vec()));
         Ok(Waiting {
+            tip: Hex(self.store.tip()),
             transactions: transactions.collect(),
             next: page.last().map(|(at, _)| *at).filter(|_| !rest.is_empty()),
         })
@@ -438,8 +441,15 @@ impl<F: ArchiveFs, I: UtxoIndex, R: TemplateRules> Node<F, I, R> {
         if header.is_ok_and(|h| h.timestamp.get() > (self.clock)().saturating_add(MAX_FUTURE)) {
             return Ok("too_early");
         }
-        Ok(match self.state()?.store.add_block(block)? {
-            Added::Active => "active",
+        let mut state = self.state()?;
+        Ok(match state.store.add_block(block)? {
+            Added::Active => {
+                let State { store, mempool, .. } = &mut *state;
+                // Its payments wait again if it leaves the chain, so the list has to see it. The
+                // block is stored either way, and after an error the next call goes on.
+                let _ = mempool.follow(store, (self.clock)());
+                "active"
+            }
             Added::SideBranch => "side_branch",
             Added::Invalid => "invalid",
             Added::UnknownParent => "unknown_parent",

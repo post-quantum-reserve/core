@@ -5,9 +5,14 @@ mod common;
 use common::{created, owner, quick_rules, spend, Coin, TestNode, Twist, FEE, NOW};
 use core_types::codec::{Block, Transaction, Wire};
 use core_types::Hash32;
-use node::chain::Coins;
+use devnet::genesis::{genesis_block, GENESIS_ID};
+use node::chain::{Added, ChainStore, Coins};
 use node::error::StoreError;
-use node::rules::{Rules, SpendRules};
+use node::fs::DirFs;
+use node::index::MemoryIndex;
+use node::mempool::Mempool;
+use node::pool::{Payment, FLOOR_HALF_LIFE};
+use node::rules::{sha3, Rules, SpendRules};
 use node::spending::Spending;
 use node::template::TemplateRules;
 use node_rpc::hex::encode;
@@ -455,11 +460,10 @@ fn a_failure_after_a_reorganization_loses_nothing() {
         for tx in &chain[5..] {
             assert!(node.send(tx));
         }
-        take_over(&node, &rivals);
+        // The node has the new block, whether or not the list could follow it.
         FAIL_IN.store(fail_in, Ordering::Relaxed);
-        let first = node.try_call("getpending", json!({}));
+        take_over(&node, &rivals);
         let failed = FAIL_IN.swap(usize::MAX, Ordering::Relaxed) > usize::MAX / 2;
-        assert_eq!(first.is_err(), failed);
         assert_eq!(listed(&node), texts(&chain), "{fail_in}");
         confirm(&node);
         assert_eq!(listed(&node), texts(&chain[8..]));
@@ -469,4 +473,186 @@ fn a_failure_after_a_reorganization_loses_nothing() {
             break;
         }
     }
+}
+
+/// A payment leaves the list while somebody reads it page by page. The tip stays.
+#[test]
+fn no_page_leaves_out_what_waits() {
+    let node = TestNode::new("page");
+    let blocks = node.grow(&owner(), 735);
+    let rivals = rivals("page-rival", &blocks, 4);
+    let coin = coins(&blocks);
+    let parent = spend(&[coin[0]], 600_000, 400, SOUND);
+    assert!(node.send(&parent));
+    confirm(&node);
+    // Ten that are too heavy to wait with their parent, with a coin of their own each.
+    let shared = created(&parent);
+    let with_own =
+        |(part, own): (&[Coin], &Coin)| spend(&[part, &[*own]].concat(), 300_000, 1, SOUND);
+    let heavy: Vec<_> = shared.chunks(32).zip(&coin[1..11]).map(with_own).collect();
+    for part in heavy.chunks(5) {
+        for tx in part {
+            assert!(node.send(tx));
+        }
+        confirm(&node);
+    }
+    take_over(&node, &rivals);
+    let first = node.call("getpending", json!({}));
+    assert!(node.send(&spend(&coin[1..2], FEE, 1, SOUND)));
+    let second = node.call("getpending", json!({ "after": first["next"] }));
+    let list = |page: Value| page["transactions"].as_array().unwrap().clone();
+    let seen = [first, second].map(list).concat();
+    let waits = pages(&node).concat();
+    let texts = heavy.iter().map(|tx| json!(encode(&tx.encode())));
+    let left_out = texts.filter(|tx| waits.contains(tx) && !seen.contains(tx));
+    assert_eq!(left_out.count(), 0);
+}
+
+/// Another reorganization while three payments are aside, and then a block with their parents only.
+#[test]
+fn what_is_aside_survives_another_reorganization() {
+    let [node, other] = ["twice", "twice-other"].map(TestNode::new);
+    let blocks = node.grow(&owner(), 730);
+    let first = rivals("twice-first", &blocks, 4);
+    let second = rivals("twice-second", &blocks[..729], 6);
+    let coin = coins(&blocks);
+    let chain = chain_of(coin[0], 11);
+    for part in chain.chunks(4) {
+        for tx in part {
+            assert!(node.send(tx));
+        }
+        confirm(&node);
+    }
+    for rivals in [&first, &second] {
+        take_over(&node, rivals);
+        assert_eq!(listed(&node), texts(&chain));
+    }
+    for block in blocks[..729].iter().chain(&second) {
+        assert_eq!(other.submit(block), "active");
+    }
+    for tx in &chain[..8] {
+        assert!(other.send(tx));
+    }
+    // The three come back although something else waits.
+    assert!(node.send(&spend(&coin[1..2], FEE, 1, SOUND)));
+    assert_eq!(node.submit(&confirm(&other)), "active");
+    confirm(&node);
+    assert_eq!(pending(&node), 0);
+}
+
+static ASIDE_CLOCK: AtomicU64 = AtomicU64::new(NOW);
+
+/// What is aside waits for 14 days too, and not longer.
+#[test]
+fn old_payments_aside_leave() {
+    let node = TestNode::with("aside-old", quick_rules(), || {
+        ASIDE_CLOCK.load(Ordering::Relaxed)
+    });
+    let blocks = node.grow(&owner(), 730);
+    let rivals = rivals("aside-old-rival", &blocks, 3);
+    for part in chain_of(coins(&blocks)[0], 9).chunks(8) {
+        for tx in part {
+            assert!(node.send(tx));
+        }
+        confirm(&node);
+    }
+    take_over(&node, &rivals);
+    assert_eq!(pending(&node), 9);
+    for (seconds, count) in [(0, 9), (1, 0)] {
+        ASIDE_CLOCK.store(NOW + 14 * 86_400 + seconds, Ordering::Relaxed);
+        assert_eq!(pending(&node), count);
+    }
+}
+
+/// What a payment depends on can itself depend on several that wait.
+#[test]
+fn a_waiting_payment_can_have_two_parents() {
+    let node = TestNode::new("parents");
+    let coin = coins(&node.grow(&owner(), 730));
+    let parents = [0, 1].map(|i| spend(&[coin[i]], FEE, 1, SOUND));
+    let both = parents.each_ref().map(|tx| created(tx)[0]);
+    let joined = spend(&both, FEE, 1, SOUND);
+    let last = spend(&created(&joined), FEE, 1, SOUND);
+    let all = [&parents[0], &parents[1], &joined, &last];
+    assert!(all.into_iter().all(|tx| node.send(tx)));
+}
+
+/// A payment comes back from a lost block that the node saw, although nobody asked for the list
+/// while that block was in the chain.
+#[test]
+fn a_block_that_nobody_asked_about_can_leave() {
+    let node = TestNode::new("unasked");
+    let blocks = node.grow(&owner(), 721);
+    let rivals = rivals("unasked-rival", &blocks, 2);
+    let other = TestNode::new("unasked-other");
+    for block in &blocks {
+        assert_eq!(other.submit(block), "active");
+    }
+    let tx = spend(&coins(&blocks)[..1], FEE, 1, SOUND);
+    assert!(other.send(&tx));
+    assert_eq!(node.submit(&confirm(&other)), "active");
+    take_over(&node, &rivals);
+    assert_eq!(listed(&node), texts(&[tx]));
+}
+
+/// A full list makes room after a reorganization, and keeps its lowest rate through another one.
+#[test]
+fn a_full_list_stays_full() {
+    let node = TestNode::new("room");
+    let blocks = node.grow(&owner(), 730);
+    let first = rivals("room-first", &blocks, 2);
+    // From one block earlier, because the same blocks would come out otherwise.
+    let second = rivals("room-second", &blocks[..729], 4);
+    let coin = coins(&blocks);
+    // One input, one output and the burn weigh 8,472. This one pays 1,000 times `rate`.
+    let paying = |i: usize, rate: u64| spend(&[coin[i]], 8_472 * rate, 1, SOUND);
+    assert!(node.send(&paying(0, 10)));
+    let mined = confirm(&node);
+
+    let dir = std::env::temp_dir().join(format!("pqr-devnet-room-store-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let fs = DirFs::open(&dir).unwrap();
+    let genesis = genesis_block().unwrap();
+    let index = MemoryIndex::default();
+    let store = ChainStore::open(fs, 1 << 24, index, quick_rules(), GENESIS_ID, &genesis);
+    let mut store = store.unwrap();
+    for block in &blocks {
+        assert_eq!(store.add_block(block).unwrap(), Added::Active);
+    }
+    let each = Payment::new(sha3, &paying(0, 10), 0).unwrap().memory();
+    let mut list = Mempool::with_limit(store.tip(), 4 * each);
+    for i in 2..=6 {
+        let left = list
+            .add(&store, &paying(i, i as u64), NOW)
+            .unwrap()
+            .unwrap();
+        // The fifth pushes out the one that pays 2.
+        assert_eq!(left.evicted.len(), usize::from(i == 6));
+    }
+    assert_eq!((list.pool().len(), list.pool().floor(NOW)), (4, 3_000));
+    assert_eq!(store.add_block(&mined).unwrap(), Added::Active);
+    list.follow(&store, NOW).unwrap();
+
+    // The payment of the lost block pays 10, so the one that pays 3 leaves.
+    let later = NOW + FLOOR_HALF_LIFE;
+    for block in &first {
+        store.add_block(block).unwrap();
+    }
+    assert_eq!(list.pool().floor(later), 1_500);
+    list.follow(&store, later).unwrap();
+    assert_eq!((list.pool().len(), list.pool().floor(later)), (4, 4_000));
+    // Nothing comes back now, and the lowest rate stays.
+    for block in &second {
+        store.add_block(block).unwrap();
+    }
+    list.follow(&store, later).unwrap();
+    assert_eq!((list.pool().len(), list.pool().floor(later)), (4, 4_000));
+    let rest: BTreeSet<_> = list
+        .pool()
+        .arrivals(None)
+        .iter()
+        .map(|(_, p)| p.fee / 8_472)
+        .collect();
+    assert_eq!(rest, BTreeSet::from([4, 5, 6, 10]));
+    std::fs::remove_dir_all(&dir).unwrap();
 }

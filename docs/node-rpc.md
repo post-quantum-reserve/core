@@ -94,7 +94,7 @@ The node keeps 256 MiB of transactions, mines those first that pay most, and ref
 
 Gives `transactions`, the ones that wait for a block, parents before children. A wallet can see there which of its coins are already spent. This includes payments that wait until [the one before them](./mempool.md#6-checks) is in a block again.
 
-One answer holds about 2 MB. If there are more, `next` is a number, and passing it as `after` gives the rest. Otherwise it is `null`. Without `after` the answer starts at the beginning. If the tip changes in between, start again.
+One answer holds about 2 MB. If there are more, `next` is a number, and passing it as `after` gives the rest. Otherwise it is `null`. Without `after` the answer starts at the beginning. Each answer also names the `tip`, a block ID. If it changes from one answer to the next, start again.
 
 ### `getblock {height}`
 

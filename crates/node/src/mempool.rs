@@ -61,13 +61,22 @@ impl std::error::Error for Refused {}
 /// are below 2^53, so that every JSON reader keeps them.
 const FIRST_ASIDE: u64 = 1 << 52;
 
+/// A transaction that waits for another one to be in a block again.
+struct Aside {
+    /// Its number in the list. It stays until the chain changes.
+    at: u64,
+    payment: Payment,
+    /// When it came.
+    since: u64,
+}
+
 pub struct Mempool {
     pool: Pool,
     /// The active tip that `pool` follows.
     tip: Hash32,
     /// Transactions that a reorganization has left over the limits for children and clusters, and
-    /// the ones to add again, with the times at which they came. Parents are first.
-    aside: Vec<(Payment, u64)>,
+    /// the ones to add again. Parents are first.
+    aside: Vec<Aside>,
     /// Whether `aside` has to be tried again.
     retry: bool,
     /// The latest time that a caller has given. A clock can go back, and this does not.
@@ -102,11 +111,10 @@ impl Mempool {
     }
 
     /// The waiting transactions after the one with the number `after`, or all, each with its number.
-    /// Parents come before their children, and those kept aside last. The numbers change when the
-    /// chain does.
+    /// Parents come before their children, and those kept aside last. The numbers stay until the
+    /// chain changes.
     pub fn arrivals(&self, after: Option<u64>) -> Vec<(u64, &Payment)> {
-        let aside = self.aside.iter().map(|(payment, _)| payment);
-        let aside = (FIRST_ASIDE..).zip(aside);
+        let aside = self.aside.iter().map(|aside| (aside.at, &aside.payment));
         let mut arrivals = self.pool.arrivals(after);
         arrivals.extend(aside.filter(|(at, _)| after.is_none_or(|after| *at > after)));
         arrivals
@@ -126,7 +134,7 @@ impl Mempool {
         if self.pool.get(&id).is_some() {
             return Ok(Err(Refusal::Known.into()));
         }
-        if self.aside.iter().any(|(payment, _)| payment.txid == id) {
+        if self.aside.iter().any(|aside| aside.payment.txid == id) {
             return Ok(Err(Refused::Aside));
         }
         let BaseTx::Spend(spend) = tx.base() else {
@@ -158,7 +166,7 @@ impl Mempool {
     /// back and replace it.
     fn forget_aside(&mut self, new: &Payment, left: &Left) {
         let mut gone: HashSet<_> = left.replaced.iter().chain(&left.evicted).copied().collect();
-        self.aside.retain(|(payment, _)| {
+        self.aside.retain(|Aside { payment, .. }| {
             let mut spends = payment.spends.iter();
             let goes = spends.any(|coin| gone.contains(&coin.txid) || new.spends.contains(coin));
             if goes {
@@ -208,7 +216,7 @@ impl Mempool {
             self.retry = false;
         }
         self.pool.expire(oldest);
-        self.aside.retain(|(_, since)| *since >= oldest);
+        self.aside.retain(|aside| aside.since >= oldest);
         Ok(())
     }
 
@@ -219,9 +227,14 @@ impl Mempool {
         let pool = std::mem::replace(&mut self.pool, Pool::new(limit));
         let (pool, waited) = pool.restart();
         self.pool = pool;
+        let new = |(payment, since)| Aside {
+            at: 0,
+            payment,
+            since,
+        };
         let lost = lost.into_iter().map(|payment| (payment, self.now));
         let before = std::mem::take(&mut self.aside);
-        self.aside = lost.chain(waited).chain(before).collect();
+        self.aside = lost.chain(waited).map(new).chain(before).collect();
     }
 
     /// Adds again what is aside and fits now, and forgets what is not valid any more.
@@ -232,20 +245,21 @@ impl Mempool {
         let mut still = Vec::new();
         let mut waits = HashSet::new();
         let mut left = std::mem::take(&mut self.aside).into_iter();
-        while let Some((payment, since)) = left.next() {
+        while let Some(aside) = left.next() {
+            let payment = &aside.payment;
             let waits_too = payment.spends.iter().any(|coin| waits.contains(&coin.txid));
             let keep = match waits_too {
                 true => Ok(true),
-                false => self.add_back(store, &payment, since),
+                false => self.add_back(store, payment, aside.since),
             };
             match keep {
                 Ok(false) => {}
                 Ok(true) => {
                     waits.insert(payment.txid);
-                    still.push((payment, since));
+                    still.push(aside);
                 }
                 Err(e) => {
-                    still.push((payment, since));
+                    still.push(aside);
                     still.extend(left);
                     self.aside = still;
                     return Err(e);
@@ -254,14 +268,17 @@ impl Mempool {
         }
         self.pool.make_room(self.now);
         // The oldest go first. What depends on them is not valid at the next try.
-        let mut memory: usize = still.iter().map(|(payment, _)| payment.memory()).sum();
-        still.retain(|(payment, _)| {
+        let mut memory: usize = still.iter().map(|aside| aside.payment.memory()).sum();
+        still.retain(|Aside { payment, .. }| {
             let fits = memory <= ASIDE_MEMORY;
             if !fits {
                 memory -= payment.memory();
             }
             fits
         });
+        for (at, aside) in (FIRST_ASIDE..).zip(&mut still) {
+            aside.at = at;
+        }
         self.aside = still;
         Ok(())
     }

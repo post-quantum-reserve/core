@@ -1,7 +1,7 @@
 //! The commands against a node of the local test network, through its real server: a restore on a
 //! clean machine finds every coin (item T6 of the testnet work list), and a payment arrives.
 
-use core_types::codec::{Block, Wire};
+use core_types::codec::{txid, Block, Transaction, Wire};
 use core_types::u256::U256;
 use core_types::Hash32;
 use devnet::genesis::{genesis_block, GENESIS_ID};
@@ -22,8 +22,10 @@ use serde_json::value::RawValue;
 use serde_json::{json, Value};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
 use wallet::file::to_hex;
+use wallet::tagged_sha3;
 use wallet::text::{coins_text, Address};
 
 /// A directory for the test, removed at the end.
@@ -69,6 +71,17 @@ const REFUSES: Fault = (
     "sendtransaction",
     Err((RpcError::TRANSACTION_REFUSED, "not today")),
 );
+
+/// A node whose tip is another one at each page of the waiting transactions.
+struct Restless(AtomicU8);
+
+impl Service for Restless {
+    fn call(&self, method: &str, _: Params<'_>) -> Result<Box<RawValue>, RpcError> {
+        assert_eq!(method, "getpending");
+        let tip = to_hex(&[self.0.fetch_add(1, Ordering::Relaxed); 32]);
+        result(&json!({ "tip": tip, "transactions": [], "next": 5 }))
+    }
+}
 
 /// Serves on a free port until the test ends.
 fn serve<S: Service + Send + 'static>(service: Arc<S>) -> SocketAddr {
@@ -265,18 +278,26 @@ fn a_restored_wallet_finds_its_coins_and_pays() {
         assert!(error.contains(&format!("still in {never}")), "{error}");
     }
 
+    let tip = to_hex(&GENESIS_ID);
     for (answer, reason) in [
         (
-            json!({ "transactions": ["00"], "next": null }),
+            json!({ "tip": tip, "transactions": ["00"], "next": null }),
             "a waiting transaction",
         ),
-        (json!({ "transactions": [], "next": 5 }), "repeats"),
+        (
+            json!({ "tip": tip, "transactions": [], "next": 5 }),
+            "repeats",
+        ),
     ] {
         let faults = vec![("getpending", Ok(answer))];
         let node = serve(Arc::new(Faulty(service.clone(), faults)));
         let error = at(node, &["balance", &restored], "").unwrap_err();
         assert!(error.contains(reason), "{error}");
     }
+
+    let restless = serve(Arc::new(Restless(AtomicU8::new(0))));
+    let error = at(restless, &["balance", &restored], "").unwrap_err();
+    assert!(error.contains("the chain kept changing"), "{error}");
 
     let replace = ["--out", &second, "--instead-of", &never];
     let sent = send(node, "11", &replace).unwrap();
@@ -404,4 +425,63 @@ fn wrong_arguments_are_refused() {
         let refusal = run(wallet_online::run, args, "").unwrap_err();
         assert!(refusal.contains(error), "{args:?}: {refusal}");
     }
+}
+
+/// Paying anew instead of a payment that never arrived must not take back another one that waits.
+#[test]
+fn paying_anew_leaves_other_payments_alone() {
+    let name = format!("pqr-instead-{}", std::process::id());
+    let dir = Dir(std::env::temp_dir().join(name));
+    std::fs::create_dir(&dir.0).unwrap();
+    let service = Arc::new(new_node(&dir.0.join("node")));
+    let refusing = serve(Arc::new(Faulty(service.clone(), Vec::from([REFUSES]))));
+    let node = serve(service);
+    let offline = |args: &[&str]| run(wallet::cli::run, args, "").unwrap();
+    let genesis = to_hex(&GENESIS_ID);
+    let new_wallet = |name: &str| {
+        let file = dir.file(name);
+        offline(&["new", &file, "--network", "regtest", "--genesis", &genesis]);
+        let address = offline(&["address", &file]).trim().to_owned();
+        (file, address)
+    };
+    let (me, mine_at) = new_wallet("me");
+    let ((_, alice), (_, bob)) = (new_wallet("alice"), new_wallet("bob"));
+    for _ in 0..3 {
+        mine(node, mine_at.parse::<Address>().unwrap().locking_digest);
+    }
+    for _ in 0..720 {
+        mine(node, STRANGER);
+    }
+    let pay = |node: SocketAddr, to: &str, out: &str, more: &[&str]| {
+        let port = node.port().to_string();
+        let args = ["send", &me, to, "3", "--out", out, "--yes", "--port", &port];
+        run(wallet_online::run, &[&args[..], more].concat(), "")
+    };
+    let [first, second, third] = ["first", "second", "third"].map(|name| dir.file(name));
+    let waiting = || {
+        let answer: Value = call(node, "getpending", json!({})).unwrap();
+        answer["transactions"].as_array().unwrap().clone()
+    };
+
+    // The payment to Alice does not arrive. The one to Bob waits, with the same coin.
+    pay(refusing, &alice, &first, &[]).unwrap_err();
+    pay(node, &bob, &second, &[]).unwrap();
+    let to_bob = waiting();
+    assert_eq!(to_bob.len(), 1);
+    // Alice's again, as the program says. It may refuse, but Bob's payment has to stay.
+    let answer = pay(node, &alice, &third, &["--instead-of", &first]);
+    assert!(waiting() == to_bob, "{answer:?}");
+    let bytes: Hex<Vec<u8>> = serde_json::from_value(to_bob[0].clone()).unwrap();
+    let paid = Transaction::decode(&bytes.0).unwrap();
+    let id = to_hex(&txid(&tagged_sha3, paid.base()));
+    let error = answer.unwrap_err();
+    assert!(
+        error.starts_with("This would also cancel another payment"),
+        "{error}"
+    );
+    assert!(error.contains(&format!("for a block: {id}\n")), "{error}");
+    // Bob's payment itself can be replaced.
+    pay(node, &bob, &third, &["--instead-of", &second]).unwrap();
+    assert_eq!(waiting().len(), 1);
+    assert!(waiting() != to_bob);
 }

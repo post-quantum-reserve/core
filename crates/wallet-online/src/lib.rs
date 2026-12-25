@@ -5,7 +5,7 @@
 //! the same wallet file, and every payment goes through the same review and signer.
 #![forbid(unsafe_code)]
 
-use core_types::codec::{txid, BaseTx, Spend, Transaction, Wire};
+use core_types::codec::{single_sig_locking_digest, txid, BaseTx, Spend, Transaction, Wire};
 use core_types::weight::W_MAX;
 use core_types::Hash32;
 use node_rpc::client::{call, CallError};
@@ -16,6 +16,7 @@ use serde_json::json;
 use std::collections::HashSet;
 use std::io::{BufRead, Write};
 use std::net::{Ipv4Addr, SocketAddr};
+use std::sync::Mutex;
 use wallet::cli::{address_of, print, read_file, read_wallet, sign_reviewed, Args, Result};
 use wallet::file::{from_hex, to_hex, Wallet};
 use wallet::keys::{Branch, KeyPath};
@@ -99,17 +100,28 @@ fn blocks(node: SocketAddr) -> Result<impl FnMut(u64) -> Result<Option<Vec<u8>>>
 
 #[derive(Deserialize)]
 struct Pending {
+    tip: Hex<Hash32>,
     transactions: Vec<Hex<Vec<u8>>>,
     next: Option<u64>,
 }
+
+/// Times that the chain may change while the waiting transactions are read.
+const MAX_CHANGES: u32 = 10;
 
 /// The transactions that wait for a block, parents before their children.
 fn waiting(node: SocketAddr) -> Result<Vec<Transaction>> {
     let mut found = Vec::new();
     let mut after = None;
-    loop {
+    let mut tip = None;
+    let mut changes = 0;
+    while changes < MAX_CHANGES {
         let page: Pending =
             call(node, "getpending", json!({ "after": after })).map_err(|e| e.to_string())?;
+        if *tip.get_or_insert(page.tip.0) != page.tip.0 {
+            (found, after, tip) = (Vec::new(), None, None);
+            changes += 1;
+            continue;
+        }
         let page_of = |tx: &Hex<Vec<u8>>| Transaction::decode(&tx.0);
         let txs: std::result::Result<Vec<_>, _> = page.transactions.iter().map(page_of).collect();
         found.extend(txs.map_err(|_| "a waiting transaction from the node is damaged")?);
@@ -119,12 +131,14 @@ fn waiting(node: SocketAddr) -> Result<Vec<Transaction>> {
             _ => return Err("the node repeats its waiting transactions".into()),
         }
     }
+    Err("the chain kept changing, so try again".into())
 }
 
 /// Takes out what a new payment instead of `old` replaces: all that spends a coin of `old`, such as
-/// `old` itself, and what depends on that.
-fn without(waiting: &mut Vec<Transaction>, old: &Spend) {
+/// `old` itself, and what depends on that. Returns these transactions, but not `old`.
+fn take_replaced(waiting: &mut Vec<Transaction>, old: &Spend) -> Vec<Transaction> {
     let mut gone = HashSet::new();
+    let mut others = Vec::new();
     waiting.retain(|tx| {
         let BaseTx::Spend(spend) = tx.base() else {
             return true;
@@ -136,20 +150,57 @@ fn without(waiting: &mut Vec<Transaction>, old: &Spend) {
         });
         if replaced {
             gone.insert(txid(&tagged_sha3, tx.base()));
+            if spend != old {
+                others.push(tx.clone());
+            }
         }
         !replaced
     });
+    others
+}
+
+/// The payments among `txs` that spend a coin with one of these locking digests.
+fn paid_by(txs: &[Transaction], digests: &HashSet<Hash32>) -> Vec<String> {
+    let spends = |tx: &&Transaction| {
+        let mut witnesses = tx.witness().as_slice().iter();
+        witnesses.any(|witness| {
+            let digest = single_sig_locking_digest(&tagged_sha3, witness.scheme, &witness.pubkey);
+            digests.contains(&digest)
+        })
+    };
+    let ids = txs.iter().filter(spends);
+    ids.map(|tx| to_hex(&txid(&tagged_sha3, tx.base())))
+        .collect()
 }
 
 /// Searches the chain and the payments that wait for a block, as they are without the ones that a
-/// payment instead of `old` replaces.
+/// payment instead of `old` replaces. Refuses if another payment of this wallet is among these,
+/// because its payee would lose it without a word.
 fn find(node: SocketAddr, gap: u32, wallet: &Wallet, old: Option<&Spend>) -> Result<Found> {
     let mut waiting = waiting(node)?;
-    if let Some(old) = old {
-        without(&mut waiting, old);
+    let replaced = old.map(|old| take_replaced(&mut waiting, old));
+    let digests = Mutex::new(HashSet::new());
+    let digest = |path: &KeyPath| {
+        let digest = wallet.key(path).locking_digest();
+        // Nothing can panic while it is locked.
+        let mut digests = digests.lock().unwrap_or_else(|e| e.into_inner());
+        digests.insert(digest);
+        digest
+    };
+    let found = scan(&wallet.genesis_id, gap, digest, blocks(node)?, &waiting)
+        .map_err(|e| e.to_string())?;
+    let digests = digests.into_inner().unwrap_or_else(|e| e.into_inner());
+    let ours = paid_by(&replaced.unwrap_or_default(), &digests);
+    if !ours.is_empty() {
+        return Err(format!(
+            "This would also cancel another payment of this wallet that waits for a block: {}\n\
+             If you sent that one instead of the old one, use --instead-of with its file. \
+             Otherwise wait until it is in a block and more have followed. Then submit the old \
+             payment again, which says whether you can pay anew.",
+            ours.join(", ")
+        ));
     }
-    let digest = |path: &KeyPath| wallet.key(path).locking_digest();
-    scan(&wallet.genesis_id, gap, digest, blocks(node)?, &waiting).map_err(|e| e.to_string())
+    Ok(found)
 }
 
 fn gap(args: &mut Args) -> Result<u32> {
@@ -295,4 +346,80 @@ fn submit_file(node: SocketAddr, path: &str, output: &mut dyn Write) -> Result<(
          file again. To pay anew, use send with --instead-of {path}, because otherwise both \
          payments could go through."
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core_types::codec::{
+        Amount, BoundedVec, InputWitness, OutPoint, SchemeId, Spendable, TxIn, TxOut,
+        SIGNATURE_BYTES,
+    };
+
+    const OURS: [u8; 32] = [1; 32];
+    const THEIRS: [u8; 32] = [2; 32];
+
+    fn digest(pubkey: &[u8; 32]) -> Hash32 {
+        single_sig_locking_digest(&tagged_sha3, SchemeId::Shake128s, pubkey)
+    }
+
+    /// Spends one coin with this key, and pays two outputs.
+    fn payment(prevout: OutPoint, pubkey: [u8; 32], atoms: u64) -> Transaction {
+        let output = TxOut::Spendable(Spendable {
+            amount: Amount::new(atoms).unwrap(),
+            locking_digest: [3; 32],
+        });
+        let input = TxIn {
+            prevout,
+            min_input_age_blocks: 0,
+        };
+        let spend = Spend {
+            min_spend_height: 0,
+            inputs: BoundedVec::new(vec![input]).unwrap(),
+            outputs: BoundedVec::new(vec![output.clone(), output]).unwrap(),
+        };
+        let witness = InputWitness {
+            scheme: SchemeId::Shake128s,
+            pubkey,
+            signature: Box::new([0; SIGNATURE_BYTES]),
+        };
+        Transaction::new(
+            BaseTx::Spend(spend),
+            BoundedVec::new(vec![witness]).unwrap(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_replacement_cancels_no_other_payment_of_ours() {
+        let coin = |n| OutPoint {
+            txid: [n; 32],
+            vout: 0,
+        };
+        let id = |tx: &Transaction| txid(&tagged_sha3, tx.base());
+        let output = |tx: &Transaction, vout| OutPoint { txid: id(tx), vout };
+        let old = payment(coin(7), OURS, 9);
+        let BaseTx::Spend(old_spend) = old.base() else {
+            panic!()
+        };
+        let received = payment(output(&old, 0), THEIRS, 8);
+        let after = payment(output(&received, 0), THEIRS, 7);
+        let change = payment(output(&old, 1), OURS, 6);
+        let same_coin = payment(coin(7), OURS, 5);
+        let other = payment(coin(8), OURS, 4);
+        let digests = HashSet::from([digest(&OURS)]);
+        for (waits, ours) in [
+            // What the payee does with the old payment does not count.
+            (vec![&old, &received, &after], vec![]),
+            (vec![&old, &received, &change], vec![&change]),
+            (vec![&same_coin], vec![&same_coin]),
+        ] {
+            let mut waiting: Vec<_> = waits.into_iter().cloned().collect();
+            waiting.push(other.clone());
+            let replaced = take_replaced(&mut waiting, old_spend);
+            assert_eq!(waiting, std::slice::from_ref(&other));
+            let ours: Vec<_> = ours.into_iter().map(|tx| to_hex(&id(tx))).collect();
+            assert_eq!(paid_by(&replaced, &digests), ours);
+        }
+    }
 }
