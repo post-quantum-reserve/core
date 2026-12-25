@@ -2,7 +2,7 @@
 
 - **Status:** Draft for Testnet v0 ([#86](https://github.com/post-quantum-reserve/core/issues/86) slice N3, [#96](https://github.com/post-quantum-reserve/core/issues/96), items T1 and T9 to T11 of the [testnet work list](./roadmap.md#testnet-work-list)). Pre-launch: no coin exists yet.
 - **Scope:** how a miner, a wallet or a shop on the same computer talks to a node. None of this is a consensus rule. Nodes talk to each other in another way, the [peer protocol](./p2p-wire.md).
-- **Code:** [`crates/node-rpc`](../crates/node-rpc) is the interface. [`crates/devnet`](../crates/devnet) is a node of the local test network (program `pqr-devnet`). Its spending rules are a stand-in until the real ones are admitted ([`ARCHITECTURE.md`](../ARCHITECTURE.md) §8), so it is for tests only.
+- **Code:** [`crates/node-rpc`](../crates/node-rpc) is the interface. [`crates/devnet`](../crates/devnet) is a node of the local test network (program `pqr-devnet`). It checks blocks with the node's own rules, which are not admitted yet ([`ARCHITECTURE.md`](../ARCHITECTURE.md) §8), so it is for tests only.
 
 ## 1. Requests
 
@@ -53,7 +53,7 @@ Gives the network, the genesis ID, and the constants that this node's rules real
 
 ### `getchaininfo`
 
-Gives `genesis_id`, `height`, `tip` (a block ID), the tip's `timestamp` and `n_bits`, `chain_work`, and `pending_transactions`, the number of transactions waiting for the next block.
+Gives `genesis_id`, `height`, `tip` (a block ID), the tip's `timestamp` and `n_bits`, `chain_work`, and `pending_transactions`, the number of transactions that wait for a block.
 
 ### `getblocktemplate {locking_digest}`
 
@@ -69,7 +69,7 @@ Gives the next block, ready except for its proof of work, with one coinbase outp
 
 A miner tries nonces until the header's `pow_hash` ([Wave 2 §2.2](../rfcs/specs/wave2-tier1-consensus.md#22-identity-and-pow)), read with the highest byte first, is not above `target`. The header is the first 144 bytes of the block. Then it sends the block to `submitblock`. It should ask for a new template every few seconds, because the time, the transactions or the parent may have changed.
 
-**Every template has passed the full check of a block, except proof of work, before a miner sees it** (item T1). Pending transactions are checked one by one with the same rules. If the check of the whole block still refuses, one of the two is wrong. The node then drops all pending transactions and gives out a block without any, because mining must go on.
+**Every template has passed the full check of a block, except proof of work, before a miner sees it** (item T1). The node takes the waiting transactions that [pay most](./mempool.md#3-the-order). Each was checked with the same rules when it came. If the check of the whole block still refuses, one of the two is wrong. The node then gives out a block without transactions at once, because mining must go on. At the next call it [finds the transaction to blame](./mempool.md#6-checks), drops it and gives out a block with those before it.
 
 ### `submitblock {block}`
 
@@ -83,16 +83,18 @@ A miner tries nonces until the header's `pow_hash` ([Wave 2 §2.2](../rfcs/specs
 
 ### `sendtransaction {transaction}`
 
-Adds a signed transaction to the next block and gives its `txid` and `fee_atoms`. It must be valid in the next block, on top of the ones already waiting. Sending the same payment again while it waits is harmless. A payment costs the node the check of its own signatures, however many others wait.
+Adds a signed transaction to the ones that wait for a block and gives its `txid` and `fee_atoms`. It must be valid in the next block, on top of the ones already waiting. Sending the same payment again while it waits is harmless. A payment costs the node the check of its own signatures, however many others wait.
 
-There is no fee market yet (item T3). The node keeps one block's worth of transactions, first come, first served, and refuses the rest with "the next block is full". When the tip changes, it checks them again and drops those that are not valid any more. Two things follow for wallets:
+The node keeps 256 MiB of transactions, mines those first that pay most, and refuses with code `-32002` what its [policy](./mempool.md) does not keep. If the fee is too low, the message names the least one that is enough. A payment that spends a coin of a waiting one replaces it if it [pays enough more](./mempool.md#4-raising-a-fee). Two things follow for wallets:
 
-- A waiting payment is lost when the node stops, and one in a block that another chain replaces does not come back by itself. A wallet should keep its payments and send them again until they are deep enough.
+- A waiting payment is lost when the node stops, when better ones push it out, or after 14 days. One in a block that another chain replaces waits again, unless more than 30 blocks are replaced. A wallet should keep its payments and send them again until they are deep enough.
 - A payment that is already in a block of the active chain is refused like one whose coins are gone (`-32002`, "it is not valid in the next block"). Look for its `txid` in the blocks. If it is in none, it can still go through later, because a signed payment never expires. A new payment must then spend all of its coins, or both can go through. The test wallet does this with [`send --instead-of`](./wallet-format.md).
 
-### `getpending`
+### `getpending {after}`
 
-Gives `transactions`, the ones waiting for the next block, in the order of that block. A wallet can see there which of its coins are already spent.
+Gives `transactions`, the ones that wait for a block, parents before children. A wallet can see there which of its coins are already spent. This includes payments that wait until [the one before them](./mempool.md#6-checks) is in a block again.
+
+One answer holds about 2 MB. If there are more, `next` is a number, and passing it as `after` gives the rest. Otherwise it is `null`. Without `after` the answer starts at the beginning. Each answer also names the `tip`, a block ID. If it changes from one answer to the next, start again.
 
 ### `getblock {height}`
 

@@ -658,10 +658,10 @@ fn a_busy_handler_holds_memory() {
     let busy = BUSY.lock().unwrap();
     raw.send(&Message::FeeFilter(888));
     assert_eq!(a.next(), Told::Addresses(id, 0, 888));
-    // 1,024 + 24 × 8 bytes.
+    // 1,024 + 40 × 8 bytes.
     // The payload is gone by then.
     assert_eq!(a.network.free_memory()[0], 8 << 20);
-    assert_eq!(a.network.free_memory()[2], (16 << 20) - 1_216);
+    assert_eq!(a.network.free_memory()[2], (16 << 20) - 1_344);
     drop(busy);
 }
 
@@ -933,6 +933,77 @@ fn real_time() {
     assert_eq!(raw.next(), Message::Pong(1));
     let time = start.elapsed();
     assert!(time > Duration::from_millis(1_900), "{time:?}");
+}
+
+/// G25 counts what was sent, so the source of an answer learns that also if the peer leaves.
+#[test]
+fn how_much_of_an_answer_was_sent() {
+    const LENGTH: usize = 2_097_152;
+    static GATE: Mutex<()> = Mutex::new(());
+    /// Tells what was sent. The number is how often it was read from the start, first for the
+    /// checksum.
+    struct Counts(mpsc::Sender<u64>, usize);
+    impl Source for Counts {
+        fn read_at(&mut self, offset: u64, part: &mut [u8]) -> io::Result<()> {
+            self.1 += usize::from(offset == 0);
+            if self.1 == 2 && offset == LENGTH as u64 / 2 {
+                drop(GATE.lock());
+            }
+            part.fill(0);
+            Ok(())
+        }
+        fn sent(&mut self, bytes: u64) {
+            self.0.send(bytes).unwrap();
+        }
+    }
+    struct Serves(Mutex<mpsc::Sender<u64>>);
+    impl Handler for Serves {
+        fn height(&self) -> u64 {
+            0
+        }
+        fn connected(&self, _: Peer<'_>) {}
+        fn message(&self, _: PeerId, _: Message, _: Received) -> Verdict {
+            Verdict::Keep
+        }
+        fn addresses(&self, _: PeerId, _: Vec<AddrEntry>, _: usize) {}
+        fn answer(&self, _: PeerId, _: &Wanted) -> Answer {
+            Answer::Stored {
+                kind: Kind::Block,
+                length: LENGTH as u32,
+                source: Box::new(Counts(self.0.lock().unwrap().clone(), 0)),
+            }
+        }
+        fn closed(&self, _: PeerId, _: &Closed) {}
+        fn evict(&self, _: &InboundPeer, _: &[InboundPeer]) -> Option<PeerId> {
+            None
+        }
+    }
+    let config = Config {
+        genesis_id: GENESIS,
+        services: 0,
+        agent: String::new(),
+        wants_transactions: false,
+    };
+    let (tell, told) = mpsc::channel();
+    let serves = Serves(Mutex::new(tell));
+    let network = Network::new(config, serves, hash, Clock::system()).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = network.listen(listener).unwrap();
+
+    let mut stays = Raw::shake(address);
+    stays.send(&ask([1; 32]));
+    assert_eq!(stays.head().length as usize, LENGTH);
+    stays.0.read_exact(&mut vec![0; LENGTH]).unwrap();
+    assert_eq!(told.recv_timeout(SOON).unwrap(), LENGTH as u64);
+
+    // The next answer stops in the middle, and the peer leaves.
+    let stop = GATE.lock().unwrap();
+    stays.send(&ask([1; 32]));
+    stays.0.read_exact(&mut [0; 100_000]).unwrap();
+    drop(stays);
+    drop(stop);
+    let sent = told.recv_timeout(SOON).unwrap() as usize;
+    assert!((90_000..LENGTH).contains(&sent), "{sent}");
 }
 
 /// Peers that are pushed out while their answer waits for the disk still use a socket and two

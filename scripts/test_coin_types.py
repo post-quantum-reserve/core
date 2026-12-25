@@ -110,8 +110,8 @@ class Figures(unittest.TestCase):
         rest = ct.EX_CUSTODY.params().hex()[64:]
         self.assertTrue(rest.startswith("0401a1"))
         self.assertEqual(
-            ct.policy_code(b"\x42" * 32, ct.EX_CUSTODY),
-            h(b"PQR-WALLET-POLICY-V1", "42" * 32 + rest),
+            ct.policy_code(b"\x42" * 32, 1, ct.EX_CUSTODY),
+            h(b"PQR-WALLET-POLICY-V1", "42" * 32 + "01" + rest),
         )
 
 

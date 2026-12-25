@@ -205,7 +205,7 @@ The digests are computed. The keys are filler bytes, not real public keys.
 **W-1**, wallet derivations (§4.4 and §6.1), not consensus. `salt_secret = [0x42; 32]`, testnet (`0x01`), receive (`0x00`), index 7, and the keys and branches of C-1.
 
 - `salt = 33da5083fb579e5f97eba901dfa8c1facbeac7fb2d6bc024c2e936c068c7cefa`
-- `policy_code = aface48381141f66893c5a1d7b661afdb550408d90f575b82748149878c34c22`
+- `policy_code = c450294a95bf99725df513bf18f9a6eb56a7915f491c97bbd21a76dc9dbe8b9f`
 
 **Required cases that must be rejected**, unless marked valid:
 
@@ -243,10 +243,10 @@ The digests are computed. The keys are filler bytes, not real public keys.
 1. **Validate before receiving.** Check every rule of §4.2 before showing an address. Warn about a key that no branch names: it is valid, but it can never sign.
 2. **Refuse useless branches.** A branch is useless if every group of keys that can use it can also use some other branch with an equal or shorter wait. With 8 keys there are 255 groups, so a device can check them all. Comparing branches in pairs is not enough: "2 of A, B, C" is useless next to the branches A+B, A+C and B+C, though no single one of them covers it.
 3. **Show every branch in words**, with its keys, families and wait, and name the weakest one. A device marks its own keys and warns if fewer devices than signatures can use a branch, because one of them holds several of its keys.
-4. **Compare the policy once, in full.** The screens of all devices show the same 256-bit code, as 64 hexadecimal digits. A shorter code is weaker: whoever passes the keys between devices can search for two policies with the same code, and 64 bits fall to about 2³² tries. The code covers the salt secret, the keys and the branches (`params` after the salt):
+4. **Compare the policy once, in full.** The screens of all devices show the same 256-bit code, as 64 hexadecimal digits. A shorter code is weaker: whoever passes the keys between devices can search for two policies with the same code, and 64 bits fall to about 2³² tries. The code covers the salt secret, the network, the keys and the branches (`params` after the salt). Without the network, devices set to different networks would show the same code but different addresses:
 
    ```text
-   policy_code = SHAKE256("PQR-WALLET-POLICY-V1" ‖ salt_secret ‖ n ‖ keys ‖ m ‖ branches), 32 bytes
+   policy_code = SHAKE256("PQR-WALLET-POLICY-V1" ‖ salt_secret ‖ network ‖ n ‖ keys ‖ m ‖ branches), 32 bytes
    ```
 5. **Say what a wait does not do.** It starts when the coin is created. It does not stop a thief who holds a branch without a wait.
 6. **Derive the salt on the device,** from the stored salt secret and an address number (§4.4). Refuse an address with any other salt, whoever asks. This holds for receive addresses and for change.
@@ -311,7 +311,7 @@ The witness starts with `0x04 ‖ path(1) ‖ sweep_key(33) ‖ sweep_height(8)`
 | Sweep | `0x02` | `h ≥ sweep_height`, and `sweep_key` signs with `spend_branch_tag = 0x02` | Given in the witness (32 bytes), followed by the signature |
 
 - **Exactly one input.** Otherwise two coins with the same list could be spent together into one set of outputs, and the value of the second would go to the spender or the miner. The three conditions also make the transaction's `txid` predictable, so later payments can be signed before the tree unfolds.
-- **The open path** exists because an unfold cannot add a fee input. The last list can hold a small open coin, and anyone can spend that to pay the fee for both. This needs nodes that relay a parent without a fee together with the child that pays for it, and that relay the small coin. The planned relay rules (`#625`) refuse both. Without such relay, each list must pay its own fee in advance, by holding more than it pays out.
+- **The open path** exists because an unfold cannot add a fee input. The last list can hold a small open coin, and anyone can spend that to pay the fee for both. This needs nodes that relay a parent without a fee together with the child that pays for it, and that relay the small coin. The current [relay rules](../../docs/mempool.md) refuse both. Without such relay, each list must pay its own fee in advance, by holding more than it pays out.
 - **Amounts are not committed.** If the coin holds less than its list pays out, it can never unfold. If it holds more, the rest is a fee. Wallets must check this.
 
 The digest of the empty list is `eed2545078b627e612d6f58033d7433229902a799af2ca5bbaef94d2b4dec0e5`.
@@ -334,7 +334,7 @@ The digest of the empty list is `eed2545078b627e612d6f58033d7433229902a799af2ca5
 
 1. An independent team runs a payment service on it on the testnet with at least 10,000 test users, and says why trees of pre-signed transactions were not enough.
 2. A forced exit of all users finishes inside the exit window, with the operator switched off and blocks half full. Before that test, the testnet nodes either relay a parent without a fee together with its child, or the lists pay their fees in advance (§7.2).
-3. The worst block of open inputs validates within 500 ms on ordinary hardware.
+3. The worst block of open inputs validates within 500 ms on ordinary hardware. The test starts with a cold disk cache and a coin database of realistic size, because each input is a random read from disk.
 4. The one-input rule is proved in Lean and reviewed by two outsiders. In addition, either one signature for several coins (`#63`) is admitted, or the operator's cost above is shown to be acceptable.
 
 ## 8. Adversarial Threat Model & Trade-Offs

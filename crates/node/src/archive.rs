@@ -266,6 +266,20 @@ impl<F: ArchiveFs> BlockArchive<F> {
         }
     }
 
+    /// Fills `part` with the bytes of a block from `offset` on. `start` must be the start of its
+    /// record, and [`BlockArchive::read`] must have checked that record. This does not check it
+    /// again.
+    pub fn read_part(
+        &self,
+        start: Position,
+        offset: u64,
+        part: &mut [u8],
+    ) -> Result<(), StoreError> {
+        let from = start.offset + RECORD_HEADER as u64 + offset;
+        let name = segment_name(start.segment);
+        Ok(self.fs.read_at(&name, from, part)?)
+    }
+
     /// Length of a segment, ignoring anything a failed append left behind the end.
     fn segment_len(&self, segment: u32) -> Result<u64, StoreError> {
         if segment == self.end.segment {

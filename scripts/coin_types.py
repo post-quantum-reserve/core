@@ -368,10 +368,10 @@ def wallet_salt(salt_secret: bytes, network: int, branch: int, index: int) -> by
     return hashlib.shake_256(b"PQR-WALLET-SALT-V1" + salt_secret + path).digest(32)
 
 
-def policy_code(salt_secret: bytes, policy: Custody) -> bytes:
+def policy_code(salt_secret: bytes, network: int, policy: Custody) -> bytes:
     """What the screens of all devices must show alike (RFC §6.1)."""
     rest = policy.params()[32:]  # keys and branches, without the salt
-    return hashlib.shake_256(b"PQR-WALLET-POLICY-V1" + salt_secret + rest).digest(32)
+    return hashlib.shake_256(b"PQR-WALLET-POLICY-V1" + salt_secret + bytes([network]) + rest).digest(32)
 
 
 # --- worked examples of the RFC ----------------------------------------------
@@ -441,7 +441,7 @@ def quotes() -> list[str]:
         f"`hash_lock = {EX_SWAP.hash_lock.hex()}`",
         f"`locking_digest = {EX_SWAP.digest().hex()}`",
         f"`salt = {wallet_salt(EX_SALT_SECRET, 1, 0, 7).hex()}`",
-        f"`policy_code = {policy_code(EX_SALT_SECRET, EX_CUSTODY).hex()}`",
+        f"`policy_code = {policy_code(EX_SALT_SECRET, 1, EX_CUSTODY).hex()}`",
         f"under the work of at least **{n(FUNDING_DEPTH)} normal blocks**",
         f"At least **{n(REFUND_BLOCKS)} blocks** are left before `refund_height`",
         f"3 times the hashrate for two days is the work of {n(3 * 1440)} normal blocks",

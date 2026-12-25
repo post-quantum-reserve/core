@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 publish = false
-description = "Local test network for Testnet v0 with stand-in spending rules; for tests only (#86 slice N3)"
+description = "Local test network for Testnet v0; for tests only (#86 slice N3)"
 
 [[bin]]
 name = "pqr-devnet"
