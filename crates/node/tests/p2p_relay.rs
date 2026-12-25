@@ -575,6 +575,19 @@ fn signatures_have_budgets() {
     node.pass(1);
     assert_eq!(node.requests(), [(3, vec![id(&more)])]);
     assert!(node.check().is_some());
+
+    // One may always wait, so an empty budget alone does not stop a request.
+    let mut node = Node::new();
+    let d = node.outbound(4);
+    (30..32).for_each(|n| node.deliver(d, &heavy(n)));
+    node.requests();
+    assert!(node.check().is_some());
+    assert!(node.check().is_some());
+    let more = simple(5_001);
+    node.announce(d, std::slice::from_ref(&more));
+    assert_eq!(node.requests(), [(4, vec![id(&more)])]);
+    node.arrive(d, &more);
+    assert_eq!(node.check(), None);
 }
 
 /// Lets a peer send this many heavy transactions that nobody checks.
@@ -843,6 +856,20 @@ fn announcements_come_at_random_times() {
             false => assert_eq!(together, count as u32),
         }
     }
+}
+
+/// Else a new peer could tell from the time of the first announcement who has a payment first.
+#[test]
+fn a_new_peer_waits_for_its_first_announcement_too() {
+    let mut node = Node::new();
+    for n in 0..100 {
+        node.outbound(n);
+    }
+    node.own(&simple(1));
+    node.pass(1);
+    // Of 100, 5 are due in the first tenth of 2 s on average.
+    let heard = node.announcements().len();
+    assert!(heard < 20, "{heard}");
 }
 
 #[test]
