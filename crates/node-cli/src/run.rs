@@ -52,8 +52,6 @@ const SAVE_PEERS_EVERY: Duration = Duration::from_secs(600);
 const LOOK_EVERY: Duration = Duration::from_secs(5);
 /// How soon it notices that it should stop.
 const STEP: Duration = Duration::from_millis(100);
-/// The thread of [`Service`] that gives blocks to the store.
-const BLOCKS_THREAD: &str = "blocks";
 
 const PEERS_FILE: &str = "peers.dat";
 /// Without it a restart could end a first sync for which the seeds have not answered.
@@ -88,7 +86,6 @@ pub fn run(options: &Options) -> Result<()> {
         flag::register_conditional_shutdown(signal, 1, stop.clone())?;
         flag::register(signal, stop.clone())?;
     }
-    let is_broken = watch_for_panics();
 
     let parts = Parts::open(options, &network)?;
     let (link, chain) = (parts.link, parts.chain);
@@ -111,7 +108,7 @@ pub fn run(options: &Options) -> Result<()> {
         .spawn(move || rpc.serve(methods))?;
 
     let file = options.dir.join(PEERS_FILE);
-    let failure = watch(&link, &chain, &options.dir, &stop, &is_broken);
+    let failure = watch(&link, &chain, &options.dir, &stop);
     // A second signal still works while this waits for the block that is being checked.
     save_peers(&link, &file);
     link.stop();
@@ -122,21 +119,6 @@ pub fn run(options: &Options) -> Result<()> {
         }
         Some(failure) => Err(format!("The node cannot go on: {failure}. Start it again.").into()),
     }
-}
-
-/// A panic on the thread that adds blocks leaves a node that looks alive and never goes on, so the
-/// program must end. Other threads belong to one connection or call each, and a stranger must not be
-/// able to stop the node with one.
-fn watch_for_panics() -> Arc<AtomicBool> {
-    let is_broken = Arc::new(AtomicBool::new(false));
-    let (flag, print) = (is_broken.clone(), std::panic::take_hook());
-    std::panic::set_hook(Box::new(move |panic| {
-        print(panic);
-        if thread::current().name() == Some(BLOCKS_THREAD) {
-            flag.store(true, Ordering::SeqCst);
-        }
-    }));
-    is_broken
 }
 
 struct Parts {
@@ -287,13 +269,14 @@ fn watch(
     chain: &StoreAndPool<Store>,
     dir: &Path,
     stop: &AtomicBool,
-    is_broken: &AtomicBool,
 ) -> Option<String> {
     let (peers, synced) = (dir.join(PEERS_FILE), dir.join(SYNCED_FILE));
     let mut saved = Instant::now();
     let mut told = (None, None);
     loop {
-        if is_broken.load(Ordering::SeqCst) {
+        // A panic on another thread ends one connection or call, and a stranger must not be able to
+        // stop the node with one.
+        if !link.with(Service::is_running)? {
             return Some("an error in the program (see above)".into());
         }
         if let Err(e) = check(chain) {
@@ -337,9 +320,6 @@ fn watch(
         while Instant::now() < next {
             if stop.load(Ordering::SeqCst) {
                 return None;
-            }
-            if is_broken.load(Ordering::SeqCst) {
-                break;
             }
             thread::sleep(STEP);
         }
