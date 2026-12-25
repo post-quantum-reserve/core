@@ -798,3 +798,37 @@ fn the_ninth_in_a_row_waits_for_the_block() {
     node.service.add_block(&block).unwrap();
     settle(|| node.has(&ninth));
 }
+
+/// The node works on without its file, and says why.
+#[test]
+fn a_lost_file_costs_no_payment() {
+    let blocks = TestNode::new("file-miner").grow(&owner(), 731);
+    let rival = TestNode::new("file-rival");
+    for block in &blocks[..730] {
+        assert_eq!(rival.submit(block), "active");
+    }
+    let rivals = rival.grow(&[9; 32], 2);
+    let node = Peer::new(&Time::new(), "file", &blocks, &[]);
+    let place = node.dir.join("place");
+    std::fs::create_dir(&place).unwrap();
+    let failure = || {
+        let mempool = node.waiting.mempool.lock().unwrap();
+        mempool.save_failure().map(str::to_string)
+    };
+    let mut mempool = node.waiting.mempool.lock().unwrap();
+    mempool.keep_in(place.join("waiting")).unwrap();
+    drop(mempool);
+    let tx = spend(&[coins(&blocks)[0]], FEE, 1, SOUND);
+    assert_eq!(node.pay(&tx), Ok(()));
+    assert_eq!(failure(), None);
+    // After a reorganization the node writes the file anew, and here it cannot.
+    std::fs::remove_dir_all(&place).unwrap();
+    for block in &rivals {
+        node.service.add_block(block).unwrap();
+    }
+    let reason = failure().unwrap();
+    assert!(reason.contains("No such file"), "{reason}");
+    assert!(node.has(&tx));
+    let more = spend(&[coins(&blocks)[1]], FEE, 1, SOUND);
+    assert_eq!(node.pay(&more), Ok(()));
+}
