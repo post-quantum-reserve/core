@@ -257,7 +257,25 @@ impl Raw {
     }
 
     fn with_flags(node: &Peer, flags: u8) -> Self {
-        let socket = TcpStream::connect(node.address).unwrap();
+        Raw::open(TcpStream::connect(node.address).unwrap(), flags)
+    }
+
+    /// The next connection that the node opens, to any of these addresses.
+    fn accept_one(sockets: &[TcpListener]) -> Self {
+        for _ in 0..2_000 {
+            for listener in sockets {
+                listener.set_nonblocking(true).unwrap();
+                if let Ok((socket, _)) = listener.accept() {
+                    socket.set_nonblocking(false).unwrap();
+                    return Raw::open(socket, WANTS_TRANSACTIONS);
+                }
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("the node does not connect");
+    }
+
+    fn open(socket: TcpStream, flags: u8) -> Self {
         socket
             .set_read_timeout(Some(Duration::from_secs(20)))
             .unwrap();
@@ -298,15 +316,7 @@ impl Raw {
     /// The next message about transactions, or the answer to a ping. `None` once the node has closed the connection.
     fn next(&mut self) -> Option<Message> {
         loop {
-            let mut head = [0; HEADER_BYTES];
-            if let Err(e) = self.0.read_exact(&mut head) {
-                assert!(e.kind() != std::io::ErrorKind::WouldBlock, "nothing comes");
-                return None;
-            }
-            let header = FrameHeader::parse(&head, magic(&GENESIS_ID)).unwrap();
-            let mut payload = vec![0; header.length as usize];
-            self.0.read_exact(&mut payload).unwrap();
-            match Message::decode(header.kind().unwrap(), &payload, &sha3).unwrap() {
+            match self.message()? {
                 Message::GetHeaders(request) => self.send(&Message::Headers(Headers {
                     request_id: request.request_id,
                     headers: Vec::new(),
@@ -321,6 +331,18 @@ impl Raw {
                 _ => {}
             }
         }
+    }
+
+    fn message(&mut self) -> Option<Message> {
+        let mut head = [0; HEADER_BYTES];
+        if let Err(e) = self.0.read_exact(&mut head) {
+            assert!(e.kind() != std::io::ErrorKind::WouldBlock, "nothing comes");
+            return None;
+        }
+        let header = FrameHeader::parse(&head, magic(&GENESIS_ID)).unwrap();
+        let mut payload = vec![0; header.length as usize];
+        self.0.read_exact(&mut payload).unwrap();
+        Some(Message::decode(header.kind().unwrap(), &payload, &sha3).unwrap())
     }
 
     fn offer(&mut self, tx: &Transaction, time: &Time, node: &Peer) {
@@ -561,4 +583,77 @@ fn payments_for_later_blocks() {
     assert!(!node.has(&early));
     node.service.add_block(&blocks[730]).unwrap();
     settle(|| node.has(&early));
+}
+
+/// A node that lacks the last two blocks, a peer that it asks about that on a temporary connection
+/// (`docs/p2p-wire.md` §10.1), and a full peer that hides them.
+fn check(time: &Time, name: &str, blocks: &[Vec<u8>]) -> (Peer, Raw, Raw) {
+    let sockets = [(); 2].map(|()| TcpListener::bind("127.0.0.1:0").unwrap());
+    let seeds = sockets.each_ref().map(|s| s.local_addr().unwrap());
+    let (known, hidden) = blocks.split_at(blocks.len() - 2);
+    let node = Peer::new(time, name, known, &seeds);
+    // Answers the first request. Only a full peer gets a `getaddr` before.
+    let dialled = |headers: &[Vec<u8>]| {
+        node.service.network().tick();
+        let mut peer = Raw::accept_one(&sockets);
+        let mut is_full = false;
+        let request_id = loop {
+            match peer.message().unwrap() {
+                Message::GetHeaders(request) => break request.request_id,
+                message => is_full |= message == Message::GetAddr,
+            }
+        };
+        let headers = headers.iter().map(|b| Block::decode(b).unwrap().header);
+        peer.send(&Message::Headers(Headers {
+            request_id,
+            headers: headers.collect(),
+        }));
+        assert_eq!(peer.heard(), []);
+        (peer, is_full)
+    };
+    let (mut hides, is_full) = dialled(&[]);
+    assert!(is_full);
+    // A frame that is under way would be late after such a leap.
+    settle(|| node.service.network().moving() == (0, 0));
+    time.0.fetch_add(32 * 60 * 1_000_000_000, Ordering::SeqCst);
+    let (temporary, is_full) = dialled(hidden);
+    assert!(!is_full);
+    time.pass(&[&node], 1);
+    assert_eq!(hides.heard(), []);
+    assert_eq!(node.service.network().connections(), 2);
+    (node, temporary, hides)
+}
+
+/// Peers that hide blocks must not notice a check, or they would pass the blocks on just in time. So
+/// they do not hear of a payment that only the temporary peer has, and it does not hear of one that
+/// they may have made for this node alone.
+#[test]
+fn payments_do_not_show_a_check() {
+    let blocks = TestNode::new("check-miner").grow(&owner(), 730);
+    let coin = coins(&blocks);
+    let time = Time::new();
+    let (node, mut temporary, mut hides) = check(&time, "check", &blocks);
+    let [theirs, ours] = [0, 1].map(|n| spend(&[coin[n]], FEE, 1, SOUND));
+    temporary.send(&Message::TxInv(ids(&[&theirs])));
+    assert_eq!(temporary.heard(), []);
+    hides.offer(&ours, &time, &node);
+    // The check takes 2 minutes and 5 seconds for each of the two blocks.
+    for _ in 0..100 {
+        time.pass(&[&node], 1);
+        assert_eq!(temporary.heard(), []);
+        assert_eq!(hides.heard(), []);
+    }
+    assert!(node.has(&ours));
+    // Then the temporary peer becomes a full one, and is asked for what it has announced.
+    time.pass(&[&node], 30);
+    let request = Message::GetTx(ids(&[&theirs]));
+    assert_eq!(temporary.next(), Some(request));
+    temporary.send(&Message::Tx(theirs.clone()));
+    let mut heard = Vec::new();
+    for _ in 0..90 {
+        assert_eq!(temporary.heard(), []);
+        time.pass(&[&node], 1);
+        heard.extend(hides.heard());
+    }
+    assert_eq!(heard, [Message::TxInv(ids(&[&theirs]))]);
 }

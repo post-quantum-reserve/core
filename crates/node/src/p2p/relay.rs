@@ -78,6 +78,9 @@ pub struct NewPeer {
     pub takes: bool,
     /// This node has asked it to announce transactions.
     pub gives: bool,
+    /// The peer shows whether others hide blocks (`docs/p2p-wire.md` §10.1). The others must not
+    /// notice, so no transaction passes in either direction before [`Relay::keep`].
+    pub is_temporary: bool,
     /// Shared by all inbound connections of one address.
     pub budgets: Arc<Mutex<Budgets>>,
 }
@@ -219,6 +222,8 @@ struct Peer {
     sender: Sender,
     takes: bool,
     gives: bool,
+    /// What `takes` and `gives` become once the peer is not a temporary one any more.
+    after_keep: Option<(bool, bool)>,
     /// What it has announced and was not asked for, in that order.
     offers: BTreeMap<u64, Hash32>,
     /// What it was asked for, with the place that it had in `offers`.
@@ -377,8 +382,9 @@ impl Relay {
                 owner,
                 budgets: new.budgets,
             },
-            takes: new.takes,
-            gives: new.gives,
+            takes: new.takes && !new.is_temporary,
+            gives: new.gives && !new.is_temporary,
+            after_keep: new.is_temporary.then_some((new.takes, new.gives)),
             offers: BTreeMap::new(),
             asked: HashMap::new(),
             known: Ids::new(MAX_KNOWN),
@@ -390,6 +396,20 @@ impl Relay {
             told: None,
         };
         self.peers.insert(new.id, peer);
+    }
+
+    /// A temporary peer has become a full one. What it has announced until now, it will not announce
+    /// again.
+    pub fn keep(&mut self, id: PeerId, pool: &Pool, now: Now) {
+        let Some(peer) = self.peers.get_mut(&id) else {
+            return;
+        };
+        let Some((takes, gives)) = peer.after_keep.take() else {
+            return;
+        };
+        (peer.takes, peer.gives) = (takes, gives);
+        let wtxids: Vec<_> = peer.known.order.iter().copied().collect();
+        self.announced(id, &wtxids, pool, now);
     }
 
     /// The connection has ended. What the peer still owes stays charged to its address, and what it
@@ -819,6 +839,13 @@ impl Relay {
             if self.orphans.len() <= MAX_ORPHANS && bytes <= ORPHAN_BYTES {
                 return;
             }
+            if bytes <= ORPHAN_BYTES {
+                // There are too many, so their number counts and not their size.
+                held.clear();
+                for Orphan { check, .. } in &self.orphans {
+                    *held.entry(check.sender.owner).or_default() += 1;
+                }
+            }
             let owners = self.orphans.iter().map(|o| o.check.sender.owner);
             let most = owners.max_by_key(|owner| held.get(owner));
             let is_theirs = |o: &Orphan| Some(o.check.sender.owner) == most;
@@ -972,27 +999,43 @@ impl Peer {
     }
 
     /// Takes one message from the front of the queue, without what has left the mempool, what the
-    /// peer knows, and what it has no use for: a transaction below its filter, or one whose parent it
-    /// does not know. One message at a time, so that [`Relay::unsent`] can put it back in its place.
+    /// peer knows, and what is below its filter. One message at a time, so that [`Relay::unsent`] can
+    /// put it back in its place.
     fn take_announcements(&mut self, pool: &Pool) -> Vec<Hash32> {
         let mut chosen = Vec::new();
-        while chosen.len() < MAX_TXINV_IDS {
-            let Some(wtxid) = self.queue.pop_front() else {
-                break;
-            };
-            let Some(payment) = pool.by_wtxid(&wtxid) else {
-                continue;
-            };
-            let knows_parents = waiting_parents(pool, payment).all(|id| self.known.contains(&id));
-            if !self.known.contains(&wtxid)
-                && knows_parents
-                && pool.reaches(&payment.txid, self.filter)
-            {
-                self.known.insert(wtxid, Known::Announced);
-                chosen.push(wtxid);
+        while let Some(wtxid) = self.queue.front() {
+            let mut family = Vec::new();
+            if self.with_parents(pool, wtxid, &mut family) {
+                if chosen.len() + family.len() > MAX_TXINV_IDS {
+                    break;
+                }
+                for wtxid in family {
+                    self.known.insert(wtxid, Known::Announced);
+                    chosen.push(wtxid);
+                }
             }
+            self.queue.pop_front();
         }
         chosen
+    }
+
+    /// Adds a transaction to `found` unless the peer knows it, and before it each waiting parent that
+    /// the peer may not know: it came later than the parent, or C17 has pushed out the note. Without
+    /// the parent it could not use the child, and it cannot ask for it. `false` if one of them has
+    /// left the mempool or is below the filter.
+    fn with_parents(&self, pool: &Pool, wtxid: &Hash32, found: &mut Vec<Hash32>) -> bool {
+        if self.known.contains(wtxid) || found.contains(wtxid) {
+            return true;
+        }
+        let payment = pool.by_wtxid(wtxid);
+        let Some(payment) = payment.filter(|tx| pool.reaches(&tx.txid, self.filter)) else {
+            return false;
+        };
+        if !waiting_parents(pool, payment).all(|id| self.with_parents(pool, &id, found)) {
+            return false;
+        }
+        found.push(*wtxid);
+        true
     }
 
     /// Puts what a higher filter has held back into the queue, and what depends on it. That can

@@ -1094,6 +1094,7 @@ impl<R: HeaderRules> Joined<R> {
         let result = self.finder().checked(check, arrived, self.now());
         if let Some(peer) = result.keep {
             network.keep(peer);
+            self.with_relay(|relay, pool, now| relay.keep(peer, pool, now));
             let _ = network.send(peer, &Message::GetAddr);
             let out = self.chains().headers.keep(peer, self.now());
             self.send(network, out);
@@ -1135,6 +1136,7 @@ impl<R: HeaderRules> Handler for Joined<R> {
             ip,
             takes: has_all && peer.hello.flags & WANTS_TRANSACTIONS != 0,
             gives: has_all,
+            is_temporary: kind == Some(Outbound::Temporary),
             budgets: peer.budgets.clone(),
         };
         self.with_relay(|relay, _, now| relay.connected(new, now));

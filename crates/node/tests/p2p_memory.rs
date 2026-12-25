@@ -257,6 +257,7 @@ fn lists_of_the_relay() {
                 ip: IpAddr::V4(Ipv4Addr::new(20, n as u8, 0, 1)),
                 takes: true,
                 gives: true,
+                is_temporary: false,
                 budgets: Arc::new(Mutex::new(Budgets::new(now.mono))),
             };
             relay.connected(new, now);
