@@ -191,9 +191,14 @@ class RequiredFamilyTests(unittest.TestCase):
         "muse": "via OpenRouter (meta/muse-ember-1.1), session gen-4e5f6a7b",
         "human": "(human)",
         "human2": "(human)",
+        "maintainer": "via Gemini app (Gemini 4 Carbon), session gemini-app-4e5f6a7b",
         "gemma": "via OpenRouter (google/gemma-3-27b-it), session gen-8c9d0e1f",
         "gpt-oss": "via Antigravity (GPT-OSS 120B), session agy-8c9d0e1f",
         "gpt-neox": "via OpenRouter (EleutherAI/gpt-neox-20b), session gen-2a3b4c5d",
+        "maintainer-deepseek": "via OpenRouter (deepseek/deepseek-v4.1-flash), session gen-9a8b7c6d",
+        "maintainer-gemma": "via Antigravity (Gemma 3 27B), session agy-9a8b7c6d",
+        "maintainer-gpt-oss": "via Antigravity (GPT-OSS 120B), session agy-5e4f3a2b",
+        "gpt4all": "via OpenRouter (GPT4All Falcon), session gen-6b7c8d9e",
         "glm": "via Codex CLI (GLM-5 in Codex CLI), session codex-8c9d0e1f",
     }
 
@@ -203,6 +208,8 @@ class RequiredFamilyTests(unittest.TestCase):
 
         class Reviewed(_FakeGitHub):
             def request(self, method, path, body=None):
+                if "/collaborators/r-maintainer" in path:
+                    return {"role_name": "maintain"}
                 data = super().request(method, path, body)
                 if "head" in data:
                     data["body"] = "Learning: none | Fixture.\n" + assisted_by
@@ -265,7 +272,7 @@ class RequiredFamilyTests(unittest.TestCase):
         self.assertEqual((blocked["state"], blocked["description"]), ("failure", "1 pass(es) on head request changes"))
 
     def test_other_models_of_the_two_families_do_not_replace_it(self) -> None:
-        for name in ("gemma", "gpt-oss", "gpt-neox", "glm"):
+        for name in ("gemma", "gpt-oss", "gpt-neox", "gpt4all", "glm"):
             with self.subTest(name=name):
                 result = self.count(self.CLAUDE, ("deepseek", name))
                 self.assertEqual(len(result["counted"]), 2)
@@ -277,9 +284,33 @@ class RequiredFamilyTests(unittest.TestCase):
     def test_names_that_codex_and_gemini_passes_use(self) -> None:
         for name in ("GPT-6", "GPT-6.2 Sol", "gpt-6-codex", "openai/gpt-6", "GPT, version not shown", "ChatGPT 6 Pro",
                      "Codex", "Codex GitHub App", "Gemini 4 Carbon", "Gemini, version not shown",
-                     "google/gemini-3.1-pro-preview", "Google Gemini 3 Pro"):
+                     "google/gemini-3.1-pro-preview", "Google Gemini 3 Pro", "`gpt-6.2-sol`, `high` reasoning effort",
+                     "**Gemini 3 Pro**", "OpenAI: GPT-6", "GPT\u20116", "GPT-4o",
+                     "gpt-4o-mini", "models/gemini-2.5-pro", "vertex_ai/gemini-3.1-pro", "openrouter/openai/gpt-6"):
             with self.subTest(name=name):
                 self.assertTrue(check_review_passes.REQUIRED_MODEL.match(name))
+
+    def test_a_maintainers_open_model_pass_does_not_hide_the_required_one(self) -> None:
+        """Gemini and DeepSeek on #678: a choice of passes that meets every rule must be found."""
+        gate = ("scripts/public_api.py",)
+        for reviewers, codex_app in ((("maintainer-deepseek", "maintainer-gemma", "gemini"), False),
+                                     (("maintainer-deepseek", "maintainer-gpt-oss"), True),
+                                     # The Codex pass must stand for OpenAI and the maintainer's Gemma for Google.
+                                     (("maintainer-gpt-oss", "maintainer-gemma", "gemini", "codex"), False)):
+            with self.subTest(reviewers=reviewers):
+                result = self.count(self.CLAUDE, reviewers, files=gate, codex_app=codex_app)
+                self.assertEqual(result["state"], "success", result["description"])
+        # No valid choice: the maintainer's only pass and the only Gemini pass are of one family.
+        result = self.count(self.CLAUDE, ("maintainer-gemma", "gemini", "deepseek"), files=gate)
+        self.assertEqual((result["state"], result["description"]),
+                         ("failure", f"No counted Codex or Gemini pass on head {HEAD_SHA[:7]}"))
+
+    def test_the_maintainers_pass_stands_for_its_family(self) -> None:
+        """On a gate file, the maintainer's Gemini pass counts, whichever of two came first."""
+        for reviewers in (("gemini", "maintainer", "deepseek"), ("maintainer", "gemini", "deepseek")):
+            with self.subTest(reviewers=reviewers):
+                result = self.count(self.CLAUDE, reviewers, files=("scripts/public_api.py",))
+                self.assertEqual(result["state"], "success", result["description"])
 
     def test_no_exemption_when_both_families_helped_write_it(self) -> None:
         result = self.count(self.GEMINI + "\n" + self.GPT, ("deepseek", "muse", "gemini", "codex"))
