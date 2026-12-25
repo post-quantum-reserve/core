@@ -436,6 +436,24 @@ class TestHoppingDynamics(unittest.TestCase):
         res = hs.run_scenario(spec, base_seed=8001, num_runs=3)
         self.assertAlmostEqual(res.slow_time_share_pct.mean, 44.15, delta=3.0)
 
+    def test_steady_miners_collect_the_emission_over_difficulty(self) -> None:
+        # A unit of work earns 1 / D. Alone from D = 1, steady miners collect the whole plan. With
+        # a 10x group that joins below 5 / 1.05 and leaves above 5, D stays near 4.9 and they
+        # collect 1 / 4.9 = 20.4% of it (30 days, so about 1 point of start-up and noise).
+        alone = hs.run_scenario(self._spec(), base_seed=9001, num_runs=3)
+        group = hs.run_scenario(
+            self._spec(
+                initial_difficulty_mult=Fraction(5),
+                parity_difficulty_mult=Fraction(5),
+                switching_size_mult=Fraction(10),
+            ),
+            base_seed=9001,
+            num_runs=3,
+        )
+        for res, share in ((alone, 100.0), (group, 20.4)):
+            got = [100 * run.steady_atoms / run.planned_issued_atoms for run in res.runs]
+            self.assertAlmostEqual(sum(got) / len(got), share, delta=2.0)
+
 
 class TestReportWiring(unittest.TestCase):
     """The printed rows use the inputs that their labels and issue #481 name."""
@@ -465,6 +483,46 @@ class TestReportWiring(unittest.TestCase):
         )
         for rows in suite.values():
             self.assertEqual({r.horizon_days for r in rows}, {90})
+            self.assertEqual({r.join_margin for r in rows}, {Fraction(1, 20)})
+        # The labels say "1 h delay", "day 30" and "day 10..11"; the headings say 2 days.
+        day = 86_400
+        price_rows, visitor_rows = suite["shocks_2d"][:6], suite["shocks_2d"][6:]
+        self.assertEqual({r.reaction_delay_secs for r in price_rows + suite["parity_2d"]}, {3_600})
+        self.assertEqual({r.half_life_secs for r in suite["shocks_2d"] + suite["parity_2d"]}, {2 * day})
+        self.assertEqual({r.price_jump_at_secs for r in price_rows}, {30 * day})
+        self.assertEqual({(r.visitor_start_secs, r.visitor_end_secs) for r in visitor_rows}, {(10 * day, 11 * day)})
+
+    def test_report_prints_each_table_under_its_heading(self) -> None:
+        results = {
+            name: [hs.run_scenario(replace(row, label=f"{name} row"), 1, 1) for row in rows[:1]]
+            for name, rows in hs.build_full_suite(horizon_days=1).items()
+        }
+        manifest = hs.build_assumptions_manifest(
+            horizon_days=1,
+            num_runs=1,
+            base_seed=1,
+            anchor_target=1 << 200,
+            parity_difficulty=Fraction(3, 2),
+            join_margin=Fraction(1, 20),
+        )
+        sections = hs.render_full_markdown_report(manifest, results).split("\n## ")
+        self.assertEqual(
+            [
+                (part.split(" ", 1)[0], line.split(" ")[1])
+                for part in sections
+                for line in part.splitlines()
+                if " row | " in line
+            ],
+            [
+                ("1.", "hand_checks"),
+                ("2.", "main_2d"),
+                ("3.", "shocks_2d"),
+                ("4.", "half_life_3600"),
+                ("4.", "half_life_43200"),
+                ("4.", "half_life_345600"),
+                ("5.", "parity_2d"),
+            ],
+        )
 
     def test_table_columns_hold_the_metric_of_their_header(self) -> None:
         self.assertEqual(hs._spread([1.0, 2.0, 6.0]), hs.MetricSpread(3.0, 1.0, 6.0))
