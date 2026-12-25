@@ -1,10 +1,13 @@
 /-
 Export the constants declared in the given modules, with everything they depend on, for
-`lake check --from-export` (#83). Used by scripts/lean_check.py:
-lake env lean --run ../../scripts/lean_export.lean [--theorems-only] -- A/B C ... > export.ndjson
+`lake check --from-export` (#83). Used by scripts/lean_check.py, with the toolchain's library
+first in LEAN_PATH (`lake env` puts the package's .lake first, where a proof file could have
+written its own LeanExport):
+lean --run scripts/lean_export.lean [--theorems-only] -- A/B C ... > export.ndjson
 Modules are given as `/`-separated name components (the module's path without `.lean`), so
 a component holding a dot, such as `«A.B»`, stays one component.
-Unlike `lake check`, this leaves out the unused rest of the imported prelude and `Std`.
+Every constant of the `require`d packages they load is exported too, but unlike `lake check`,
+this leaves out the unused rest of the imported prelude and `Std`.
 `--theorems-only` (for lean_exe roots) exports only the modules' proofs (theorems, axioms,
 and definitions or opaques whose type is a proposition) with their dependencies, and prints
 nothing when there are none.
@@ -92,7 +95,9 @@ def main (args : List String) : IO Unit := do
     if (ci.isUnsafe || isExtern env n || (Compiler.getImplementedBy? env n).isSome)
         && !generatedCtorIdx env n then
       throw <| IO.userError s!"lean_export: {n} is unsafe, @[extern] or @[implemented_by]"
-    unless mods.contains modName do continue
+    -- A required package has its own replay, but of another build. The files here can hold a
+    -- theorem that this package's proof files wrote there, so the library export covers them too.
+    if thmsOnly && !mods.contains modName then continue
     -- a proof is a theorem, an axiom, or a definition or opaque whose type is a Prop
     let proof ← if ci matches .thmInfo _ | .axiomInfo _ then pure true
       else if ci matches .defnInfo _ | .opaqueInfo _ then isPropType env ci.type

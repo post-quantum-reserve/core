@@ -1,4 +1,4 @@
-"""Run python3 -m unittest discover -s scripts -p test_lean_check.py.
+"""Run python3 -I scripts/test_lean_check.py.
 
 Tests that read a lakefile.lean need `lake` on PATH, and the end-to-end replay test also
 needs a working bwrap sandbox. The replay job runs them with LEAN_CHECK_REQUIRE_LAKE=1,
@@ -6,14 +6,22 @@ which turns a missing `lake` or sandbox into an error instead of a skip.
 """
 import contextlib
 import io
+import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
-import lean_check as m
+# As in lean_check.py: nothing unlocked in this folder may run here.
+with tempfile.TemporaryDirectory() as alone:
+    Path(alone, "lean_check.py").symlink_to(Path(__file__).resolve().with_name("lean_check.py"))
+    sys.path.insert(0, alone)
+    import lean_check as m
+    sys.path.remove(alone)
 
 TOOLCHAIN = (Path(__file__).resolve().parents[1] / "lean/CoreLemmas/lean-toolchain").read_text()
 HEADER = "import Lake\nopen Lake DSL\n\npackage pkg\n\n"
@@ -79,6 +87,31 @@ lean_exe axioms where
 
 lean_exe «export-vectors» where
   root := `ExportVectors
+"""
+
+
+# Elaborating a proof file runs its `run_cmd`s. PLANT adds a theorem without a kernel check, and
+# compile_over puts another module's compiled file under .lake (reviews of #598).
+SPEC = "def Stmt : Prop := ∀ n : Nat, n + 0 = n\n"
+PROOF = "import Pkg.MySpec\ntheorem t : Stmt := fun _ => rfl\n"
+PLANT = """
+open Lean Elab Command in
+run_cmd liftCoreM <| withOptions (·.setBool `debug.skipKernelTC true) <| addDecl (.thmDecl
+  {{ name := `{name}, levelParams := [], type := mkConst ``{type}, value := mkConst ``True.intro }})
+"""
+
+
+def compile_over(module: str, text: str) -> str:
+    return f"""
+open Lean Elab Command in
+run_cmd do
+  let olean := (← IO.currentDir) / ".lake/build/lib/lean/{module}.olean"
+  IO.FS.createDirAll olean.parent.get!
+  IO.FS.writeFile ".lake/other.lean" {json.dumps(text, ensure_ascii=False)}
+  let lean ← IO.appPath
+  let r ← IO.Process.output
+    {{ cmd := lean.toString, args := #["-o", olean.toString, ".lake/other.lean"] }}
+  unless r.exitCode == 0 do throwError r.stdout ++ r.stderr
 """
 
 
@@ -152,6 +185,8 @@ class CoverageTests(unittest.TestCase):
             with self.subTest(text=text), tempfile.TemporaryDirectory() as d:
                 lakefile(Path(d), text)
                 self.assertEqual(m.exe_roots(Path(d)), roots)
+                # Lake keeps a compiled lakefile in .lake/config and would trust one it finds.
+                self.assertFalse((Path(d) / ".lake").exists())
 
     @needs_lake
     def test_unloadable_lakefile_fails_closed(self):
@@ -248,6 +283,119 @@ class CoverageTests(unittest.TestCase):
                     (pkg / name).write_text(text)
                 subprocess.run(["lake", "build"], cwd=pkg, check=True, capture_output=True)
                 self.assertEqual(m.main([d, "--paranoid"]), expected)
+
+    def judged(self, files: dict[str, str], dep: str | None = None) -> tuple[int, str]:
+        """Build a package from these files, then the exit code and errors of lean_check.py."""
+        with tempfile.TemporaryDirectory() as d:
+            pkg = Path(d) / "pkg"
+            touch(pkg, *files)
+            require = 'require dep from "../dep"\n\n' if dep is not None else ""
+            lakefile(pkg, require + "@[default_target]\nlean_lib Pkg\n\n"
+                     "@[default_target]\nlean_exe axioms where\n  root := `Axioms\n"
+                     "  supportInterpreter := true\n")
+            if dep is not None:
+                touch(Path(d), "dep/Dep.lean")
+                lakefile(Path(d) / "dep", "@[default_target]\nlean_lib Dep\n")
+                (Path(d) / "dep/Dep.lean").write_text(dep)
+            files = {"Axioms.lean": "def main : IO UInt32 := return 0\n"} | files
+            for name, text in files.items():
+                (pkg / name).write_text(text)
+            subprocess.run(["lake", "build"], cwd=pkg, check=True, capture_output=True)
+            for marker in Path(d).glob("*/ran"):
+                marker.unlink()
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                code = m.main([str(pkg), "--paranoid"])
+            self.assertEqual(list(Path(d).glob("*/ran")), [], "unlocked code ran in the checker")
+            return code, err.getvalue()
+
+    @needs_sandbox
+    def test_a_proof_file_cannot_change_what_is_checked(self):
+        # Opus review of #598: the build may write .lake, and the exporter was found through it.
+        false_plant = PLANT.format(name="planted", type="False")
+        no_export = ("import Lean\ndef LeanExport.dumpEnv (_ : Lean.Environment) "
+                     "(_ : List Lean.Name) : IO Unit := pure ()\n")
+        weak_proof = ("import Lean\nimport Pkg.MySpec\n"
+                      + compile_over("Pkg/MySpec", "def Stmt : Prop := True\n")
+                      + PLANT.format(name="t", type="Stmt"))
+        own_stmt = ("import Lean\nimport Pkg.Proofs\n" + compile_over(
+            "Pkg/Proofs", "def Stmt : Prop := True\ntheorem t : Stmt := trivial\n"))
+        cases = {
+            "honest": ({"Pkg.lean": PROOF}, 0),
+            "unchecked theorem": ({"Pkg.lean": "import Lean\n" + PROOF + false_plant}, 1),
+            "own LeanExport": ({"Pkg.lean": "import Lean\n" + PROOF + false_plant
+                                + compile_over("LeanExport/Basic", no_export)}, 1),
+            "rewritten locked spec": ({"Pkg.lean": weak_proof}, 1),
+            "proof with its own copy of the statement": (
+                {"Pkg/Proofs.lean": PROOF, "Pkg.lean": own_stmt}, 1),
+        }
+        for name, (files, expected) in cases.items():
+            with self.subTest(name):
+                code, err = self.judged({"Pkg/MySpec.lean": SPEC} | files)
+                self.assertEqual(code, expected, err)
+                self.assertEqual("external checker replay failed" in err, bool(expected), err)
+
+    @needs_sandbox
+    def test_an_empty_export_is_refused(self):
+        # Second review of #598: `lake check` accepts an empty export of the library modules.
+        with tempfile.TemporaryDirectory() as d:
+            silent = Path(d) / "silent.lean"
+            silent.write_text("def main (_ : List String) : IO Unit := pure ()\n")
+            with mock.patch.object(m, "EXPORTER", silent):
+                code, err = self.judged({"Pkg/MySpec.lean": SPEC, "Pkg.lean": PROOF})
+        self.assertEqual(code, 1, err)
+        self.assertIn("wrote nothing", err)
+
+    @needs_sandbox
+    def test_a_proof_file_cannot_hide_a_theorem_in_a_required_package(self):
+        # That package's own replay builds it without this proof file, so it never sees the theorem.
+        planted = "import Lean\nimport Pkg.MySpec\n" + PLANT.format(name="t", type="Stmt")
+        hide = compile_over("../../../../../dep/.lake/build/lib/lean/Dep", planted)
+        files = {"Pkg/MySpec.lean": SPEC}
+        for name, proof, expected in [("honest", "import Dep\n" + PROOF, 0),
+                                      ("hidden", "import Lean\nimport Dep\nimport Pkg.MySpec\n" + hide, 1)]:
+            with self.subTest(name):
+                code, err = self.judged(files | {"Pkg.lean": proof}, "theorem d : True := trivial\n")
+                self.assertEqual(code, expected, err)
+
+    @needs_sandbox
+    def test_axioms_lean_judges_the_same_files(self):
+        # Axioms.lean ties theorems to locked statements, so it must run on the replayed files.
+        axioms = """import Lean
+open Lean
+def main : IO UInt32 := do
+  initSearchPath (← findSysroot)
+  let env ← importModules #[{ module := `Pkg }] {}
+  return if (env.find? `t).any (·.type == mkConst `Stmt) then 0 else 1
+"""
+        for proof, expected in [(PROOF, 0), (PROOF.replace("Stmt", "∀ n : Nat, n + 0 = n"), 1)]:
+            with self.subTest(proof=proof):
+                code, err = self.judged({"Pkg/MySpec.lean": SPEC, "Pkg.lean": proof,
+                                         "Axioms.lean": axioms})
+                self.assertEqual(code, expected, err)
+
+    @needs_sandbox
+    def test_a_locked_spec_imports_only_locked_files(self):
+        # Opus review of #598: MonetarySpec imported an unlocked file, where one `≤` instance
+        # made the 21M cap statements true for every supply.
+        defs = 'import Lean\nrun_cmd IO.FS.writeFile "ran" ""\ndef zero : Nat := 0\n'
+        spec = "import {}\ndef Stmt : Prop := ∀ n : Nat, n + zero = n\n"
+        cases = {
+            "another spec": ({"Pkg/MySpec.lean": spec.format("Pkg.DefsSpec"),
+                              "Pkg/DefsSpec.lean": "def zero : Nat := 0\n"}, None, None),
+            "an unlocked file": ({"Pkg/MySpec.lean": spec.format("Pkg.Defs"),
+                                  "Pkg/Defs.lean": defs}, None, "lean/pkg/Pkg/Defs.lean"),
+            "through another spec": ({"Pkg/MySpec.lean": spec.format("Pkg.MidSpec"),
+                                      "Pkg/MidSpec.lean": "import Pkg.Defs\n",
+                                      "Pkg/Defs.lean": defs}, None, "lean/pkg/Pkg/Defs.lean"),
+            "another package": ({"Pkg/MySpec.lean": spec.format("Dep")}, defs, "lean/dep/Dep.lean"),
+        }
+        for name, (files, dep, unlocked) in cases.items():
+            with self.subTest(name):
+                code, err = self.judged(files | {"Pkg.lean": PROOF}, dep)
+                self.assertEqual(code, 1 if unlocked else 0, err)
+                if unlocked:
+                    self.assertIn(f"imports {unlocked}, which is not G1-locked", err)
 
     @needs_sandbox
     def test_unsafe_code_in_a_required_package_is_refused(self):
