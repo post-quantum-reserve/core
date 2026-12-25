@@ -485,6 +485,8 @@ class CheckReviewPassesCategoryTests(unittest.TestCase):
         newly_covered_cases = {
             "claude_bridge": "CLAUDE.md",
             "lessons_doc": "LESSONS.md",
+            "security_policy": "SECURITY.md",
+            "mining_pledge": "docs/mining-fairness.md",
             "agents_skill": ".agents/skills/cross-model-review/SKILL.md",
             "claude_skill_mirror": ".claude/skills/cross-model-review",
             "lesson_entry": "lessons/entries/L001.json",

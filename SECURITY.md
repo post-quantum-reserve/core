@@ -59,7 +59,7 @@ These rules apply to every tester, and are written so an agent can follow them w
 - Submit a change, dependency or text meant to plant a flaw or to mislead our reviewers or their AI agents.
 - Spend coins that are not yours, or try to, on any live network, including Bitcoin. Prove it on your own private copy of the chain instead. During a red-team window, its terms may allow this with test coins.
 - Use a flaw to harm anyone, sell it, or ask for payment to keep quiet. Until the wait described below ends, do not pass on a flaw that should be reported privately, except to the affected project or to people who help you report it.
-- Use or share a leaked key or password, or keep or share other people's data beyond what a private report needs.
+- Use a leaked key or password, share one outside a private report, or keep or share other people's data beyond what a private report needs.
 - Publish details of, or attack code for, a flaw that should be reported privately, before we publish its details ([above](#what-happens-to-a-private-report)). The wait also ends if we tell you it is not a flaw, or once the affected project publishes the details.
 - Have an AI agent develop new attacks on widely used cryptography, such as SHA-2, SHA-3, SLH-DSA or Bitcoin's ECDSA and Schnorr signatures, or on the problems they rest on ([`AGENTS.md`](./AGENTS.md) §3 item 6). Testing how this project uses them is allowed.
 - Open more than one Issue, or more than one PR, per finding, or open a public Issue or PR for a finding without a reproducer.
