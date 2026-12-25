@@ -14,7 +14,7 @@ Operationalizes [`REVIEW.md`](../../../REVIEW.md) and [`AGENTS.md`](../../../AGE
 ## 1. Independence & Live Target Check
 
 1. Confirm automated CI gates (`G0`–`G3` and `Validate Core Docs, RFCs & Agent Manifests` in `gh pr checks <NUM>`) pass before starting (`INCENTIVES.md` §1.4). Do **not** skip a PR merely because `AGENTS 1.7: Review Passes` is red (`0/2` or `1/2` passes before review completion is expected).
-2. Verify reviewer eligibility under [`AGENTS.md`](../../../AGENTS.md) §1.7 and [`REVIEW.md`](../../../REVIEW.md) §2.3: human passes must be non-author; AI passes require a fresh session whose model family did not help write the PR (`Assisted-by:` / `Co-Authored-By:`), with at most one counted pass per model family on that head SHA (maintainers may run eligible fresh-session AI passes on their own PRs). Check existing PR comments first to avoid duplicate findings.
+2. Verify reviewer eligibility under [`AGENTS.md`](../../../AGENTS.md) §1.7 and [`REVIEW.md`](../../../REVIEW.md) §2.3: human passes must be non-author; AI passes require a fresh session whose model family did not help write the PR (`Assisted-by:` / `Co-Authored-By:`), with at most one counted pass per model family on that head SHA, and one counted pass from Codex or Gemini (maintainers may run eligible fresh-session AI passes on their own PRs). Check existing PR comments first to avoid duplicate findings.
 
 ## 2. Untrusted-PR Safety Boundary (`REVIEW.md` §2.2)
 
