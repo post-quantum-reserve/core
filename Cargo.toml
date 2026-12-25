@@ -6,6 +6,10 @@ members = [
     "crates/crypto-diff",
     "crates/adversary-sim",
     "crates/node",
+    "crates/node-rpc",
+    "crates/devnet",
+    "crates/wallet",
+    "crates/wallet-online",
     "crates/aegis-check",
     "crates/aegis-chain",
     "crates/aegis-qr",
@@ -63,4 +67,12 @@ opt-level = 3
 
 # The crash tests of crates/node open thousands of small databases.
 [profile.dev.package.redb]
+opt-level = 3
+
+# Key generation and signing run in the crate that names the parameter set.
+[profile.dev.package.wallet]
+opt-level = 3
+
+# The tests of crates/devnet pass hundreds of blocks through its hexadecimal text.
+[profile.dev.package.node-rpc]
 opt-level = 3

@@ -1,4 +1,5 @@
-//! Reader for `vectors/codec_vectors.json`, shared with `crates/crypto-diff/tests/codec_digests.rs`.
+//! Reader for `vectors/codec_vectors.json`, shared with `crates/crypto-diff/tests/codec_digests.rs`,
+//! and for `vectors/spend_vectors.json`.
 //!
 //! Integers are JSON strings there. Byte strings are hex tokens joined by `.`, and `<hex>*<n>`
 //! repeats a token `n` times.
@@ -15,8 +16,12 @@ pub enum Json {
 
 impl Json {
     pub fn vectors() -> Json {
+        Json::parse(VECTORS)
+    }
+
+    pub fn parse(text: &'static str) -> Json {
         let mut p = Parser {
-            rest: VECTORS.as_bytes(),
+            rest: text.as_bytes(),
         };
         let value = p.value();
         p.space();

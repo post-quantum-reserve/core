@@ -1,10 +1,16 @@
-//! A simulated disk that can lose power, or fail, at any single operation.
+//! A simulated disk that can lose power, or fail, at any single operation, and an index that can fail.
 #![allow(dead_code)] // each test binary uses a part
 
+use node::archive::Position;
 use node::error::StoreError;
 use node::fs::ArchiveFs;
+use node::index::{
+    BlockEntry, CoinChanges, IndexChange, IndexContents, IndexState, MemoryIndex, OutPoint,
+    UtxoIndex,
+};
 use node::redb_index::RedbIndex;
 use redb::{BackendError, StorageBackend};
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::io;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -455,5 +461,46 @@ impl StorageBackend for SimBackend {
 
     fn write(&self, offset: u64, data: &[u8]) -> Result<(), BackendError> {
         Ok(self.0.clone().write_at(self.1, offset, data)?)
+    }
+}
+
+/// A memory index that can fail one coin read or every commit, and counts its commits.
+#[derive(Debug, Default)]
+pub struct TestIndex {
+    pub inner: MemoryIndex,
+    pub reads_until_failure: Cell<Option<usize>>,
+    pub fail_commits: Cell<bool>,
+    pub commits: usize,
+}
+
+impl UtxoIndex for TestIndex {
+    fn state(&self) -> Result<Option<IndexState>, StoreError> {
+        self.inner.state()
+    }
+    fn blocks(&self) -> Result<Vec<BlockEntry>, StoreError> {
+        self.inner.blocks()
+    }
+    fn coin(&self, outpoint: &OutPoint) -> Result<Option<Vec<u8>>, StoreError> {
+        match self.reads_until_failure.get() {
+            Some(0) => {
+                self.reads_until_failure.set(None);
+                return Err(io::Error::other("injected read failure").into());
+            }
+            left => self.reads_until_failure.set(left.map(|n| n - 1)),
+        }
+        self.inner.coin(outpoint)
+    }
+    fn undo(&self, at: Position) -> Result<Option<CoinChanges>, StoreError> {
+        self.inner.undo(at)
+    }
+    fn commit(&mut self, change: IndexChange<'_>) -> Result<(), StoreError> {
+        if self.fail_commits.get() {
+            return Err(io::Error::other("injected commit failure").into());
+        }
+        self.commits += 1;
+        self.inner.commit(change)
+    }
+    fn contents(&self) -> Result<IndexContents, StoreError> {
+        self.inner.contents()
     }
 }

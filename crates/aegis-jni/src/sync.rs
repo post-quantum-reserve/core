@@ -158,10 +158,10 @@ impl Settings {
 }
 
 /// The header-chain network of an account. `testnet` is testnet4: testnet3
-/// has no header rules in `aegis-chain`. This debug build never syncs mainnet.
+/// has no header rules in `aegis-chain`. This build never syncs mainnet.
 fn chain_network(n: Network) -> R<aegis_chain::Network> {
     match n {
-        Network::Mainnet => Err("This debug build syncs test networks only.".into()),
+        Network::Mainnet => Err("This build syncs test networks only.".into()),
         Network::Testnet => Ok(aegis_chain::Network::Testnet4),
         Network::Signet => Ok(aegis_chain::Network::Signet),
         Network::Regtest => Ok(aegis_chain::Network::Regtest),

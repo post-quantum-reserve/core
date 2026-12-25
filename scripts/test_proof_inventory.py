@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import unittest
 
 import spec_manifest
@@ -40,6 +41,11 @@ def vector_files(header):
     files = [re.search(r"(?m)^    verified_vectors_file: (\S+)$", header)[1]]
     extra = re.search(r"(?m)^    extra_vector_files:\n((?:      - \S+\n)+)", header)
     return files + (re.findall(r"- (\S+)", extra[1]) if extra else [])
+
+
+def copy_lean_tree(tmp):
+    """Copy `lean/` without build output, so packages find their `../<package>` dependencies."""
+    return Path(shutil.copytree(ROOT / "lean", Path(tmp) / "lean", ignore=shutil.ignore_patterns(".lake")))
 
 
 class ProofInventoryTests(unittest.TestCase):
@@ -322,8 +328,7 @@ class ProofInventoryTests(unittest.TestCase):
             self.skipTest("lake not on PATH")
 
         with tempfile.TemporaryDirectory() as tmp:
-            dst_pkg = Path(tmp) / "consensus-rules"
-            shutil.copytree(ROOT / "lean/consensus-rules", dst_pkg, ignore=shutil.ignore_patterns(".lake"))
+            dst_pkg = copy_lean_tree(tmp) / "consensus-rules"
             proofs = dst_pkg / "ConsensusRules/AsertProofs.lean"
             original = proofs.read_text(encoding="utf-8")
             header = re.compile(r"(?m)^theorem\s+asert_time_monotone\s*:\s*AsertTimeMonotoneStmt\s*:=")
@@ -439,8 +444,7 @@ class ProofInventoryTests(unittest.TestCase):
             self.skipTest("lake not on PATH")
 
         with tempfile.TemporaryDirectory() as tmp:
-            pkg = Path(tmp) / "consensus-rules"
-            shutil.copytree(ROOT / "lean/consensus-rules", pkg, ignore=shutil.ignore_patterns(".lake"))
+            pkg = copy_lean_tree(tmp) / "consensus-rules"
 
             def audit():
                 build = subprocess.run([lake, "build"], cwd=pkg, capture_output=True, text=True, check=False)

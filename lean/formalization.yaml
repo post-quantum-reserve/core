@@ -693,16 +693,27 @@ packages:
     extra_vector_files:
       - vectors/chain_vectors.json
       - vectors/weight_vectors.json
+      - vectors/spend_vectors.json
     sparse_checkout_paths:
       - lean/consensus-rules
+      - lean/wire-codec
+      - lean/domain-merkle
+      - lean/monetary-invariants
+      - lean/CoreLemmas
     locked_spec_files:
       - lean/consensus-rules/ConsensusRules/AsertSpec.lean
       - lean/consensus-rules/ConsensusRules/ChainSpec.lean
       - lean/consensus-rules/ConsensusRules/WeightSpec.lean
+      - lean/consensus-rules/ConsensusRules/SpendSpec.lean
     editable_proof_files:
       - lean/consensus-rules/ConsensusRules/AsertProofs.lean
       - lean/consensus-rules/ConsensusRules/ChainProofs.lean
       - lean/consensus-rules/ConsensusRules/WeightProofs.lean
+      - lean/consensus-rules/ConsensusRules/WireBridge.lean
+      - lean/consensus-rules/ConsensusRules/SpendProofs.lean
+      - lean/consensus-rules/ConsensusRules/SpendVectors.lean
+      - lean/consensus-rules/ConsensusRules/SpendNonvacuity.lean
+      - lean/consensus-rules/ConsensusRules/SpendUnique.lean
     scopes:
       compact: "Unbounded Nat model of the wave2 v5.4 section 3.3 compact n_bits bijection. The core-types Rust mirror (#86) is sampled by vectors only."
       asert: "Unbounded Nat/Int model of asert_next_target_u256 (section 3.3.1). Agreement with 256-bit saturating Rust arithmetic is sampled by vectors only, for core-types (#86) and the non-consensus adversary-sim prototype."
@@ -713,6 +724,11 @@ packages:
       fork_choice: "Most-work choice among chains assumed valid and sharing genesis. Ties are left to node policy. No genesis identity, prev_hash linkage or Rust node claim."
       weight: "Section 4.5 rule over supplied serialized lengths. Transaction lengths come from the section 4.1 and 4.2 field widths; agreement with the wire codec is not proved (#87), nor that an accepted block meets the section 4.2 framing that the 264-input and 4,049-output limits assume. Holds for every extra_sig_weight; attained limits use the Testnet v0 profile (0, 0). No verification-time claim (#65, #85)."
       weight_nonvacuity: "Refutations of wrong weight functions and checks, and blocks that reach each limit (L-261216-qzii)."
+      spend: "Wave 2 sections 4.2 to 4.4 for one Spend and one block, over decoded wire-codec values and any SHA3-256 and SLH-DSA.Verify functions. Sums and heights are unbounded Nat. The Rust prototype crates/core-types/src/spend.rs is compared on the spend_blocks rows only. No node claim."
+      spend_chain: "The same rules over every chain from an empty genesis set, header rules and weight not modeled. A txid collision between two transactions of the chain is the stated alternative; no collision resistance is assumed."
+      spend_auth: "Section 4.4 SingleSig authorization against a supplied verifier. No claim that SLH-DSA signatures cannot be forged."
+      spend_nonvacuity: "Refutations of permissive and reject-all rules, the hand-written verdicts of the test blocks, and a valid 721-block chain, under a toy hash and signature (L-261216-qzii)."
+      spend_unique: "Whatever satisfies the exact SpendSpec statements accepts the same transactions, blocks and chains with the same fees and unspent outputs, from sets without duplicate OutPoints. Relative to the codec, the hash, the verifier and the emission schedule."
     theorems:
       - id: asert_expand_canonical_range
         symbol: ConsensusRules.expand_canonical_range
@@ -1652,6 +1668,310 @@ packages:
         source: lean/consensus-rules/ConsensusRules/WeightProofs.lean
         spec_locked: false
         scope: weight_nonvacuity
+        vector_samples: []
+        status: verified
+      - id: asert_wire_expand_eq
+        symbol: ConsensusRules.wire_expand_eq
+        source: lean/consensus-rules/ConsensusRules/WireBridge.lean
+        spec_locked: false
+        scope: compact
+        vector_samples: []
+        status: verified
+      - id: asert_wire_compress_eq
+        symbol: ConsensusRules.wire_compress_eq
+        source: lean/consensus-rules/ConsensusRules/WireBridge.lean
+        spec_locked: false
+        scope: compact
+        vector_samples: []
+        status: verified
+      - id: asert_wire_canonicalNBits_eq
+        symbol: ConsensusRules.wire_canonicalNBits_eq
+        source: lean/consensus-rules/ConsensusRules/WireBridge.lean
+        spec_locked: false
+        scope: compact
+        vector_samples: []
+        status: verified
+      - id: spend_spend_exact
+        symbol: ConsensusRules.Spend.spend_exact
+        statement_def: ConsensusRules.Spend.SpendExactStmt
+        scope: spend
+        vector_samples: [spend_blocks]
+        status: verified
+      - id: spend_block_exact
+        symbol: ConsensusRules.Spend.block_exact
+        statement_def: ConsensusRules.Spend.BlockExactStmt
+        scope: spend
+        vector_samples: [spend_blocks]
+        status: verified
+      - id: spend_spend_conserves
+        symbol: ConsensusRules.Spend.spend_conserves
+        statement_def: ConsensusRules.Spend.SpendConservesStmt
+        scope: spend
+        vector_samples: [spend_blocks]
+        status: verified
+      - id: spend_block_conserves
+        symbol: ConsensusRules.Spend.block_conserves
+        statement_def: ConsensusRules.Spend.BlockConservesStmt
+        scope: spend
+        vector_samples: [spend_blocks]
+        status: verified
+      - id: spend_chain_supply
+        symbol: ConsensusRules.Spend.chain_supply
+        statement_def: ConsensusRules.Spend.ChainSupplyStmt
+        scope: spend_chain
+        vector_samples: []
+        status: verified
+      - id: spend_no_double_spend
+        symbol: ConsensusRules.Spend.no_double_spend
+        statement_def: ConsensusRules.Spend.NoDoubleSpendStmt
+        scope: spend_chain
+        vector_samples: []
+        status: verified
+      - id: spend_input_provenance
+        symbol: ConsensusRules.Spend.input_provenance
+        statement_def: ConsensusRules.Spend.InputProvenanceStmt
+        scope: spend_chain
+        vector_samples: []
+        status: verified
+      - id: spend_created_fresh
+        symbol: ConsensusRules.Spend.created_fresh
+        statement_def: ConsensusRules.Spend.CreatedFreshStmt
+        scope: spend_chain
+        vector_samples: []
+        status: verified
+      - id: spend_key_binding
+        symbol: ConsensusRules.Spend.key_binding
+        statement_def: ConsensusRules.Spend.KeyBindingStmt
+        scope: spend_auth
+        vector_samples: [spend_blocks]
+        status: verified
+      - id: spend_wrong_key_rejects
+        symbol: ConsensusRules.Spend.wrong_key_rejects
+        statement_def: ConsensusRules.Spend.WrongKeyRejectsStmt
+        scope: spend_auth
+        vector_samples: [spend_blocks]
+        status: verified
+      - id: spend_cross_scheme_rejects
+        symbol: ConsensusRules.Spend.cross_scheme_rejects
+        statement_def: ConsensusRules.Spend.CrossSchemeRejectsStmt
+        scope: spend_auth
+        vector_samples: [spend_blocks]
+        status: verified
+      - id: spend_measures_exact
+        symbol: ConsensusRules.Spend.measures_exact
+        statement_def: ConsensusRules.Spend.MeasuresStmt
+        scope: spend
+        vector_samples: [spend_blocks]
+        status: verified
+      - id: spend_set_ops
+        symbol: ConsensusRules.Spend.set_ops
+        statement_def: ConsensusRules.Spend.SetOpsStmt
+        scope: spend
+        vector_samples: [spend_blocks]
+        status: verified
+      - id: spend_message_exact
+        symbol: ConsensusRules.Spend.message_exact
+        statement_def: ConsensusRules.Spend.MessageStmt
+        scope: spend_auth
+        vector_samples: [spend_blocks]
+        status: verified
+      - id: spend_replay_steps
+        symbol: ConsensusRules.Spend.replay_steps
+        statement_def: ConsensusRules.Spend.ReplayStmt
+        scope: spend
+        vector_samples: [spend_blocks]
+        status: verified
+      - id: spend_one_burn
+        symbol: ConsensusRules.Spend.one_burn
+        statement_def: ConsensusRules.Spend.OneBurnStmt
+        scope: spend
+        vector_samples: [spend_blocks]
+        status: verified
+      - id: spend_burn_bytes
+        symbol: ConsensusRules.Spend.burn_bytes
+        statement_def: ConsensusRules.Spend.BurnBytesStmt
+        scope: spend
+        vector_samples: [spend_blocks]
+        status: verified
+      - id: spend_maturity
+        symbol: ConsensusRules.Spend.maturity
+        statement_def: ConsensusRules.Spend.MaturityStmt
+        scope: spend
+        vector_samples: [spend_blocks]
+        status: verified
+      - id: spend_vectors_expected
+        symbol: ConsensusRules.Spend.vectors_expected
+        source: lean/consensus-rules/ConsensusRules/SpendNonvacuity.lean
+        spec_locked: false
+        scope: spend_nonvacuity
+        vector_samples: [spend_blocks]
+        status: verified
+      - id: spend_maturity_reached
+        symbol: ConsensusRules.Spend.maturity_reached
+        source: lean/consensus-rules/ConsensusRules/SpendNonvacuity.lean
+        spec_locked: false
+        scope: spend_nonvacuity
+        vector_samples: []
+        status: verified
+      - id: spend_coinbase_checked_last
+        symbol: ConsensusRules.Spend.coinbase_checked_last
+        source: lean/consensus-rules/ConsensusRules/SpendNonvacuity.lean
+        spec_locked: false
+        scope: spend_nonvacuity
+        vector_samples: []
+        status: verified
+      - id: spend_measures_exact_nonvacuous
+        symbol: ConsensusRules.Spend.measures_exact_nonvacuous
+        source: lean/consensus-rules/ConsensusRules/SpendNonvacuity.lean
+        spec_locked: false
+        scope: spend_nonvacuity
+        vector_samples: []
+        status: verified
+      - id: spend_set_ops_nonvacuous
+        symbol: ConsensusRules.Spend.set_ops_nonvacuous
+        source: lean/consensus-rules/ConsensusRules/SpendNonvacuity.lean
+        spec_locked: false
+        scope: spend_nonvacuity
+        vector_samples: []
+        status: verified
+      - id: spend_message_exact_nonvacuous
+        symbol: ConsensusRules.Spend.message_exact_nonvacuous
+        source: lean/consensus-rules/ConsensusRules/SpendNonvacuity.lean
+        spec_locked: false
+        scope: spend_nonvacuity
+        vector_samples: []
+        status: verified
+      - id: spend_locked_real
+        symbol: ConsensusRules.Spend.locked_real
+        source: lean/consensus-rules/ConsensusRules/SpendUnique.lean
+        spec_locked: false
+        scope: spend_unique
+        vector_samples: []
+        status: verified
+      - id: spend_locked_unique
+        symbol: ConsensusRules.Spend.locked_unique
+        source: lean/consensus-rules/ConsensusRules/SpendUnique.lean
+        spec_locked: false
+        scope: spend_unique
+        vector_samples: []
+        status: verified
+      - id: spend_replay_steps_nonvacuous
+        symbol: ConsensusRules.Spend.replay_steps_nonvacuous
+        source: lean/consensus-rules/ConsensusRules/SpendNonvacuity.lean
+        spec_locked: false
+        scope: spend_nonvacuity
+        vector_samples: []
+        status: verified
+      - id: spend_one_burn_nonvacuous
+        symbol: ConsensusRules.Spend.one_burn_nonvacuous
+        source: lean/consensus-rules/ConsensusRules/SpendNonvacuity.lean
+        spec_locked: false
+        scope: spend_nonvacuity
+        vector_samples: []
+        status: verified
+      - id: spend_burn_bytes_nonvacuous
+        symbol: ConsensusRules.Spend.burn_bytes_nonvacuous
+        source: lean/consensus-rules/ConsensusRules/SpendNonvacuity.lean
+        spec_locked: false
+        scope: spend_nonvacuity
+        vector_samples: []
+        status: verified
+      - id: spend_maturity_nonvacuous
+        symbol: ConsensusRules.Spend.maturity_nonvacuous
+        source: lean/consensus-rules/ConsensusRules/SpendNonvacuity.lean
+        spec_locked: false
+        scope: spend_nonvacuity
+        vector_samples: []
+        status: verified
+      - id: spend_txA_accepted
+        symbol: ConsensusRules.Spend.txA_accepted
+        source: lean/consensus-rules/ConsensusRules/SpendNonvacuity.lean
+        spec_locked: false
+        scope: spend_nonvacuity
+        vector_samples: []
+        status: verified
+      - id: spend_cbEmpty_accepted
+        symbol: ConsensusRules.Spend.cbEmpty_accepted
+        source: lean/consensus-rules/ConsensusRules/SpendNonvacuity.lean
+        spec_locked: false
+        scope: spend_nonvacuity
+        vector_samples: []
+        status: verified
+      - id: spend_spend_exact_nonvacuous
+        symbol: ConsensusRules.Spend.spend_exact_nonvacuous
+        source: lean/consensus-rules/ConsensusRules/SpendNonvacuity.lean
+        spec_locked: false
+        scope: spend_nonvacuity
+        vector_samples: []
+        status: verified
+      - id: spend_block_exact_nonvacuous
+        symbol: ConsensusRules.Spend.block_exact_nonvacuous
+        source: lean/consensus-rules/ConsensusRules/SpendNonvacuity.lean
+        spec_locked: false
+        scope: spend_nonvacuity
+        vector_samples: []
+        status: verified
+      - id: spend_spend_conserves_nonvacuous
+        symbol: ConsensusRules.Spend.spend_conserves_nonvacuous
+        source: lean/consensus-rules/ConsensusRules/SpendNonvacuity.lean
+        spec_locked: false
+        scope: spend_nonvacuity
+        vector_samples: []
+        status: verified
+      - id: spend_block_conserves_nonvacuous
+        symbol: ConsensusRules.Spend.block_conserves_nonvacuous
+        source: lean/consensus-rules/ConsensusRules/SpendNonvacuity.lean
+        spec_locked: false
+        scope: spend_nonvacuity
+        vector_samples: []
+        status: verified
+      - id: spend_chain_supply_nonvacuous
+        symbol: ConsensusRules.Spend.chain_supply_nonvacuous
+        source: lean/consensus-rules/ConsensusRules/SpendNonvacuity.lean
+        spec_locked: false
+        scope: spend_nonvacuity
+        vector_samples: []
+        status: verified
+      - id: spend_no_double_spend_nonvacuous
+        symbol: ConsensusRules.Spend.no_double_spend_nonvacuous
+        source: lean/consensus-rules/ConsensusRules/SpendNonvacuity.lean
+        spec_locked: false
+        scope: spend_nonvacuity
+        vector_samples: []
+        status: verified
+      - id: spend_input_provenance_nonvacuous
+        symbol: ConsensusRules.Spend.input_provenance_nonvacuous
+        source: lean/consensus-rules/ConsensusRules/SpendNonvacuity.lean
+        spec_locked: false
+        scope: spend_nonvacuity
+        vector_samples: []
+        status: verified
+      - id: spend_created_fresh_nonvacuous
+        symbol: ConsensusRules.Spend.created_fresh_nonvacuous
+        source: lean/consensus-rules/ConsensusRules/SpendNonvacuity.lean
+        spec_locked: false
+        scope: spend_nonvacuity
+        vector_samples: []
+        status: verified
+      - id: spend_key_binding_nonvacuous
+        symbol: ConsensusRules.Spend.key_binding_nonvacuous
+        source: lean/consensus-rules/ConsensusRules/SpendNonvacuity.lean
+        spec_locked: false
+        scope: spend_nonvacuity
+        vector_samples: []
+        status: verified
+      - id: spend_wrong_key_rejects_nonvacuous
+        symbol: ConsensusRules.Spend.wrong_key_rejects_nonvacuous
+        source: lean/consensus-rules/ConsensusRules/SpendNonvacuity.lean
+        spec_locked: false
+        scope: spend_nonvacuity
+        vector_samples: []
+        status: verified
+      - id: spend_cross_scheme_rejects_nonvacuous
+        symbol: ConsensusRules.Spend.cross_scheme_rejects_nonvacuous
+        source: lean/consensus-rules/ConsensusRules/SpendNonvacuity.lean
+        spec_locked: false
+        scope: spend_nonvacuity
         vector_samples: []
         status: verified
   - name: wire-codec

@@ -5,11 +5,13 @@
 #![forbid(unsafe_code)]
 
 pub mod asert;
+pub mod block;
 pub mod chainwork;
 pub mod codec;
 pub mod emission;
 pub mod merkle;
 pub mod mersenne31;
+pub mod spend;
 pub mod timestamps;
 pub mod u256;
 pub mod weight;

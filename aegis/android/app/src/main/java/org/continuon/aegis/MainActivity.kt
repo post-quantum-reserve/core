@@ -6,6 +6,7 @@ import android.app.AlertDialog
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.hardware.biometrics.BiometricManager.Authenticators.BIOMETRIC_STRONG
@@ -23,7 +24,7 @@ import org.json.JSONObject
 import java.security.Signature
 
 /**
- * The Aegis debug app: one activity, screens drawn in code.
+ * The Aegis app: one activity, screens drawn in code.
  *
  * Flow (phone-verifier.md §3.1): scan the wallet's unsigned PSBT, read the
  * summary, Confirm or "Not what I intended". On MATCH the phone shows the
@@ -205,7 +206,8 @@ class MainActivity : Activity() {
      * Run [then] once the chain data is at most [maxAge] seconds old. If the
      * sync fails, [then] still runs on the older data unless [must] is set:
      * the checker itself HOLDs when the data is too old. Without a server
-     * nothing is synced, so [must] then stops, except on regtest (imports).
+     * nothing is synced, so [must] then stops, except on regtest in the debug build
+     * (imports).
      * With [must] the age is not read from the phone clock, which anyone
      * holding the phone can set.
      */
@@ -213,7 +215,7 @@ class MainActivity : Activity() {
         if (!startOver && (if (must) Aegis.chainUptime() else Aegis.chainAge()) <= maxAge) return then()
         if (Aegis.server() == null) {
             // Never set, or the stored settings no longer open.
-            if (must && network() != "regtest") toast("Set the Electrum server first, on the Chain and server screen.")
+            if (must && !regtestImport()) toast("Set the Electrum server first, on the Chain and server screen.")
             else then()
             return
         }
@@ -303,11 +305,16 @@ class MainActivity : Activity() {
         syncHome()
     }
 
+    /** Only the debug build takes an imported regtest chain file ([regtestImport]). */
+    private val debugBuild get() = applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
+
+    private fun regtestImport() = debugBuild && network() == "regtest"
+
     private fun homePage(): Unit = page {
         val v = Aegis.view()
         val now = Aegis.now()
-        title("Aegis (debug build)")
-        text("Debug build for test networks. Not for real funds.", color = Ui.AMBER)
+        title(if (debugBuild) "Aegis (debug build)" else "Aegis")
+        text("This build is for test networks. Not for real funds.", color = Ui.AMBER)
         if (!Aegis.ready()) {
             text("HOLD. No signing QR can be released. Recovery requires the latest intact ledger, a chain sync made now and owner authentication.", color = Ui.RED)
             button("Sync the chain") { go { chain() } }
@@ -397,13 +404,13 @@ class MainActivity : Activity() {
         button("Read it from a Trezor (USB)") { go { trezorEnroll() } }
         text("Or scan the account from your signer (its xpub export), or paste its descriptor with the key origin, for example wpkh([fingerprint/84h/0h/0h]xpub…).")
         val desc = edit("wpkh([…/84h/0h/0h]xpub…)", initial, lines = 3)
-        // Debug build: no real funds.
-        val net = edit("Network: testnet, signet or regtest (no mainnet in this debug build)", "regtest")
+        // No real funds yet, in either build type.
+        val net = edit("Network: testnet, signet or regtest (no mainnet in this build)", "regtest")
         button("Scan account QR") { go { scan(Purpose.Account) } }
         button("Save (needs unlock)") {
             val d = desc.text.toString()
             val n = net.text.toString().trim()
-            if (n == "mainnet") return@button toast("This debug build is for test networks only.")
+            if (n == "mainnet") return@button toast("This build is for test networks only.")
             withAuth("Enroll account", { h, s -> Native.appEnroll(h, s, d, n, Aegis.now()) }) { r ->
                 if (r.optString("result") == "ok") resetHome() else toast(errorText(r))
             }
@@ -587,7 +594,7 @@ class MainActivity : Activity() {
                 }
                 if (psbt == null) toast("Not a PSBT file.") else synced(FRESH, false) { go { summary(psbt, "") } }
             }
-            REQ_OPEN_CHAIN -> {
+            REQ_OPEN_CHAIN -> if (regtestImport()) {
                 val err = Aegis.importChain(String(bytes))
                 toast(err ?: "Chain state imported.")
                 show { chain() }
@@ -1056,7 +1063,7 @@ class MainActivity : Activity() {
         }
         button(if (s == null) "Set a server" else "Change the server") { go { server(s) } }
         text("Aegis checks the proof of work of every block after its checkpoint, and that each confirmed payment is in a block. A server can still leave payments out, and it learns your addresses. Your own server avoids both.", size = 13f)
-        if (network() != "regtest") return@page
+        if (!regtestImport()) return@page
         gap()
         text("Regtest only", bold = true)
         text("Without a server, you can import a chain-state JSON (format in aegis/android/README.md). It is trusted as it is.", size = 13f)

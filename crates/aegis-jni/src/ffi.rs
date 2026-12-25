@@ -324,7 +324,7 @@ pub extern "system" fn Java_org_continuon_aegis_Native_appView<'l>(
 /// mainnet header rules.
 fn enroll_network(s: &str) -> Result<Network, String> {
     match network_parse(s)? {
-        Network::Mainnet => Err("This debug build is for test networks only.".into()),
+        Network::Mainnet => Err("This build is for test networks only.".into()),
         n => Ok(n),
     }
 }
