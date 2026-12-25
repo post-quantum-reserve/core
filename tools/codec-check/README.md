@@ -1,8 +1,8 @@
 # Independent Wire-Format Codec & Vector Verifier (`tools/codec-check`)
 
-An independent, zero-dependency Python 3 encoder, strict decoder, and vector verifier for the Testnet v0 wire format, domain-separated identifiers, Merkle commitments, sighash preimage, and block-weight boundaries specified in [`rfcs/specs/wave2-tier1-consensus.md`](../../rfcs/specs/wave2-tier1-consensus.md) (`v5.5`, sections 2–4 and 8).
+An independent, zero-dependency Python 3 encoder, strict decoder, and vector verifier for the Testnet v0 wire format, domain-separated identifiers, Merkle commitments, sighash preimage, and block-weight boundaries specified in [`rfcs/specs/wave2-tier1-consensus.md`](../../rfcs/specs/wave2-tier1-consensus.md) (`v5.7`, sections 2–4 and 8).
 
-Written directly from the specification text before inspecting `lean/wire-codec/WireCodec/CodecSpec.lean` or `crates/core-types/src/codec.rs`, to cross-check whether the prose leaves any wire or hashing detail open (#87).
+Written directly from the specification text before inspecting `lean/wire-codec/WireCodec/CodecSpec.lean` or `crates/core-types/src/codec.rs`, to cross-check whether the prose leaves any wire or hashing detail open (#87). That was `v5.5`. The `v5.7` `pow_hash` rule (§2.2) was added later, from the text, by a reviewer who had already seen both.
 
 ## What It Implements and Verifies
 
@@ -13,10 +13,10 @@ Written directly from the specification text before inspecting `lean/wire-codec/
    - `TxIn` (`40 B`), `BaseTx` (`0x00 Coinbase` with `miner_tag <= 100 B`, `outputs <= 1,024`, all `Spendable`, and `block_height == 0 => outputs.isEmpty`; `0x01 Spend` with `tx_version == 1` and `1..=1,024` inputs and outputs).
    - `InputWitness` (`0x00 SingleSig`, `scheme_id in {0x01, 0x02}`, `32 B` public key, `7,856 B` signature = `7,890 B`), `TxWitness` (`0..=1,024`), `Transaction` (`Coinbase => 0` witnesses, `Spend => inputs.len()` witnesses), and `Block` (`1..=4,096` transactions).
    - `SighashPreimage` (`228 B`, `0x20`-prefixed, `tx_version == 1`, `scheme_id in {0x01, 0x02}`, `spend_branch_tag == 0x00`, `witness_form == 0x00`) and all five `u32le`-count-prefixed sub-digests (`0x21..0x25`).
-   - All domain-separated `SHA3-256` identifiers (`0x00..0x04` Merkle tree and root wrappers, `0x06` `block_id`, `0x07` `pow_outer`, `0x10` `txid`, `0x11` `witness_hash`, `0x12` `wtxid`, `0x20..0x25` sighash and sub-digests, `0x30` `locking_digest`), plus a clean-room unkeyed 32-byte `BLAKE3` implementation for `pow_hash` tested against all 35 official BLAKE3 designer vectors in `crates/crypto-diff/tests/fixtures/blake3_official.rs`.
+   - All domain-separated `SHA3-256` identifiers (`0x00..0x04` Merkle tree and root wrappers, `0x06` `block_id`, `0x07` and `0x08` `pow_hash` outer stage and context, `0x10` `txid`, `0x11` `witness_hash`, `0x12` `wtxid`, `0x20..0x25` sighash and sub-digests, `0x30` `locking_digest`), plus a clean-room unkeyed 32-byte `BLAKE3` implementation for `pow_hash` tested against all 35 official BLAKE3 designer vectors in `crates/crypto-diff/tests/fixtures/blake3_official.rs`.
 
-2. **Full Vector & Spec `[computed]` Replay (331 checks, one line per value):**
-   - Replays every row of [`vectors/codec_vectors.json`](../../vectors/codec_vectors.json): `compact_size` (12), `valid` (26, including truncation and trailing-byte refusal), `boundary` (70), `byte_sweep` (58 ranges = 162,048 single-byte mutations across all 633 byte positions of `header`, `spendable`, `burn`, `coinbase`, `spend`, and `sighash`), `blocks` (6), `roots` (6), `signed` (2), `locks` (2), `pow_outer` (1), and `hashes` (120).
+2. **Full Vector & Spec `[computed]` Replay (335 checks, one line per value):**
+   - Replays every row of [`vectors/codec_vectors.json`](../../vectors/codec_vectors.json): `compact_size` (12), `valid` (26, including truncation and trailing-byte refusal), `boundary` (70), `byte_sweep` (58 ranges = 162,048 single-byte mutations across all 633 byte positions of `header`, `spendable`, `burn`, `coinbase`, `spend`, and `sighash`), `blocks` (6), `roots` (6), `signed` (2), `locks` (2), `pow` (2), and `hashes` (123).
    - Independently builds and verifies every `[computed]` value in sections 4 and 8 of `wave2-tier1-consensus.md`: `S-1` burn output bytes, totals, five sub-digests, and signature message `M`; block-weight boundary fixtures `W-1`, `W-2`, `W-3`, the 4,050-output minimum weight, and the 264-input `SingleSig` byte/weight bound; and genesis fixtures `G-0`, `G-1`, `G-2`, plus the `btc_hash_be` ascending/descending byte-order sensitivity prefixes (`7c3c2c6b` vs. `45689bad`).
 
 ## Usage
@@ -33,7 +33,7 @@ Exit codes: `0` when all checks match; `1` if any vector or `[computed]` value d
 
 ## Comparison Notes (Spec Text vs. Vectors vs. Lean & Rust)
 
-All 303 vector entries in `vectors/codec_vectors.json` and all 28 `[computed]` values in `wave2-tier1-consensus.md` §§4 & 8 matched on the first run with zero discrepancies between the specification, the Lean-exported vectors, and `crates/core-types/src/codec.rs`. Points where `wave2-tier1-consensus.md` §§2–4 relies on outside convention or leaves the wire-vs-contextual split implicit:
+All 307 vector entries in `vectors/codec_vectors.json` and all 28 `[computed]` values in `wave2-tier1-consensus.md` §§4 & 8 match with zero discrepancies between the specification, the Lean-exported vectors, and `crates/core-types/src/codec.rs`. Points where `wave2-tier1-consensus.md` §§2–4 relies on outside convention or leaves the wire-vs-contextual split implicit:
 
 1. **`compactSize` wire thresholds and `VecBounded` framing:** `wave2-tier1-consensus.md` §4.1–4.2 names `VecBounded<N, T>`, `VecBoundedNonEmpty<N, T>`, and `compactSize(tx_count)` without spelling out the 1/3/5/9-byte `0xfd` / `0xfe` / `0xff` little-endian thresholds, shortest-form rule, or that `VecBounded` prefixes elements with `compactSize(len)`. Bitcoin's `compactSize` convention matches `CodecSpec.lean` and `codec.rs`.
 2. **Wire-level `Block` framing vs. contextual block structure (§4.2 vs. §3.4):** §4.2 writes "`txs[0]` is the `Coinbase`... `txs[1..]` are `Spend`s", while §3.4 classifies transaction-structure failures *after* root matching as contextual consensus failures rather than wire-decode failures. `CodecSpec.lean`, `codec.rs`, and `boundary` vector `"4096 transactions"` (which repeats a coinbase 4,096 times under a sample header) treat `Block` wire decoding as `header_144B || compactSize(1..=4,096) || Transaction*`, leaving coinbase position, `Spend`-only `txs[1..]`, and header-root equality to contextual block validation.

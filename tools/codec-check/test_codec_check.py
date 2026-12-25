@@ -2,7 +2,7 @@
 
 Every expected value cites its independent source:
 - `vectors/codec_vectors.json` (exported from `lean/wire-codec/WireCodec/CodecSpec.lean`)
-- `rfcs/specs/wave2-tier1-consensus.md` (`v5.5`, sections 2, 3, 4, and 8)
+- `rfcs/specs/wave2-tier1-consensus.md` (`v5.7`, sections 2, 3, 4, and 8)
 - `crates/crypto-diff/tests/fixtures/blake3_official.rs` (official BLAKE3 designers' `test_vectors.json`, tag `1.8.9`)
 - Hand arithmetic and Python stdlib `hashlib.sha3_256`
 """
@@ -50,17 +50,19 @@ class TestBlake3OfficialVectors(unittest.TestCase):
             )
 
     def test_pow_hash_matches_hand_composed_blake3_and_sha3_256(self) -> None:
-        # Source: wave2-tier1-consensus.md §2.2:
-        # pow_hash(header) = SHA3-256(0x07 || BLAKE3(header_144B))
-        # Using G-0 header bytes from `vectors/codec_vectors.json` valid["G-0"].
+        # Source: wave2-tier1-consensus.md §2.2 (v5.7):
+        # pow_hash(header) = SHA3-256(0x07 || BLAKE3(header_144B) || header[0..32] || context)
+        # context = SHA3-256(0x08 || header[32..144])
+        # The two roots are those of G-0 in `vectors/codec_vectors.json`.
         g0_tx_root = bytes.fromhex(
             "5854c79a558c3516893988f6c6a68c445184a09bdf8645b7860bb416196a4400"
         )
         g0_wit_root = bytes.fromhex(
             "0a74c2057bb362d0d88055eb596d9d6fd5741b8c962a5ecf87ce1f0eea3e609c"
         )
+        nonce = bytes(range(32))  # not zero, so that a missing or misplaced nonce shows
         hdr = cc.BlockHeader(
-            nonce=b"\x00" * 32,
+            nonce=nonce,
             prev_hash=b"\x00" * 32,
             tx_merkle_root=g0_tx_root,
             witness_commitment_root=g0_wit_root,
@@ -69,7 +71,8 @@ class TestBlake3OfficialVectors(unittest.TestCase):
             version=1,
         )
         hdr_bytes = (
-            b"\x00" * 64
+            nonce
+            + b"\x00" * 32
             + g0_tx_root
             + g0_wit_root
             + (0).to_bytes(8, "little")
@@ -77,8 +80,10 @@ class TestBlake3OfficialVectors(unittest.TestCase):
             + (1).to_bytes(4, "little")
         )
         self.assertEqual(len(hdr_bytes), 144)
-        expected_pow = hashlib.sha3_256(b"\x07" + cc.blake3_hash32(hdr_bytes)).digest()
-        self.assertEqual(cc.compute_pow_hash(hdr), expected_pow)
+        context = hashlib.sha3_256(b"\x08" + hdr_bytes[32:]).digest()
+        outer = b"\x07" + cc.blake3_hash32(hdr_bytes) + nonce + context
+        self.assertEqual(len(outer), 97)
+        self.assertEqual(cc.compute_pow_hash(hdr), hashlib.sha3_256(outer).digest())
 
 
 class TestVectorSuiteAndSpecComputedValues(unittest.TestCase):
@@ -91,8 +96,8 @@ class TestVectorSuiteAndSpecComputedValues(unittest.TestCase):
         self.assertEqual(vec_failures, [])
         # Expected row count from vectors/codec_vectors.json by section:
         # 12 compact_size + 26 valid + 70 boundary + 58 byte_sweep + 6 blocks
-        # + 6 roots + 2 signed + 2 locks + 1 pow_outer + 120 hashes = 303 rows.
-        self.assertEqual(len(vec_lines), 303)
+        # + 6 roots + 2 signed + 2 locks + 2 pow + 123 hashes = 307 rows.
+        self.assertEqual(len(vec_lines), 307)
 
         spec_lines, spec_failures = cc.verify_spec_computed_values()
         self.assertEqual(spec_failures, [])
@@ -107,10 +112,10 @@ class TestVectorSuiteAndSpecComputedValues(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertEqual(stderr.getvalue(), "")
         out_lines = stdout.getvalue().strip().splitlines()
-        # 303 vector lines + 28 spec lines + 1 SUMMARY line = 332 lines.
-        self.assertEqual(len(out_lines), 332)
+        # 307 vector lines + 28 spec lines + 1 SUMMARY line = 336 lines.
+        self.assertEqual(len(out_lines), 336)
         self.assertTrue(all(line.startswith("[PASS] ") for line in out_lines[:-1]))
-        self.assertEqual(out_lines[-1], "SUMMARY: all 331 checks passed")
+        self.assertEqual(out_lines[-1], "SUMMARY: all 335 checks passed")
 
     def test_cli_fails_with_exit_1_on_any_vector_difference(self) -> None:
         vectors_path = REPO_ROOT / "vectors" / "codec_vectors.json"
@@ -129,7 +134,46 @@ class TestVectorSuiteAndSpecComputedValues(unittest.TestCase):
                 rc = cc.run_cli(["--vectors", str(bad_path)])
         self.assertEqual(rc, 1)
         self.assertIn("[FAIL] vectors.blocks[0] G-0", stdout.getvalue())
-        self.assertIn("FAILED: 1 of 331 checks differed", stderr.getvalue())
+        self.assertIn("FAILED: 1 of 335 checks differed", stderr.getvalue())
+
+    def test_each_expected_field_is_compared(self) -> None:
+        # One row per section is enough: spoil one published value at a time and
+        # require that section to fail.
+        full = json.loads(
+            (REPO_ROOT / "vectors" / "codec_vectors.json").read_text(encoding="utf-8")
+        )
+        small = {section: rows[:1] for section, rows in full.items()}
+        self.assertEqual(small["byte_sweep"][0]["name"], small["valid"][0]["name"])
+        self.assertEqual(cc.verify_codec_vectors_dict(small)[1], [])
+        wrong = "ab*32"
+        spoiled = [
+            ("compact_size", "bytes", "01"),
+            ("valid", "bytes", full["valid"][1]["bytes"]),
+            ("boundary", "accept", not small["boundary"][0]["accept"]),
+            ("boundary", "bytes", "fc"),  # valid bytes in a row that expects a refusal
+            ("byte_sweep", "accepts", "00*32"),
+            ("blocks", "block_id", wrong),
+            ("blocks", "txids", [wrong]),
+            ("blocks", "witness_hashes", [wrong]),
+            ("blocks", "wtxids", [wrong]),
+            ("blocks", "roots_match", not small["blocks"][0]["roots_match"]),
+            ("roots", "tx_merkle_root", wrong),
+            ("roots", "witness_commitment_root", wrong),
+            ("signed", "preimage", full["signed"][1]["preimage"]),
+            ("signed", "message", wrong),
+            ("locks", "locking_digest", wrong),
+            ("pow", "context", wrong),
+            ("pow", "digest", wrong),
+            ("hashes", "digest", wrong),
+        ]
+        for section, field, value in spoiled:
+            with self.subTest(section=section, field=field):
+                data = {**small, section: [{**small[section][0], field: value}]}
+                lines, failures = cc.verify_codec_vectors_dict(data)
+                self.assertTrue(
+                    any(line.startswith(f"[FAIL] vectors.{section}[0]") for line in failures),
+                    failures,
+                )
 
 
 class TestHandWorkedCodecsAndLimits(unittest.TestCase):
@@ -385,9 +429,49 @@ class TestUntrustedInputValidation(unittest.TestCase):
             self.assertNotIn("Traceback", stderr.getvalue())
 
         # 4. Malformed shorthand hex strings
-        for bad_hex in ("0", "GG", "00..00", "00*-1", "00*01", "00*2000000"):
-            with self.assertRaises(cc.InputError, msg=f"should reject {bad_hex!r}"):
+        for bad_hex in (
+            "0",
+            "GG",
+            "00..00",
+            "00*-1",
+            "00*01",
+            "00*1\n",
+            "00*4194305",  # 4 MiB + 1
+            "00*4194304.00",  # 4 MiB + 1 over two segments
+            "00*" + "9" * 5000,  # past Python's 4,300-digit limit for int()
+        ):
+            with self.assertRaises(cc.InputError, msg=f"should reject {bad_hex[:20]!r}"):
                 cc.parse_shorthand_hex(bad_hex)
+        self.assertEqual(len(cc.parse_shorthand_hex("00*4194304")), 4_194_304)
+
+    def test_cli_refuses_hostile_files_without_a_traceback(self) -> None:
+        good = json.loads(
+            (REPO_ROOT / "vectors" / "codec_vectors.json").read_text(encoding="utf-8")
+        )
+
+        def with_value(value: str) -> str:
+            rows = [dict(good["compact_size"][0], value=value)]
+            return json.dumps(dict(good, compact_size=rows))
+
+        cases = {
+            "nested too deeply": "[" * 200_000,
+            "bare JSON number forbidden": '{"a": ' + "9" * 5000 + "}",
+            "more than any u64": with_value("9" * 5000),
+            "canonical non-negative decimal": with_value("0\n"),
+        }
+        for section in good:
+            cases[f"section {section!r} must be a non-empty list"] = json.dumps(
+                {**good, section: []}
+            )
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "vectors.json"
+            for reason, text in cases.items():
+                path.write_text(text, encoding="utf-8")
+                stderr = io.StringIO()
+                with contextlib.redirect_stderr(stderr):
+                    rc = cc.run_cli(["--vectors", str(path)])
+                self.assertEqual(rc, 2, reason)
+                self.assertIn(reason, stderr.getvalue())
 
 
 if __name__ == "__main__":

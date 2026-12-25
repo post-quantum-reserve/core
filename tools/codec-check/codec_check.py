@@ -2,7 +2,8 @@
 """Independent wire-format encoder, strict decoder, and vector verifier (#87).
 
 Written strictly from rfcs/specs/wave2-tier1-consensus.md (sections 2–4 and 8)
-prior to reading any Lean files or crates/core-types/src/codec.rs.
+prior to reading any Lean files or crates/core-types/src/codec.rs. The `v5.7` `pow_hash`
+rule (§2.2) was added later, from the text, by a reviewer who had already seen both.
 
 Uses Python 3 standard library only and performs no network I/O.
 """
@@ -34,6 +35,7 @@ U32_MAX = (1 << 32) - 1
 U64_MAX = (1 << 64) - 1
 
 HEADER_LEN = 144  # §2.1
+NONCE_LEN = 32  # §2.2: the nonce is header[0..32]
 HEADER_VERSION = 1  # §2.1
 TX_VERSION = 1  # §4.2
 MAX_BURN_PAYLOAD = 80  # §4.1: VecBounded<80, u8>
@@ -53,6 +55,7 @@ TAG_TX_MERKLE_ROOT = 0x03
 TAG_WITNESS_COMMITMENT_ROOT = 0x04
 TAG_BLOCK_ID = 0x06
 TAG_POW_OUTER = 0x07
+TAG_POW_CONTEXT = 0x08
 TAG_TXID = 0x10
 TAG_WITNESS_HASH = 0x11
 TAG_WTXID = 0x12
@@ -70,6 +73,9 @@ S_OUT_WEIGHT = 471
 
 # Safe file reading limit for untrusted JSON input
 MAX_VECTOR_FILE_BYTES = 16 * 1024 * 1024
+# Longest byte string one shorthand value may expand to (twice the 2 MiB block limit)
+MAX_EXPANDED_BYTES = 4 * 1024 * 1024
+MAX_DEC_DIGITS = 20  # 2^64 - 1 has 20 digits
 
 
 class CodecError(ValueError):
@@ -1137,14 +1143,22 @@ def compute_block_id(header: BlockHeader) -> bytes:
     return sha3_256(bytes([TAG_BLOCK_ID]) + encode_header(header))
 
 
-def compute_pow_outer(blake3_inner: bytes) -> bytes:
+def compute_pow_context(header: BlockHeader) -> bytes:
+    """`context = SHA3-256(0x08 || header[32..144])` (§2.2): every field but the nonce."""
+    return sha3_256(bytes([TAG_POW_CONTEXT]) + encode_header(header)[NONCE_LEN:])
+
+
+def compute_pow_outer(blake3_inner: bytes, nonce: bytes, context: bytes) -> bytes:
+    """`SHA3-256(0x07 || BLAKE3(header_144B) || nonce || context)` (§2.2), a 97 B input."""
     _check_bytes_fixed(blake3_inner, 32, "blake3_inner")
-    return sha3_256(bytes([TAG_POW_OUTER]) + blake3_inner)
+    _check_bytes_fixed(nonce, NONCE_LEN, "nonce")
+    _check_bytes_fixed(context, 32, "pow_context")
+    return sha3_256(bytes([TAG_POW_OUTER]) + blake3_inner + nonce + context)
 
 
 def compute_pow_hash(header: BlockHeader) -> bytes:
-    hdr_bytes = encode_header(header)
-    return compute_pow_outer(blake3_hash32(hdr_bytes))
+    inner = blake3_hash32(encode_header(header))
+    return compute_pow_outer(inner, header.nonce, compute_pow_context(header))
 
 
 def domain_merkle_root(leaves: list[bytes] | tuple[bytes, ...]) -> bytes:
@@ -1258,23 +1272,23 @@ def parse_shorthand_hex(spec: str) -> bytes:
             if len(pieces) != 2:
                 raise InputError(f"malformed repeat segment {part!r} in {spec!r}")
             hex_chunk, count_str = pieces
-            if not _DEC_RE.match(count_str):
-                raise InputError(f"invalid repeat count {count_str!r} in {spec!r}")
-            count = int(count_str)
-            if count > 1_000_000:
-                raise InputError(f"repeat count {count} exceeds limit")
+            count = parse_dec_uint(count_str, "repeat count")
         else:
             hex_chunk = part
             count = 1
-        if len(hex_chunk) % 2 != 0 or not _HEX_RE.match(hex_chunk):
+        if len(hex_chunk) % 2 != 0 or not _HEX_RE.fullmatch(hex_chunk):
             raise InputError(f"invalid lowercase hex chunk {hex_chunk!r} in {spec!r}")
+        if len(out) + len(hex_chunk) // 2 * count > MAX_EXPANDED_BYTES:
+            raise InputError(f"shorthand hex expands past {MAX_EXPANDED_BYTES} B")
         out.extend(bytes.fromhex(hex_chunk) * count)
     return bytes(out)
 
 
 def parse_dec_uint(val: Any, name: str = "integer") -> int:
-    if not isinstance(val, str) or not _DEC_RE.match(val):
+    if not isinstance(val, str) or not _DEC_RE.fullmatch(val):
         raise InputError(f"{name} must be canonical non-negative decimal string, got {val!r}")
+    if len(val) > MAX_DEC_DIGITS:
+        raise InputError(f"{name} has {len(val)} digits, more than any u64")
     return int(val)
 
 
@@ -1287,8 +1301,8 @@ def _no_dup_object_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return obj
 
 
-def _reject_float_constant(val: str) -> Any:
-    raise InputError(f"JSON float/NaN/Infinity constant forbidden: {val!r}")
+def _reject_json_number(val: str) -> Any:
+    raise InputError(f"bare JSON number forbidden, write it as a string: {val[:40]!r}")
 
 
 def load_strict_json(path: Path) -> Any:
@@ -1310,11 +1324,14 @@ def load_strict_json(path: Path) -> Any:
         return json.loads(
             raw,
             object_pairs_hook=_no_dup_object_pairs,
-            parse_float=_reject_float_constant,
-            parse_constant=_reject_float_constant,
+            parse_float=_reject_json_number,
+            parse_int=_reject_json_number,
+            parse_constant=_reject_json_number,
         )
     except json.JSONDecodeError as exc:
         raise InputError(f"invalid JSON in {path}: {exc}") from exc
+    except RecursionError as exc:
+        raise InputError(f"JSON in {path} is nested too deeply") from exc
 
 
 # ---------------------------------------------------------------------------
@@ -1602,13 +1619,13 @@ def verify_codec_vectors_dict(data: Any) -> tuple[list[str], list[str]]:
         "roots",
         "signed",
         "locks",
-        "pow_outer",
+        "pow",
         "hashes",
     }
     root = _require_exact_keys(data, expected_sections, "codec_vectors root")
     for sec_name in expected_sections:
-        if not isinstance(root[sec_name], list):
-            raise InputError(f"section {sec_name!r} must be a list")
+        if not isinstance(root[sec_name], list) or not root[sec_name]:
+            raise InputError(f"section {sec_name!r} must be a non-empty list")
 
     lines: list[str] = []
     failures: list[str] = []
@@ -1952,19 +1969,27 @@ def verify_codec_vectors_dict(data: Any) -> tuple[list[str], list[str]]:
             detail = f"unexpected CodecError: {exc}"
         _record_result(lines, failures, label, ok, detail)
 
-    # 9. pow_outer
-    for idx, row in enumerate(root["pow_outer"]):
-        d = _require_exact_keys(row, {"inner", "digest"}, f"pow_outer[{idx}]")
+    # 9. pow
+    # `inner` is a made-up value in these rows, not the BLAKE3 digest of `header`, so they
+    # check the 0x08 context and the 0x07 outer stage. blake3_official.rs checks BLAKE3.
+    for idx, row in enumerate(root["pow"]):
+        d = _require_exact_keys(row, {"header", "inner", "context", "digest"}, f"pow[{idx}]")
+        hdr = _header_from_json(d["header"])
         inner = parse_shorthand_hex(d["inner"])
+        exp_context = parse_shorthand_hex(d["context"])
         exp_digest = parse_shorthand_hex(d["digest"])
-        label = f"vectors.pow_outer[{idx}]"
+        label = f"vectors.pow[{idx}]"
         try:
-            got_digest = compute_pow_outer(inner)
-            ok = got_digest == exp_digest
+            got_context = compute_pow_context(hdr)
+            got_digest = compute_pow_outer(inner, hdr.nonce, got_context)
+            ok = got_context == exp_context and got_digest == exp_digest
             detail = (
-                f"digest={got_digest.hex()}"
+                f"context={got_context.hex()} digest={got_digest.hex()}"
                 if ok
-                else f"got={got_digest.hex()} exp={exp_digest.hex()}"
+                else (
+                    f"context={got_context.hex()} (exp {exp_context.hex()}), "
+                    f"digest={got_digest.hex()} (exp {exp_digest.hex()})"
+                )
             )
         except CodecError as exc:
             ok = False
