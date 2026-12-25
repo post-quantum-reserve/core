@@ -73,6 +73,10 @@ opt-level = 3
 [profile.dev.package.wallet]
 opt-level = 3
 
+# The hash functions are compiled into the crate that calls them, and tests hash whole blocks.
+[profile.dev.package.node]
+opt-level = 3
+
 # The tests of crates/devnet pass hundreds of blocks through its hexadecimal text.
 [profile.dev.package.node-rpc]
 opt-level = 3

@@ -117,18 +117,18 @@ A wallet that knows its coins builds a signing request like this ([`pay.rs`](../
 
 | Command | What it does |
 | --- | --- |
-| `balance` | Says how much can be spent in the next block, how much was mined less than 720 blocks ago, and how much comes with the next block |
+| `balance` | Says how much can be spent in the next block, how much was mined less than 720 blocks ago, and how much comes from payments that wait for a block |
 | `receive` | Prints the first receive address that was never used. This keeps the rule of section 5 |
 | `send` | Shows the payment as `pqr-wallet sign` does, asks, signs, writes the transaction to a file and gives it to the node |
 | `send … --instead-of <file>` | The same, but the new payment spends all coins of the one in the file, so that they cannot both go through |
 | `submit` | Gives such a file to the node, or says in which block the payment already is, or that a block spent its coins in another payment |
 
 - **Nothing is stored** but the wallet file. Every command makes the keys and reads the chain from genesis, exactly as a restore does. That is simple and cannot get out of step, but slow: making the keys took about 3 seconds on our test machine with four cores, and longer for each address used. A wallet for daily use needs a store of what it found.
-- **Payments that wait** for the next block count as if they were in it. The wallet does not choose their coins again, and spends their change one block later.
-- **A payment that does not arrive** may be lost, because the node keeps waiting payments in memory only. Submit its file again.
-- **Paying anew can pay twice.** A signed payment never expires. Even if the node refuses it and no block contains it, it can go through later, when somebody who has seen it sends it again. A new payment may use other coins, and then both go through. So use `send --instead-of` with the file of the old one. It refuses if one of the old coins cannot be spent now, for example because the old payment waits for the next block.
+- **Payments that wait** for a block count as if they were in the next one. The wallet does not choose their coins again, and does not spend their change before they are in a block.
+- **A payment that does not arrive** may be lost, for example because the node keeps waiting payments in memory only. Submit its file again. If the node refuses it because of a low fee, raise the fee as in the next point.
+- **Paying anew can pay twice.** A signed payment never expires. Even if the node refuses it and no block contains it, it can go through later, when somebody who has seen it sends it again. A new payment may use other coins, and then both go through. So use `send --instead-of` with the file of the old one. This also raises the fee of a payment that still waits. It refuses if one of the old coins cannot be spent now, for example because a block has spent it.
 - **"Not paid"** means that a block spends a coin of this payment in another one, so this one cannot go through unless a reorganization removes that block. The message names the other payment. If both were meant to pay the same thing, the other one has paid it, so do not pay anew. This happens when one was sent instead of the other, directly or over several steps, and either of them can be the one that went through. Otherwise it is safe to pay anew when some more blocks have followed. A payment that spends the change of a payment that was not paid cannot go through either, but the wallet does not say so. If the payment before it can still go through, submit that one first.
-- **Fee.** As in section 6, unless `--fee` names another one. The node has no fee market yet (item T3), so a higher fee does not help.
+- **Fee.** As in section 6, unless `--fee` names another one. A payment with a [higher rate](./mempool.md#3-the-order) is mined first.
 - **`--gap`** searches further than 20 unused addresses, for the two cases in section 5. Then send the coins to the address that `receive` prints, because every search reaches that one.
 
 The wallet believes its node about the chain. It checks that the first block is its own genesis block, that each block follows the one before and that the transactions match the header, but not the proof of work or the signatures. `submit` works without a wallet file, so it does not know the genesis block.

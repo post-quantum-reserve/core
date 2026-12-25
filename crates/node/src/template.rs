@@ -25,6 +25,14 @@ pub trait TemplateRules: ChainRules {
         tx: &Transaction,
         coins: &mut Coins<'_>,
     ) -> Result<Option<u64>, StoreError>;
+
+    /// Like [`spend`](TemplateRules::spend), but the signatures need not be right.
+    fn spend_unsigned(
+        &self,
+        height: u64,
+        tx: &Transaction,
+        coins: &mut Coins<'_>,
+    ) -> Result<Option<u64>, StoreError>;
 }
 
 /// The block after the active tip, while its transactions are being chosen.
@@ -43,8 +51,22 @@ impl NextBlock<'_> {
     /// The limits of the whole block, such as its weight, are not checked here but by
     /// [`ChainStore::check_template`].
     pub fn add(&mut self, tx: &Transaction) -> Result<Option<u64>, StoreError> {
+        self.ask(|rules, height, coins| rules.spend(height, tx, coins))
+    }
+
+    /// Like [`NextBlock::add`], but does not check the signatures. For transactions whose signatures
+    /// were right before, or are checked before anybody relies on the answer. A block for a miner
+    /// still passes [`ChainStore::check_template`], which checks them all.
+    pub fn add_unsigned(&mut self, tx: &Transaction) -> Result<Option<u64>, StoreError> {
+        self.ask(|rules, height, coins| rules.spend_unsigned(height, tx, coins))
+    }
+
+    fn ask(
+        &mut self,
+        spend: impl FnOnce(&dyn TemplateRules, u64, &mut Coins<'_>) -> Result<Option<u64>, StoreError>,
+    ) -> Result<Option<u64>, StoreError> {
         let (fee, changes, _) = Coins::ask(self.index, &self.coins, |coins| {
-            self.rules.spend(self.height, tx, coins)
+            spend(self.rules, self.height, coins)
         })?;
         if fee.is_some() {
             self.coins.extend(changes);

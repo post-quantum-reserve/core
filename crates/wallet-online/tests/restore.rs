@@ -174,7 +174,7 @@ fn a_restored_wallet_finds_its_coins_and_pays() {
         };
         format!(
             "Height   {height}\nReady    {}\nMined    {}, less than 720 blocks ago\n\
-             Coming   {}, in the next block\n",
+             Coming   {}, in payments that wait for a block\n",
             total(ready),
             total(mined),
             total(coming)
@@ -189,19 +189,33 @@ fn a_restored_wallet_finds_its_coins_and_pays() {
     let (first, second) = (dir.file("first"), dir.file("second"));
     let (never, last) = (dir.file("never"), dir.file("last"));
     let send = |node, amount: &str, options: &[&str]| {
-        let payment = ["send", &restored, &to, amount, "--fee", "0.00000007"];
+        let payment = ["send", &restored, &to, amount, "--fee", "0.0002"];
         at(node, &[&payment[..], options].concat(), "yes\n")
     };
-    let sent = send(node, "10.5", &["--out", &first]).unwrap();
+    // The first try waits when the next one takes its place, and pays the default fee: 16,900 for
+    // two inputs and two outputs. The next one pays for both.
+    let early = dir.file("early");
+    let payment = ["send", &restored, &to, "10", "--out", &early, "--yes"];
+    let sent = online(&payment);
+    assert!(sent.contains("Fee      0.00016900 PQR"), "{sent}");
+    let payment = ["send", &restored, &to, "10.5", "--out", &first];
+    let sent = at(
+        node,
+        &[&payment[..], &["--instead-of", &early]].concat(),
+        "yes\n",
+    );
+    let sent = sent.unwrap();
+    let info: Value = call(node, "getchaininfo", json!({})).unwrap();
+    assert_eq!(info["pending_transactions"], 1);
     // It spends the two largest coins, which are the oldest ones.
-    let change = coins[0] + coins[1] - 1_050_000_007;
+    let change = coins[0] + coins[1] - 1_050_033_800;
     for line in [
         format!("Pays     10.50000000 PQR to {to}"),
         format!(
             "Change   {} back to this wallet, shake change key 2",
             coins_text(change)
         ),
-        "Leaves   10.50000007 PQR in total, with 1 payment(s)".into(),
+        "Leaves   10.50033800 PQR in total, with 1 payment(s)".into(),
         "Type yes to sign: Signed.".into(),
     ] {
         assert!(sent.lines().any(|l| l == line), "{line}\n{sent}");
@@ -211,14 +225,9 @@ fn a_restored_wallet_finds_its_coins_and_pays() {
     let known: Value = call(node, "sendtransaction", transaction).unwrap();
     let id = known["txid"].as_str().unwrap();
     let waiting = sent.lines().last().unwrap();
-    assert_eq!(waiting, format!("Waiting for the next block: {id}"));
+    assert_eq!(waiting, format!("Waiting for a block: {id}"));
     // Submitting it again is harmless.
     assert_eq!(online(&["submit", &first]).trim(), waiting);
-
-    // The next payment leaves out the coins that the first one spends, so it is no replacement.
-    let replace = ["--out", &never, "--instead-of", &first];
-    let error = send(node, "9", &replace).unwrap_err();
-    assert!(error.contains("a new one could pay twice"), "{error}");
 
     // This one never gets to the node. The wallet says how to pay anew without paying twice.
     let error = send(refusing, "9", &["--out", &never]).unwrap_err();
@@ -256,22 +265,24 @@ fn a_restored_wallet_finds_its_coins_and_pays() {
         assert!(error.contains(&format!("still in {never}")), "{error}");
     }
 
-    let damaged = json!({ "transactions": ["00"] });
-    let faults = vec![("getpending", Ok(damaged))];
-    let error = at(
-        serve(Arc::new(Faulty(service, faults))),
-        &["balance", &restored],
-        "",
-    );
-    assert!(error.unwrap_err().contains("a waiting transaction"));
+    for (answer, reason) in [
+        (
+            json!({ "transactions": ["00"], "next": null }),
+            "a waiting transaction",
+        ),
+        (json!({ "transactions": [], "next": 5 }), "repeats"),
+    ] {
+        let faults = vec![("getpending", Ok(answer))];
+        let node = serve(Arc::new(Faulty(service.clone(), faults)));
+        let error = at(node, &["balance", &restored], "").unwrap_err();
+        assert!(error.contains(reason), "{error}");
+    }
 
     let replace = ["--out", &second, "--instead-of", &never];
     let sent = send(node, "11", &replace).unwrap();
     let waiting = sent.lines().last().unwrap();
-    let second_id = waiting
-        .strip_prefix("Waiting for the next block: ")
-        .unwrap();
-    let changes = [change, coins[2] + coins[3] - 1_100_000_007];
+    let second_id = waiting.strip_prefix("Waiting for a block: ").unwrap();
+    let changes = [change, coins[2] + coins[3] - 1_100_020_000];
     assert_eq!(
         online(&["balance", &restored]),
         balance(723, [&[], &coins[4..], &changes])
@@ -288,6 +299,10 @@ fn a_restored_wallet_finds_its_coins_and_pays() {
         assert_eq!(online(&["submit", &first]), paid);
         mine(node, STRANGER);
     }
+    // So it cannot be replaced any more.
+    let replace = ["--out", &last, "--instead-of", &first];
+    let error = send(node, "9", &replace).unwrap_err();
+    assert!(error.contains("a new one could pay twice"), "{error}");
     // This one lost its coins to its replacement, so the payee has been paid.
     let error = at(node, &["submit", &never], "").unwrap_err();
     assert!(error.starts_with("Not paid: "), "{error}");

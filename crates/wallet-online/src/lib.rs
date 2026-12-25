@@ -13,6 +13,7 @@ use node_rpc::hex::Hex;
 use node_rpc::jsonrpc::RpcError;
 use serde::Deserialize;
 use serde_json::json;
+use std::collections::HashSet;
 use std::io::{BufRead, Write};
 use std::net::{Ipv4Addr, SocketAddr};
 use wallet::cli::{address_of, print, read_file, read_wallet, sign_reviewed, Args, Result};
@@ -33,9 +34,10 @@ pqr-wallet-online: test wallet that uses a node on this computer. Pre-launch: no
   send <wallet> <address> <amount> --out <file> [--instead-of <file>] [--fee <amount>]
        [--scheme shake|sha2] [--yes]
       Shows the payment, asks, signs it, writes it to the file and gives it to the node.
-      --instead-of names an older payment that did not arrive. The new one spends all of its
+      --instead-of names an older payment that is in no block yet. The new one spends all of its
       coins, so that they cannot both go through. --scheme is for the key of the change. The fee
-      is the least that nodes pass on, unless --fee names one.
+      is the least that nodes pass on, and with --instead-of also the older payment's fee, unless
+      --fee names one.
   submit <file>
       Gives a signed payment to the node again, or for the first time. If it is already in a
       block, or another payment has taken its coins there, says in which one.
@@ -98,15 +100,54 @@ fn blocks(node: SocketAddr) -> Result<impl FnMut(u64) -> Result<Option<Vec<u8>>>
 #[derive(Deserialize)]
 struct Pending {
     transactions: Vec<Hex<Vec<u8>>>,
+    next: Option<u64>,
 }
 
-/// Searches the chain and the payments that wait for the next block.
-fn find(node: SocketAddr, gap: u32, wallet: &Wallet) -> Result<Found> {
-    let pending: Pending = call(node, "getpending", json!({})).map_err(|e| e.to_string())?;
-    let pending = pending.transactions.iter();
-    let waiting: std::result::Result<Vec<_>, _> =
-        pending.map(|tx| Transaction::decode(&tx.0)).collect();
-    let waiting = waiting.map_err(|_| "a waiting transaction from the node is damaged")?;
+/// The transactions that wait for a block, parents before their children.
+fn waiting(node: SocketAddr) -> Result<Vec<Transaction>> {
+    let mut found = Vec::new();
+    let mut after = None;
+    loop {
+        let page: Pending =
+            call(node, "getpending", json!({ "after": after })).map_err(|e| e.to_string())?;
+        let page_of = |tx: &Hex<Vec<u8>>| Transaction::decode(&tx.0);
+        let txs: std::result::Result<Vec<_>, _> = page.transactions.iter().map(page_of).collect();
+        found.extend(txs.map_err(|_| "a waiting transaction from the node is damaged")?);
+        match page.next {
+            None => return Ok(found),
+            next if next > after => after = next,
+            _ => return Err("the node repeats its waiting transactions".into()),
+        }
+    }
+}
+
+/// Takes out what a new payment instead of `old` replaces: all that spends a coin of `old`, such as
+/// `old` itself, and what depends on that.
+fn without(waiting: &mut Vec<Transaction>, old: &Spend) {
+    let mut gone = HashSet::new();
+    waiting.retain(|tx| {
+        let BaseTx::Spend(spend) = tx.base() else {
+            return true;
+        };
+        let replaced = spend.inputs.as_slice().iter().any(|input| {
+            let old = old.inputs.as_slice().iter();
+            let coin = input.prevout;
+            gone.contains(&coin.txid) || old.map(|input| input.prevout).any(|old| old == coin)
+        });
+        if replaced {
+            gone.insert(txid(&tagged_sha3, tx.base()));
+        }
+        !replaced
+    });
+}
+
+/// Searches the chain and the payments that wait for a block, as they are without the ones that a
+/// payment instead of `old` replaces.
+fn find(node: SocketAddr, gap: u32, wallet: &Wallet, old: Option<&Spend>) -> Result<Found> {
+    let mut waiting = waiting(node)?;
+    if let Some(old) = old {
+        without(&mut waiting, old);
+    }
     let digest = |path: &KeyPath| wallet.key(path).locking_digest();
     scan(&wallet.genesis_id, gap, digest, blocks(node)?, &waiting).map_err(|e| e.to_string())
 }
@@ -122,7 +163,7 @@ fn gap(args: &mut Args) -> Result<u32> {
 fn balance(node: SocketAddr, args: &mut Args, output: &mut dyn Write) -> Result<()> {
     let gap = gap(args)?;
     let [path] = args.files(["the wallet file"])?;
-    let found = find(node, gap, &read_wallet(&path)?)?;
+    let found = find(node, gap, &read_wallet(&path)?, None)?;
     let next = found.height.saturating_add(1);
     let total = |wanted: &dyn Fn(&Coin) -> bool| {
         let coins = found.coins.iter().filter(|coin| wanted(coin));
@@ -132,7 +173,7 @@ fn balance(node: SocketAddr, args: &mut Args, output: &mut dyn Write) -> Result<
     };
     let text = format!(
         "Height   {}\nReady    {}\nMined    {}, less than {COINBASE_MATURITY} blocks ago\n\
-         Coming   {}, in the next block\n",
+         Coming   {}, in payments that wait for a block\n",
         found.height,
         total(&|coin| coin.spendable_at(next)),
         total(&|coin| coin.is_coinbase && !coin.spendable_at(next)),
@@ -145,7 +186,7 @@ fn receive(node: SocketAddr, args: &mut Args, output: &mut dyn Write) -> Result<
     let (scheme, gap) = (args.scheme()?, gap(args)?);
     let [path] = args.files(["the wallet file"])?;
     let wallet = read_wallet(&path)?;
-    let path = find(node, gap, &wallet)?
+    let path = find(node, gap, &wallet, None)?
         .unused
         .next(scheme, Branch::Receive);
     print(output, &format!("{}\n", address_of(&wallet, &path)))
@@ -173,8 +214,8 @@ fn send(
     let wallet = read_wallet(&path)?;
     let to = Address::parse_for(wallet.network, &to).map_err(|e| format!("{to}: {e}"))?;
 
-    let found = find(node, gap, &wallet)?;
     let old = old.as_ref().map(|old| &old.spend);
+    let found = find(node, gap, &wallet, old)?;
     let request = pay(&wallet, &found, &to, amount, fee, scheme, old).map_err(|e| e.to_string())?;
     let reviewed = request.review(&wallet).map_err(|e| e.to_string())?;
     sign_reviewed(&wallet, reviewed, &out, yes, input, output)?;
@@ -220,7 +261,7 @@ fn submit_file(node: SocketAddr, path: &str, output: &mut dyn Write) -> Result<(
     let sent: std::result::Result<Sent, _> = call(node, "sendtransaction", transaction);
     let error = match sent {
         Ok(sent) if sent.txid.0 == payment.txid => {
-            return print(output, &format!("Waiting for the next block: {id}\n"));
+            return print(output, &format!("Waiting for a block: {id}\n"));
         }
         Ok(_) => "the node answered for another payment".into(),
         // It also refuses a payment that is in a block.
