@@ -495,6 +495,15 @@ class TestCliJsonAndUntrustedInputSafety(unittest.TestCase):
             [[8, 16], [2], [25, 100], [50], 60, 90, 4],
         )
 
+    def test_speed_and_redb_factors_are_used(self) -> None:
+        # 100% full, year 10: 612,743,400 signatures / 1,407 = 435,496 s = 5.04 d; / 250 = 28.37 d.
+        for rate, days in (("1407", "5.04 d"), ("2.5e2", "28.37 d")):
+            _, out, _ = self.run_cli(["--checks-per-sec", rate])
+            self.assertEqual(self.rows(out, 3, "1-in / 2-out")[8][-1], days)
+        # 100% full, year 1: 15,573,412,860 B * 1.65 = 25.70 GB and * 2.57 = 40.02 GB.
+        _, out, _ = self.run_cli(["--redb-compacted-factor", "1.65", "--redb-uncompacted-factor", "2.57"])
+        self.assertEqual(self.rows(out, 2, "1-in / 2-out")[6][7], "25.70 GB / 40.02 GB")
+
     def test_override_flips_provenance_from_measured_to_assumed(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             cfg_path = Path(tmp) / "custom.json"
