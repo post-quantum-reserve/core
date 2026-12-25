@@ -87,7 +87,7 @@ Consensus code (anything in `crates/node/` or workspace dependencies deciding bl
 
 ### Phase 0 Scope Limits
 
-- No live mainnet or testnet funds, deployed P2P daemon, RPC server, or persistent wallet keystore exists on `main` today.
+- No live Mainnet or Testnet funds and no deployed node exist today. [`crates/node`](../crates/node/), [`crates/node-rpc`](../crates/node-rpc/), [`crates/devnet`](../crates/devnet/) and the wallet crates are prototypes for local tests. The RPC server accepts connections from the same computer only, and wallet files are not encrypted.
 - [`crates/pq-bench/`](../crates/pq-bench/) and [`crates/adversary-sim/`](../crates/adversary-sim/) are offline benchmarking and simulation tools, not consensus or network services.
 - Public PR review findings are publicly visible on GitHub.
 

@@ -4,14 +4,19 @@
 //! An attacker who controls all of a node's connections can hide the real chain from it. The
 //! rules here make that expensive: outbound peers are in different address groups, a sender can
 //! fill only a part of the address table, inbound peers never supply an outbound address
-//! directly, and the seeds are asked again when blocks stop coming.
+//! directly. Hostile peers can still take all places in time, because they never leave. So the node
+//! also asks a seed at random times whether its peers hide blocks, and one that did loses its place.
 //!
 //! Nothing here opens a socket or reads a clock. The code that owns the connections reports what
 //! happens to them, and calls [`Finder::dial`] about once a second.
 
 use super::message::{AddrEntry, Hello, MAX_ADDRESSES, WANTS_TRANSACTIONS};
-use super::peers::{Group, InboundPeer, Outbound, PeerId, MAX_BLOCK_ONLY, MAX_FULL, MAX_TEMPORARY};
+use super::peers::{
+    most_served, Check, Group, InboundPeer, Newcomer, Outbound, PeerId, MAX_BLOCK_ONLY, MAX_FULL,
+    MAX_TEMPORARY,
+};
 use super::table::{canonical, is_public, keyed, Damaged, Entry, HashFn, Table, OLD_AFTER};
+use core_types::chainwork::ChainWork;
 use core_types::Hash32;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
@@ -20,11 +25,25 @@ use std::time::Duration;
 
 /// Operators of seeds that a node stays connected to during its first sync.
 pub const SEED_OPERATORS: usize = 3;
-/// How long without a new block until the node asks somebody else.
+/// Age of the newest block at which the node asks somebody else.
 pub const NO_BLOCK_FOR: Duration = Duration::from_secs(30 * 60);
+/// Each node adds a random part of this. Otherwise all of them would ask the seeds in the same
+/// second.
+pub const NO_BLOCK_WITHIN: Duration = Duration::from_secs(2 * 60);
 /// Shortest time between two attempts to reach one address, and between the end of one temporary
 /// connection and the start of the next.
 pub const RETRY_AFTER: Duration = Duration::from_secs(10 * 60);
+/// After [`RETRY_AFTER`], the next temporary connection starts at a random second within this time,
+/// also while blocks arrive. That makes one an hour on average.
+pub const CHECK_WITHIN: Duration = Duration::from_secs(100 * 60);
+/// Longest life of a temporary connection.
+pub const CHECK_TIME: Duration = Duration::from_secs(10 * 60);
+/// Time in which the lasting peers have to pass on what a temporary peer has shown, plus
+/// [`LATE_EACH`] for each missing block. After that they have hidden it.
+pub const LATE_AFTER: Duration = Duration::from_secs(2 * 60);
+pub const LATE_EACH: Duration = Duration::from_secs(5);
+/// How long the node goes on as if no block arrived after it has found hidden ones.
+pub const ALERT_FOR: Duration = DAY;
 /// Most attempts within [`DIAL_WINDOW`]. A network that refuses every attempt at once would
 /// otherwise keep the node dialling without a pause.
 pub const MAX_DIALS: usize = 11;
@@ -48,6 +67,10 @@ pub const MAX_REMEMBERED_PER_GROUP: usize = 1_000;
 pub const MAX_FROM_PEER: usize = 1_000;
 /// Inbound peers protected for each of the four reasons.
 pub const PROTECTED: usize = 4;
+/// Inbound peers that a node with full places keeps in their first minute (G1).
+pub const MAX_NEW: usize = 32;
+/// How long an inbound peer counts as new.
+pub const NEW_FOR: Duration = Duration::from_secs(60);
 /// Most of its own addresses that a node remembers from connections to itself.
 const MAX_OWN: usize = 16;
 
@@ -83,8 +106,11 @@ struct Conn {
     kind: Option<Outbound>,
     /// Whether it is a block-only peer of the last run.
     was_saved: bool,
+    opened: Duration,
     /// Whether the handshake is done.
     ready: bool,
+    /// Whether this temporary peer has answered. Until one has, the node tries others.
+    checked: bool,
     /// What its handshake named.
     services: u64,
     /// Whether to send it addresses.
@@ -114,9 +140,34 @@ pub struct Finder {
     sample: Option<Sample>,
     own: Vec<SocketAddr>,
     first_sync: bool,
-    last_block: Duration,
-    /// When the last temporary connection that worked was closed.
+    /// [`NO_BLOCK_FOR`] and the random part of this node.
+    no_block_for: Duration,
+    /// When the newest block will be that old.
+    no_block_at: Duration,
+    /// When the last temporary connection with an answer ended.
     last_check: Option<Duration>,
+    /// When to open the next one, even if blocks arrive.
+    check_at: Duration,
+    missing: Option<Missing>,
+    alert_until: Duration,
+}
+
+/// Blocks that a temporary peer has shown and this node lacks.
+struct Missing {
+    /// The work of the chain that ends in them.
+    work: ChainWork,
+    since: Duration,
+    /// When the lasting peers have hidden them.
+    late_at: Duration,
+}
+
+/// What follows from [`Finder::checked`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Checked {
+    /// This temporary peer is a full one from now on.
+    pub keep: Option<PeerId>,
+    /// The peers to disconnect.
+    pub leave: Vec<PeerId>,
 }
 
 /// Where the next outbound address comes from.
@@ -149,17 +200,26 @@ impl Finder {
         Ok(Finder::with(config, table, peers, rng, now))
     }
 
-    fn with(mut config: Config, table: Table, saved: Vec<SocketAddr>, rng: Rng, now: Now) -> Self {
+    fn with(
+        mut config: Config,
+        table: Table,
+        saved: Vec<SocketAddr>,
+        mut rng: Rng,
+        now: Now,
+    ) -> Self {
         for seed in &mut config.seeds {
             seed.addr = canonical(seed.addr.ip(), seed.addr.port());
         }
         if let Some((own, _)) = &mut config.own {
             *own = canonical(own.ip(), own.port());
         }
+        let spread = rng.below(NO_BLOCK_WITHIN.as_secs() as usize);
+        let no_block_for = NO_BLOCK_FOR + Duration::from_secs(spread as u64);
         Finder {
             own: config.own.iter().map(|(addr, _)| *addr).collect(),
             config,
             table,
+            check_at: next_check(&mut rng, now),
             rng,
             conns: BTreeMap::new(),
             saved,
@@ -167,8 +227,11 @@ impl Finder {
             passed_on: PassedOn::default(),
             sample: None,
             first_sync: true,
-            last_block: now.mono,
+            no_block_for,
+            no_block_at: now.mono + no_block_for,
             last_check: None,
+            missing: None,
+            alert_until: Duration::ZERO,
         }
     }
 
@@ -194,9 +257,15 @@ impl Finder {
         self.first_sync = false;
     }
 
-    /// A new block extended the best chain.
-    pub fn new_block(&mut self, now: Now) {
-        self.last_block = now.mono;
+    /// The best chain has a new last block, with this timestamp. Peers that hold blocks back do not
+    /// make them any younger.
+    pub fn new_block(&mut self, timestamp: u64, now: Now) {
+        let age = if self.first_sync {
+            0
+        } else {
+            now.unix.saturating_sub(timestamp)
+        };
+        self.no_block_at = now.mono + self.no_block_for.saturating_sub(Duration::from_secs(age));
     }
 
     /// Opens at most one connection, and returns whether it did. `connect` has to return at once,
@@ -222,7 +291,7 @@ impl Finder {
             return false;
         };
         self.tried.insert(addr, now.mono);
-        let mut conn = Conn::new(addr, Some(kind));
+        let mut conn = Conn::new(addr, Some(kind), now);
         conn.was_saved = self.saved.contains(&addr);
         self.saved.retain(|a| *a != addr);
         self.conns.insert(id, conn);
@@ -236,8 +305,8 @@ impl Finder {
                 return Some((*addr, Outbound::BlockOnly));
             }
         }
-        let no_blocks = now.mono >= self.last_block + NO_BLOCK_FOR;
-        if no_blocks
+        let no_blocks = now.mono >= self.no_block_at || now.mono < self.alert_until;
+        if (no_blocks || !self.first_sync && now.mono >= self.check_at)
             && self.open(Outbound::Temporary) < MAX_TEMPORARY
             && self
                 .last_check
@@ -245,7 +314,12 @@ impl Finder {
         {
             // A seed is allowed here even if an outbound peer is in its address group. Otherwise
             // hostile peers next to the seeds could prevent this check.
-            let addr = self.pick_seed(|_| true, true).or_else(|| self.pick());
+            // Without a seed, one that worked before is the best choice. The rest of the table and
+            // the peers' own answers are easier to fill for an attacker.
+            let addr = self
+                .pick_seed(|_| true, true)
+                .or_else(|| self.pick_from_table(true))
+                .or_else(|| self.pick());
             if let Some(addr) = addr {
                 return Some((addr, Outbound::Temporary));
             }
@@ -330,7 +404,11 @@ impl Finder {
             let source = sources.swap_remove(self.rng.below(sources.len()));
             let addr = match source {
                 Source::Seeds => self.pick_seed(|_| true, false),
-                Source::Table => self.pick_from_table(),
+                Source::Table => {
+                    let first = self.rng.below(2) == 1;
+                    let addr = self.pick_from_table(first);
+                    addr.or_else(|| self.pick_from_table(!first))
+                }
                 Source::Peer(id) => {
                     let sent = self.conns.get(&id).map(|c| c.sent.iter());
                     let known: Vec<_> = sent
@@ -349,17 +427,15 @@ impl Finder {
         None
     }
 
-    fn pick_from_table(&mut self) -> Option<SocketAddr> {
-        let first = self.rng.below(2) == 1;
-        [first, !first].into_iter().find_map(|worked| {
-            let known: Vec<_> = self
-                .table
-                .part(worked)
-                .map(|e| e.addr)
-                .filter(|a| self.may_dial_unlisted(a))
-                .collect();
-            self.rng.choose(&known)
-        })
+    /// An address from the part of the table for those that worked, or from the other part.
+    fn pick_from_table(&mut self, worked: bool) -> Option<SocketAddr> {
+        let known: Vec<_> = self
+            .table
+            .part(worked)
+            .map(|e| e.addr)
+            .filter(|a| self.may_dial_unlisted(a))
+            .collect();
+        self.rng.choose(&known)
     }
 
     /// Whether an address that comes from somewhere other than the seed list may be dialled.
@@ -398,11 +474,11 @@ impl Finder {
         let conn = self
             .conns
             .entry(id)
-            .or_insert_with(|| Conn::new(canonical(addr.ip(), addr.port()), kind));
+            .or_insert_with(|| Conn::new(canonical(addr.ip(), addr.port()), kind, now));
         conn.ready = true;
         conn.services = hello.services;
         conn.gossip = match conn.kind {
-            Some(kind) => kind != Outbound::BlockOnly,
+            Some(kind) => kind == Outbound::Full,
             // An inbound peer that wants no transactions may use this connection for blocks only.
             None => hello.flags & WANTS_TRANSACTIONS != 0,
         };
@@ -417,12 +493,11 @@ impl Finder {
         let Some(conn) = self.conns.remove(&id) else {
             return;
         };
-        if conn.ready && conn.kind == Some(Outbound::Temporary) {
-            self.last_check = Some(now.mono);
+        if conn.checked {
+            self.check_ended(&conn.addr, now);
         }
         if conn.ready {
-            // Nobody may find out who the block-only peers are, not even after the connection.
-            if matches!(conn.kind, Some(Outbound::Full | Outbound::Temporary)) {
+            if conn.kind.is_some() && !conn.is_secret() {
                 self.table.seen(&conn.addr, conn.services, now.unix);
             }
         } else if self.conns.values().any(|c| c.kind.is_some() && c.ready) {
@@ -432,6 +507,138 @@ impl Finder {
             // starts before its network does.
             self.saved.push(conn.addr);
         }
+    }
+
+    /// The temporary peer, once its handshake is done.
+    pub fn temporary(&self) -> Option<PeerId> {
+        let mut conns = self.conns.iter();
+        conns
+            .find(|(_, c)| c.ready && c.kind == Some(Outbound::Temporary))
+            .map(|(id, _)| *id)
+    }
+
+    /// The work of the chain that a temporary peer has shown, while it has not arrived.
+    pub fn missing(&self) -> Option<ChainWork> {
+        self.missing.as_ref().map(|m| m.work)
+    }
+
+    /// Takes in how the chain of the temporary peer compares, after each of its answers and once a
+    /// second. `arrived` is [`Finder::missing`] once the validated blocks have as much work.
+    ///
+    /// If the lasting peers do not pass on in time what this one has shown, they hide blocks, and it
+    /// becomes a full peer in the place of a random one of them. Only one leaves, because the proof
+    /// can be forged: a hostile seed that also mines can show a block that nobody else has seen.
+    pub fn checked(
+        &mut self,
+        temporary: Option<(PeerId, Check)>,
+        arrived: Option<ChainWork>,
+        now: Now,
+    ) -> Checked {
+        self.missing.take_if(|m| Some(m.work) == arrived);
+        // It may have closed since.
+        let temporary = temporary.filter(|(id, _)| self.temporary() == Some(*id));
+        if let Some((id, check)) = temporary {
+            self.answered(id, check, now);
+        }
+        if let Some(missing) = self.missing.take_if(|m| now.mono >= m.late_at) {
+            let suspects = self.suspects(missing.since);
+            if !suspects.is_empty() {
+                self.alert_until = now.mono + ALERT_FOR;
+                let knows = |(_, check): &(_, Check)| matches!(check, Check::Ahead(..));
+                let keep = temporary.filter(knows).map(|(id, _)| id);
+                keep.into_iter().for_each(|id| self.promote(id, now));
+                let leave = self.make_room(keep, suspects);
+                return Checked { keep, leave };
+            }
+        }
+        let over = temporary.filter(|(id, check)| self.is_over(*id, *check, now));
+        Checked {
+            keep: None,
+            leave: over.into_iter().map(|(id, _)| id).collect(),
+        }
+    }
+
+    fn answered(&mut self, id: PeerId, check: Check, now: Now) {
+        let Some(conn) = self.conns.get_mut(&id) else {
+            return;
+        };
+        let is_first = !conn.checked;
+        conn.checked |= !matches!(check, Check::Waiting | Check::Syncing);
+        // During the first sync blocks are missing anyway.
+        if let (Check::Ahead(blocks, work), true, false) = (check, is_first, self.first_sync) {
+            let blocks = u32::try_from(blocks).unwrap_or(u32::MAX);
+            self.missing.get_or_insert(Missing {
+                work,
+                since: now.mono,
+                late_at: now.mono + LATE_AFTER + LATE_EACH.saturating_mul(blocks),
+            });
+        }
+    }
+
+    fn is_over(&self, id: PeerId, check: Check, now: Now) -> bool {
+        let opened = self.conns.get(&id).map(|c| c.opened);
+        let is_late = opened.is_some_and(|at| now.mono >= at + CHECK_TIME);
+        match check {
+            Check::Nothing => true,
+            // What it showed first has arrived.
+            Check::Ahead(..) if !self.first_sync && self.missing.is_none() => true,
+            // The first header sync can take longer. C11 limits it.
+            Check::Syncing => is_late && !self.first_sync,
+            Check::Waiting | Check::Ahead(..) => is_late,
+        }
+    }
+
+    /// The full peers that have been connected since then. Others may not have known of the blocks.
+    fn suspects(&self, since: Duration) -> Vec<PeerId> {
+        let conns = self.conns.iter();
+        conns
+            .filter(|(_, c)| c.kind == Some(Outbound::Full) && c.opened <= since)
+            .map(|(id, _)| *id)
+            .collect()
+    }
+
+    /// Turns the temporary peer into a full one.
+    fn promote(&mut self, id: PeerId, now: Now) {
+        let Some(conn) = self.conns.get_mut(&id) else {
+            return;
+        };
+        conn.kind = Some(Outbound::Full);
+        conn.checked = false;
+        conn.gossip = true;
+        let addr = conn.addr;
+        self.check_ended(&addr, now);
+    }
+
+    /// The peers that have to leave: any that shares the address group of the new full peer, and a
+    /// random suspect if there are still too many. Without a new one, a place has to be free for a
+    /// seed.
+    fn make_room(&mut self, new: Option<PeerId>, mut suspects: Vec<PeerId>) -> Vec<PeerId> {
+        let group = new.and_then(|id| self.conns.get(&id));
+        let group = group.map(|c| Group::of(c.addr.ip()));
+        let shares = |c: &Conn| !self.config.private && Some(Group::of(c.addr.ip())) == group;
+        let others = self.conns.iter().filter(|(id, _)| Some(**id) != new);
+        let mut leave: Vec<_> = others
+            .filter(|(_, c)| c.kind.is_some() && shares(c))
+            .map(|(id, _)| *id)
+            .collect();
+        let stay = self.conns.iter().filter(|(id, _)| !leave.contains(id));
+        let full = stay.filter(|(_, c)| c.kind == Some(Outbound::Full)).count();
+        if full + usize::from(new.is_none()) > MAX_FULL {
+            suspects.retain(|id| !leave.contains(id));
+            leave.extend(self.rng.choose(&suspects));
+        }
+        leave
+    }
+
+    /// A temporary peer at this address has answered, and is none any more.
+    fn check_ended(&mut self, addr: &SocketAddr, now: Now) {
+        self.last_check = Some(now.mono);
+        self.check_at = if self.config.seeds.iter().any(|s| s.addr == *addr) {
+            next_check(&mut self.rng, now)
+        } else {
+            // It may belong to those who hide blocks, so a seed is tried again soon.
+            now.mono + RETRY_AFTER
+        };
     }
 
     /// The node at this address turned out to be this one, so it is not dialled again. A seed is,
@@ -475,7 +682,7 @@ impl Finder {
         let Some(conn) = self.conns.get(&id) else {
             return out;
         };
-        if !conn.ready || conn.is_block_only() {
+        if !conn.ready || conn.is_secret() {
             return out;
         }
         let sender = Group::of(conn.addr.ip());
@@ -613,12 +820,14 @@ impl Finder {
 }
 
 impl Conn {
-    fn new(addr: SocketAddr, kind: Option<Outbound>) -> Self {
+    fn new(addr: SocketAddr, kind: Option<Outbound>, now: Now) -> Self {
         Conn {
             addr,
             kind,
             was_saved: false,
+            opened: now.mono,
             ready: false,
+            checked: false,
             services: 0,
             gossip: false,
             sent: VecDeque::new(),
@@ -629,6 +838,20 @@ impl Conn {
     fn is_block_only(&self) -> bool {
         self.kind == Some(Outbound::BlockOnly)
     }
+
+    /// Whether nobody may find out about this connection, not even when it has ended. Hostile peers
+    /// could cut off the block-only peers. While they hide blocks, they would pass them on as soon as
+    /// they noticed a temporary peer.
+    fn is_secret(&self) -> bool {
+        matches!(self.kind, Some(Outbound::BlockOnly | Outbound::Temporary))
+    }
+}
+
+/// When to open the next temporary connection while blocks arrive. Peers must not be able to guess
+/// it.
+fn next_check(rng: &mut Rng, now: Now) -> Duration {
+    let seconds = rng.below(CHECK_WITHIN.as_secs() as usize);
+    now.mono + RETRY_AFTER + Duration::from_secs(seconds as u64)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -644,11 +867,26 @@ fn operator(seed: &Seed) -> Operator {
     }
 }
 
-/// Which inbound peer to drop when their places are full (G1), or `None` to refuse the newcomer.
-/// It first protects the peers that are hardest to imitate, four for each reason, and then drops
-/// the newest peer of the address group with the most peers left.
-pub fn evict_inbound(peers: &[InboundPeer]) -> Option<PeerId> {
-    let mut left = peers.to_vec();
+/// Which inbound peer to drop for a newcomer when their places are full (G1), or `None` to refuse
+/// it.
+///
+/// A peer is new for a minute. If there would be more than 32 new ones, one of them goes, as
+/// [`most_served`] says. So a flood pushes out at most 32 of the others in a minute, and an honest
+/// new peer has time to ask for something. Otherwise one of the others goes. Those that are hardest
+/// to imitate are protected, four for each reason. Of the rest, it is the newest peer of the address
+/// group with the most peers left.
+pub fn evict_inbound(newcomer: &InboundPeer, peers: &[InboundPeer]) -> Option<PeerId> {
+    let now = newcomer.connected;
+    let all = peers.iter().chain([newcomer]).copied();
+    let (new, mut left): (Vec<_>, Vec<_>) = all.partition(|p| now < p.connected + NEW_FOR);
+    if new.len() > MAX_NEW {
+        let new = new.iter().map(|p| Newcomer {
+            id: p.id,
+            crowding: p.crowding,
+            arrived: p.arrived,
+        });
+        return most_served(new, now).filter(|id| *id != newcomer.id);
+    }
     protect(&mut left, |p| p.last_block.map(Reverse));
     protect(&mut left, |p| p.last_tx.map(Reverse));
     protect(&mut left, |p| p.lowest_ping);

@@ -15,10 +15,10 @@ pub const MIN_TARGET: U256 = U256::ONE;
 pub const MAX_TARGET: U256 = U256([0, 0, 0, 1 << 60]);
 
 /// Target block spacing `T = 120 s` (spec §3.3.1).
-const TARGET_SPACING_SECS: i128 = 120;
+pub const TARGET_SPACING_SECS: i128 = 120;
 
 /// ASERT half-life `H = 172,800 s` (2 days, spec §3.3.1).
-const ASERT_HALF_LIFE_SECS: i128 = 172_800;
+pub const ASERT_HALF_LIFE_SECS: i128 = 172_800;
 
 /// Fixed-point radix `2^16` of the ASERT cubic polynomial (spec §3.3.1).
 const ASERT_RADIX: u128 = 65_536;

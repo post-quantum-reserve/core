@@ -1,13 +1,14 @@
-//! The commands of `pqr-wallet`.
+//! The commands of `pqr-wallet`, and what `pqr-wallet-online` shares with them.
 
 use crate::file::{from_hex, hash_from_hex, to_hex, Wallet};
 use crate::keys::{Branch, KeyPath, Network, Seed};
 use crate::request::{Outcome, Reviewed, SigningRequest};
 use crate::text::{coins_text, seed_from_text, seed_to_text, Address};
-use core_types::codec::{SchemeId, Wire};
+use core_types::codec::{SchemeId, Transaction, Wire};
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, Read, Write};
 use std::path::Path;
+use std::process::ExitCode;
 use zeroize::Zeroizing;
 
 pub const USAGE: &str = "\
@@ -29,10 +30,31 @@ pqr-wallet: test wallet for the PQR testnet. Pre-launch: no coin exists yet.
 The wallet file is not encrypted. Requests and transactions are files of hexadecimal text.
 ";
 
-/// Largest file the wallet reads: a request with 1,024 inputs and outputs has 432 KB as text.
+/// Largest wallet or request that is read: a request with 1,024 inputs and outputs has 432 KB as
+/// text.
 const MAX_FILE_BYTES: u64 = 1 << 20;
 
-type Result<T> = std::result::Result<T, String>;
+pub type Result<T> = std::result::Result<T, String>;
+
+/// Runs a program with its arguments and the terminal.
+pub fn main_with(run: fn(&[String], &mut dyn BufRead, &mut dyn Write) -> Result<()>) -> ExitCode {
+    let args: std::result::Result<Vec<_>, _> = std::env::args_os()
+        .skip(1)
+        .map(|arg| arg.into_string())
+        .collect();
+    let mut output = std::io::stdout().lock();
+    let done = args
+        .map_err(|_| "an argument is not valid Unicode".to_owned())
+        .and_then(|args| run(&args, &mut std::io::stdin().lock(), &mut output))
+        .and_then(|()| flush(&mut output));
+    match done {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(message) => {
+            eprintln!("{message}");
+            ExitCode::FAILURE
+        }
+    }
+}
 
 /// Runs one command. `args` does not contain the program's name.
 pub fn run(args: &[String], input: &mut dyn BufRead, output: &mut dyn Write) -> Result<()> {
@@ -53,21 +75,21 @@ pub fn run(args: &[String], input: &mut dyn BufRead, output: &mut dyn Write) -> 
 }
 
 /// The arguments that no command has taken yet.
-struct Args(Vec<String>);
+pub struct Args(Vec<String>);
 
 impl Args {
-    fn new(args: &[String]) -> Self {
+    pub fn new(args: &[String]) -> Self {
         Args(args.to_vec())
     }
 
     /// Takes `--name` if it is there.
-    fn flag(&mut self, name: &str) -> bool {
+    pub fn flag(&mut self, name: &str) -> bool {
         let at = self.0.iter().position(|arg| arg == name);
         at.map(|at| self.0.remove(at)).is_some()
     }
 
     /// Takes `--name value` if it is there.
-    fn option(&mut self, name: &str) -> Result<Option<String>> {
+    pub fn option(&mut self, name: &str) -> Result<Option<String>> {
         let Some(at) = self.0.iter().position(|arg| arg == name) else {
             return Ok(None);
         };
@@ -78,11 +100,11 @@ impl Args {
         Ok(Some(self.0.remove(at)))
     }
 
-    fn required(&mut self, name: &str) -> Result<String> {
+    pub fn required(&mut self, name: &str) -> Result<String> {
         self.option(name)?.ok_or(format!("{name} is missing"))
     }
 
-    fn number(&mut self, name: &str, default: u32) -> Result<u32> {
+    pub fn number(&mut self, name: &str, default: u32) -> Result<u32> {
         match self.option(name)? {
             None => Ok(default),
             Some(text) => text
@@ -91,8 +113,17 @@ impl Args {
         }
     }
 
+    /// The scheme for new keys.
+    pub fn scheme(&mut self) -> Result<SchemeId> {
+        match self.option("--scheme")?.as_deref() {
+            None | Some("shake") => Ok(SchemeId::Shake128s),
+            Some("sha2") => Ok(SchemeId::Sha2_128s),
+            Some(_) => Err("--scheme must be shake or sha2".into()),
+        }
+    }
+
     /// Takes the remaining arguments, which must be the file names called `names`.
-    fn files<const N: usize>(&mut self, names: [&str; N]) -> Result<[String; N]> {
+    pub fn files<const N: usize>(&mut self, names: [&str; N]) -> Result<[String; N]> {
         if let Some(option) = self.0.iter().find(|arg| arg.starts_with("--")) {
             return Err(format!(
                 "this command has no option {option}, or it is there twice"
@@ -174,11 +205,7 @@ fn address(args: &mut Args, output: &mut dyn Write) -> Result<()> {
     } else {
         Branch::Receive
     };
-    let scheme = match args.option("--scheme")?.as_deref() {
-        None | Some("shake") => SchemeId::Shake128s,
-        Some("sha2") => SchemeId::Sha2_128s,
-        Some(_) => return Err("--scheme must be shake or sha2".into()),
-    };
+    let scheme = args.scheme()?;
     let [path] = args.files(["the wallet file"])?;
     let wallet = read_wallet(&path)?;
     let end = first.checked_add(count).ok_or("there are no such keys")?;
@@ -206,10 +233,23 @@ fn sign(args: &mut Args, input: &mut dyn BufRead, output: &mut dyn Write) -> Res
     let [wallet, request] = args.files(["the wallet file", "the request file"])?;
     let wallet = read_wallet(&wallet)?;
     let reviewed = review(&wallet, &request)?;
-    print(output, &describe(&wallet, &reviewed))?;
+    sign_reviewed(&wallet, reviewed, &out, yes, input, output)?;
+    Ok(())
+}
+
+/// Shows the request, asks unless `yes`, signs it, and writes the transaction to a new file.
+pub fn sign_reviewed(
+    wallet: &Wallet,
+    reviewed: Reviewed,
+    out: &str,
+    yes: bool,
+    input: &mut dyn BufRead,
+    output: &mut dyn Write,
+) -> Result<Transaction> {
+    print(output, &describe(wallet, &reviewed))?;
     if !yes {
         print(output, "Type yes to sign: ")?;
-        output.flush().map_err(|e| format!("output: {e}"))?;
+        flush(output)?;
         let mut answer = String::new();
         input
             .take(100)
@@ -220,15 +260,14 @@ fn sign(args: &mut Args, input: &mut dyn BufRead, output: &mut dyn Write) -> Res
         }
     }
     let transaction = reviewed.sign().map_err(|e| e.to_string())?;
-    create_file(
-        &out,
-        format!("{}\n", to_hex(&transaction.encode())).as_bytes(),
-    )?;
-    print(output, "Signed.\n")
+    let text = format!("{}\n", to_hex(&transaction.encode()));
+    create_file(out, text.as_bytes())?;
+    print(output, "Signed.\n")?;
+    Ok(transaction)
 }
 
 fn review(wallet: &Wallet, path: &str) -> Result<Reviewed> {
-    let text = read_file(path)?;
+    let text = read_file(path, MAX_FILE_BYTES)?;
     let bytes = from_hex(text.trim()).ok_or(format!("{path} is not hexadecimal text"))?;
     let request =
         SigningRequest::decode(&bytes).map_err(|e| format!("{path} is not a request: {e:?}"))?;
@@ -291,24 +330,24 @@ fn scheme_name(scheme: SchemeId) -> &'static str {
     }
 }
 
-fn address_of(wallet: &Wallet, path: &KeyPath) -> Address {
+pub fn address_of(wallet: &Wallet, path: &KeyPath) -> Address {
     Address {
         network: wallet.network,
         locking_digest: wallet.key(path).locking_digest(),
     }
 }
 
-fn read_wallet(path: &str) -> Result<Wallet> {
-    Wallet::from_text(&read_file(path)?).map_err(|e| format!("{path}: {e}"))
+pub fn read_wallet(path: &str) -> Result<Wallet> {
+    Wallet::from_text(&read_file(path, MAX_FILE_BYTES)?).map_err(|e| format!("{path}: {e}"))
 }
 
-fn read_file(path: &str) -> Result<Zeroizing<String>> {
+/// Reads a file of at most `limit` bytes.
+pub fn read_file(path: &str, limit: u64) -> Result<Zeroizing<String>> {
     let mut text = Zeroizing::new(String::new());
-    let read =
-        File::open(path).and_then(|file| file.take(MAX_FILE_BYTES + 1).read_to_string(&mut text));
+    let read = File::open(path).and_then(|file| file.take(limit + 1).read_to_string(&mut text));
     match read {
         Err(e) => Err(format!("{path}: {e}")),
-        Ok(n) if n as u64 > MAX_FILE_BYTES => Err(format!("{path} is too large")),
+        Ok(n) if n as u64 > limit => Err(format!("{path} is too large")),
         Ok(_) => Ok(text),
     }
 }
@@ -337,8 +376,12 @@ fn create_file(path: &str, content: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn print(output: &mut dyn Write, text: &str) -> Result<()> {
+pub fn print(output: &mut dyn Write, text: &str) -> Result<()> {
     output
         .write_all(text.as_bytes())
         .map_err(|e| format!("output: {e}"))
+}
+
+fn flush(output: &mut dyn Write) -> Result<()> {
+    output.flush().map_err(|e| format!("output: {e}"))
 }

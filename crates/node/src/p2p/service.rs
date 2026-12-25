@@ -3,7 +3,8 @@
 //! 10 and 12).
 //!
 //! It opens connections, exchanges addresses, syncs headers, and serves and announces the headers of
-//! the chain that this node has validated. It has no blocks to give yet and does not relay.
+//! the chain that this node has validated. A temporary peer shows it whether the others hide blocks.
+//! It has no blocks to give yet and does not relay.
 //!
 //! Locks: the finder may be locked while the network locks its own state, as [`Finder::dial`] does.
 //! So nothing that the network calls with a lock held may lock the finder: that is
@@ -129,11 +130,15 @@ impl<R: HeaderRules> Service<R> {
     /// stored. Returns whether it is. Announces the block once the first sync has ended.
     pub fn new_block(&self, id: Hash32) -> bool {
         let joined = self.network.handler();
-        let Some((height, out)) = joined.headers().activate(id) else {
+        let mut headers = joined.headers();
+        let Some((height, out)) = headers.activate(id) else {
             return false;
         };
+        let header = headers.tree().header(&id);
+        let timestamp = header.map_or(0, |h| h.timestamp.get());
+        drop(headers);
         joined.height.store(height, Ordering::SeqCst);
-        joined.finder().new_block(joined.now());
+        joined.finder().new_block(timestamp, joined.now());
         joined.send(&self.network, out);
         true
     }
@@ -202,6 +207,29 @@ impl<R: HeaderRules> Joined<R> {
             }
         }
     }
+
+    /// Looks at what the temporary peer has shown, and drops it or a peer that hid blocks.
+    fn check(&self, network: &Network<Self>) {
+        let (peer, missing) = {
+            let finder = self.finder();
+            (finder.temporary(), finder.missing())
+        };
+        let (check, arrived) = {
+            let headers = self.headers();
+            let check = peer.map(|id| (id, headers.compare(id)));
+            (check, missing.filter(|work| !headers.lacks(work)))
+        };
+        let result = self.finder().checked(check, arrived, self.now());
+        if let Some(peer) = result.keep {
+            network.keep(peer);
+            let _ = network.send(peer, &Message::GetAddr);
+            let out = self.headers().keep(peer, self.now());
+            self.send(network, out);
+        }
+        for peer in result.leave {
+            network.disconnect(peer);
+        }
+    }
 }
 
 impl<R: HeaderRules> Handler for Joined<R> {
@@ -216,8 +244,8 @@ impl<R: HeaderRules> Handler for Joined<R> {
             finder.connected(peer.id, address, kind, peer.hello, self.now());
             finder.wants_getaddr(peer.id)
         };
-        let (ip, outbound) = (peer.address.ip(), peer.outbound.is_some());
-        let out = self.headers().connected(peer.id, outbound, ip, self.now());
+        let (ip, kind) = (peer.address.ip(), peer.outbound);
+        let out = self.headers().connected(peer.id, kind, ip, self.now());
         if let Some(network) = self.network() {
             if ask {
                 let _ = network.send(peer.id, &Message::GetAddr);
@@ -234,6 +262,10 @@ impl<R: HeaderRules> Handler for Joined<R> {
         let (verdict, out) = self.headers().headers(peer, headers, self.now());
         if let Some(network) = self.network() {
             self.send(&network, out);
+            // Others must not cause this work.
+            if self.finder().temporary() == Some(peer) {
+                self.check(&network);
+            }
         }
         verdict
     }
@@ -282,8 +314,8 @@ impl<R: HeaderRules> Handler for Joined<R> {
         finder.closed(peer, self.now());
     }
 
-    fn evict(&self, peers: &[InboundPeer]) -> Option<PeerId> {
-        evict_inbound(peers)
+    fn evict(&self, newcomer: &InboundPeer, peers: &[InboundPeer]) -> Option<PeerId> {
+        evict_inbound(newcomer, peers)
     }
 
     fn tick(&self) {
@@ -301,6 +333,7 @@ impl<R: HeaderRules> Handler for Joined<R> {
         self.send_addresses(&network, own);
         let out = self.headers().tick(now);
         self.send(&network, out);
+        self.check(&network);
     }
 }
 
@@ -308,6 +341,7 @@ impl<R: HeaderRules> Handler for Joined<R> {
 mod tests {
     use super::super::finder;
     use super::super::headers::ChainEnd;
+    use super::super::peers::{Group, Outbound};
     use super::*;
     use crate::chain::BlockLink;
     use core_types::chainwork::ChainWork;
@@ -366,7 +400,17 @@ mod tests {
         let _locked = (joined.finder(), joined.headers());
         let (tell, told) = mpsc::channel();
         let other = joined.clone();
-        thread::spawn(move || tell.send((other.height(), other.evict(&[]))));
+        let newcomer = InboundPeer {
+            id: PeerId(0),
+            group: Group::V4([0; 2]),
+            crowding: 1,
+            arrived: Duration::ZERO,
+            connected: Duration::ZERO,
+            lowest_ping: None,
+            last_block: None,
+            last_tx: None,
+        };
+        thread::spawn(move || tell.send((other.height(), other.evict(&newcomer, &[]))));
         assert_eq!(told.recv_timeout(Duration::from_secs(20)), Ok((7, None)));
     }
 
@@ -388,7 +432,7 @@ mod tests {
         let ip = Ipv4Addr::new(20, 0, 0, 1).into();
         let out = joined
             .headers()
-            .connected(PeerId(1), true, ip, joined.now());
+            .connected(PeerId(1), Some(Outbound::Full), ip, joined.now());
         assert_eq!((out.len(), joined.headers().syncs()), (1, 1));
         // The network does not have this peer any more.
         joined.send(&network, out);

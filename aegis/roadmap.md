@@ -41,16 +41,16 @@ Aegis v1 is the phone verifier in Relay mode with QR signers and with Trezor dev
 | Shareable report | [§7.1](phone-verifier.md#71-shareable-report); completes piece 14 | The report (#499) and its app screens are done, not yet run on a device. A refused result from a Trezor over USB has no report |
 | User trial | At least five people; record whether they read the summary and whether reminders lead to cancels in staged scams | Not started |
 | Backup posture | Settle [open question 5](phone-verifier.md#13-open-questions), even if v1 documents "no cross-phone restore: re-enroll from the signer QR and re-add payees with the 24 h cooling-off" | Open |
-| Release build | Gradle dependency checksum and licence verification; remove #264's bootstrap skip; reproducible release APK | Gradle dependency checksums and licences are checked (#263, run from `main`'s copy since #338) and the bootstrap skip can no longer apply (#264). The app is a debug build: no mainnet, no release signing, reproducibility not shown |
+| Release build | Gradle dependency checksum and licence verification; remove #264's bootstrap skip; reproducible release APK | Done: Gradle dependency checksums and licences are checked (#263, run from `main`'s copy since #338), the bootstrap skip is gone, and CI builds the [unsigned release APK](android/README.md#release-build) twice and compares every byte (#439). Still test networks only; signing is in the store release row |
 | Proof disclosure | About or help text in the app states, for both script types, that the §§5.1–5.3, 5.5 and 5.6 rules are proved in the Lean model and the shipped code is tested, not proved, and that §5.4, approval state, byte parsing, hashing and BIP 32 are tested only; the §6 summary screen carries no verification badge | Done in the app's **About these checks** screen (#263) |
 | Private place for security fixes | Before the first release for real funds: a private repository, separate from GitHub's temporary private forks (which run no CI), that runs the same CI as `main`, with one practice fix taken through it. [`SECURITY.md`](../SECURITY.md#what-happens-to-a-private-report) promises private fixes the same tests and review | Not started |
-| Store release | Developer account, release signing key, privacy policy, store review | Not started |
+| Store release | Developer account, release signing key, privacy policy, store review; decide whether to publish the APK directly, since one that Google Play builds and signs [cannot be checked against the source](android/README.md#signing-a-release-maintainer) | Not started |
 
 **Also needed for version 1, with no row above and not in the app:**
 
 - Proposing caps from history (§5.2). The app starts from fixed defaults.
 - The P01 cases run through the app, an exit criterion for phases 2 and 2b ([§11](phone-verifier.md#11-work-plan)).
-- Mainnet in the app: enrollment and sync refuse it, and the regtest chain import must not ship.
+- Mainnet in the app: enrollment and sync refuse it. (The regtest chain import, which must not ship, is offered only in the debug build.)
 
 ## 3. After v1
 

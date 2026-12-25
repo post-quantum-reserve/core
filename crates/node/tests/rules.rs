@@ -80,6 +80,16 @@ fn fixture() -> (Hash32, Vec<u8>, Vec<Offer>) {
 struct AnySpend;
 
 impl SpendRules for AnySpend {
+    fn spend(
+        &self,
+        _: &Hash32,
+        _: u64,
+        _: &Transaction,
+        _: &mut Coins<'_>,
+    ) -> Result<Option<u64>, StoreError> {
+        unreachable!("no test chooses transactions with these rules")
+    }
+
     fn connect(
         &self,
         _: &Hash32,
@@ -114,6 +124,26 @@ fn open<I: UtxoIndex, S: SpendRules>(
     ChainStore::open(disk.clone(), 100_000, index, rules, genesis_id, genesis)
 }
 
+/// Follows the active chain from genesis to the tip.
+fn check_active_chain<I: UtxoIndex>(store: &Store<I, AnySpend>) {
+    let mut parent = [0; 32];
+    for height in 0..=store.height() {
+        let block = store.active_block(height).unwrap();
+        assert_eq!(block.parent, parent);
+        assert_eq!(store.active_height(&block.id), Some(height));
+        parent = block.id;
+    }
+    assert_eq!(parent, store.tip());
+    for height in [store.height() + 1, 1 << 32, u64::MAX] {
+        assert_eq!(store.active_block(height), None);
+    }
+    let next = store.tip_ancestors();
+    let tip = store.active_block(store.height()).unwrap();
+    assert_eq!(next.height(), store.height() + 1);
+    assert_eq!(next.recent().last(), Some(&tip.link()));
+    assert_eq!(next.parent_work(), &tip.work);
+}
+
 /// Offers a block and checks everything that the fixture says about the answer.
 fn check<I: UtxoIndex>(store: &mut Store<I, AnySpend>, offer: &Offer) {
     let what = offer.what;
@@ -125,8 +155,22 @@ fn check<I: UtxoIndex>(store: &mut Store<I, AnySpend>, offer: &Offer) {
         "unknown" => (Added::UnknownParent, false),
         other => panic!("{other}"),
     };
+    // As a template, it needs the tip as its parent but no proof of work.
+    let extends_tip = Block::decode(&offer.block).is_ok_and(|b| b.header.prev_hash == store.tip());
+    let needs_only_work = ["no-proof-of-work", "enough-only-as-little-endian"].contains(&what);
+    assert_eq!(
+        store.check_template(&offer.block).unwrap(),
+        extends_tip && (answer == Added::Active || needs_only_work),
+        "{what}"
+    );
     assert_eq!(store.add_block(&offer.block).unwrap(), answer, "{what}");
     assert_eq!(store.tip(), offer.tip, "{what}");
+    check_active_chain(store);
+    assert_eq!(
+        store.active_height(&offer.id).is_some(),
+        answer == Added::Active,
+        "{what}"
+    );
     let block = store.block(&offer.id).unwrap();
     assert_eq!(block, stored.then(|| offer.block.clone()), "{what}");
     if let Some(work) = offer.work {
@@ -294,6 +338,16 @@ struct Scripted {
 }
 
 impl SpendRules for &Scripted {
+    fn spend(
+        &self,
+        genesis_id: &Hash32,
+        height: u64,
+        tx: &Transaction,
+        coins: &mut Coins<'_>,
+    ) -> Result<Option<u64>, StoreError> {
+        AnySpend.spend(genesis_id, height, tx, coins)
+    }
+
     fn connect(
         &self,
         genesis_id: &Hash32,

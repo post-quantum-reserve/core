@@ -438,6 +438,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "devnet"
+version = "0.1.0"
+dependencies = [
+ "core-types",
+ "node",
+ "node-rpc",
+ "serde",
+ "serde_json",
+ "wallet",
+]
+
+[[package]]
 name = "digest"
 version = "0.10.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -928,6 +940,16 @@ dependencies = [
  "sha3 0.12.0",
  "slh-dsa",
  "work-harness",
+]
+
+[[package]]
+name = "node-rpc"
+version = "0.1.0"
+dependencies = [
+ "core-types",
+ "node",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -1500,6 +1522,19 @@ dependencies = [
  "shake",
  "slh-dsa",
  "zeroize",
+]
+
+[[package]]
+name = "wallet-online"
+version = "0.1.0"
+dependencies = [
+ "core-types",
+ "devnet",
+ "node",
+ "node-rpc",
+ "serde",
+ "serde_json",
+ "wallet",
 ]
 
 [[package]]

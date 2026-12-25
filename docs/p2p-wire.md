@@ -158,7 +158,7 @@ The IDs are the locator. They run from the newest block on the sender's chain ba
 - Each header's `prev_hash` must be the `block_id` of the one before it, else the message is malformed.
 - A node has at most one `getheaders` outstanding per peer.
 
-**Announcing.** After validating a new best block, a node announces the new headers to every peer that has not shown it knows them. If a reorganization changed more than eight blocks, it announces only the last header. A receiver that does not know the parent of an announced header sends `getheaders`.
+**Announcing.** After validating a new best block, a node announces the new headers to every peer that has not shown it knows them, except its temporary one (section 10.1). If a reorganization changed more than eight blocks, it announces only the last header. A receiver that does not know the parent of an announced header sends `getheaders`.
 
 ### 7.1 Cheap false chains
 
@@ -202,7 +202,8 @@ A node MUST NOT adjust its clock from what peers say.
 
 These are not part of the protocol, and another node can do them differently.
 
-- **Finding out what a peer has.** After its first header sync, the node sends each new outbound peer one `getheaders`, and any peer that announces a header with an unknown parent. An answer that is not full and reaches the threshold is stored at once. A full one becomes the first answer of a sync. One that ends below the threshold counts as a failed sync (C22, G24).
+- **Finding out what a peer has.** After its first header sync, the node sends each new outbound peer one `getheaders`, and any peer that announces a header with an unknown parent. The locator starts at its best header. For the temporary peer it starts at the last validated block, because the others may pass on headers and hide the blocks. After the first sync the node does not store what that peer sends (section 10.1). An answer that is not full and reaches the threshold is stored at once. A full one becomes the first answer of a sync. One that ends below the threshold counts as a failed sync (C22, G24).
+- **Request numbers.** Each connection has its own count for `request_id`. With one count for all, every peer could see when the node asks another one (section 10.1).
 - **Useless answers.** If the node had all headers of an answer before it asked, the answer also counts in C6 and C7. If such answers were full, so that they became a sync, that sync has failed. Otherwise a peer could have the same headers checked again and again. Headers that came from another peer in the meantime do not count. An honest peer on an old branch loses one sync this way. A full first answer without enough work counts in C6 and C7 too if no place for a sync is free, because nothing else would count it. It does not count if its last header is stored by then.
 - **Answers that break a rule.** An answer that is malformed or does not follow the locator counts in C6 and C7. One with an invalid header counts as a failed sync, also if it answered the first question to a peer.
 - **Inbound peers.** One gets a place for a sync only when no outbound peer can take it. C22 counts inbound and outbound peers of one address apart, so that an inbound peer cannot keep the node from asking an outbound one. In the first header sync it gets none until the node has had no outbound peer for 10 minutes. If an inbound peer disconnects during its sync, the sync has failed. Otherwise it could leave just before the failure and come back.
@@ -349,9 +350,9 @@ Rules:
 
 - `getaddr` may be sent once per connection, by the side that opened it. Any other `getaddr` is ignored. The answer is one `addr` with a random sample of at most 1,000 known addresses, without those last seen more than 30 days ago. A node reuses the same sample for 24 h, so that repeated requests do not map its whole table. A sample with fewer than 1,000 entries may be topped up once an hour. Otherwise a node that is asked just after its start would answer with nothing for a day.
 - A node may send its own address in an `addr` with one entry. It does so at most once in 24 h per connection.
-- A node sends no `addr` to an inbound peer whose `hello` had bit 0 of `flags` clear, except as the answer to `getaddr`, because the peer may use that connection for blocks only. It drops every `addr` from a block-only peer of its own.
+- A node sends no `addr` to an inbound peer whose `hello` had bit 0 of `flags` clear, except as the answer to `getaddr`, because the peer may use that connection for blocks only. It drops every `addr` from a block-only or temporary peer of its own.
 - A receiver looks only at an `addr` of at most 10 entries for passing on. It passes an entry on to two other peers if the address is new to its table, or if `last_seen` is at least 20 h later than the value it holds. It does not if `last_seen` is more than 30 days ago, or if it has passed that address on in the last 20 h (G27). Without this stopping rule, one announcement doubles at each hop until every link has used up C8.
-- A connection changes nothing that the node tells others about the address of its peer. `last_seen` and `services` stay as others claimed them. The node sets both when the connection ends, but not for block-only peers.
+- A connection changes nothing that the node tells others about the address of its peer. `last_seen` and `services` stay as others claimed them. The node sets both when the connection to a full peer of its own ends, and never for a block-only or temporary one.
 - `last_seen` is a claim. A receiver limits it to its own current time and never treats it as proof.
 - Addresses that cannot be public (loopback, private, link-local, multicast) are dropped on public networks.
 
@@ -360,7 +361,7 @@ Rules:
 - The list has at least five seeds, in different address groups (section 10.1) and run by different operators who expect to keep their addresses. Each entry holds the IP address, the port, the seed's operator and its network number (ASN). If an operator's own list names none, each of its seeds counts as run by somebody else. The list carries its date.
 - During its first sync, a node keeps outbound connections to listed seeds of at least three different operators. Three address groups are not enough, because one bad seed can hand out addresses in many groups. Until then the node leaves places free for seeds it could not reach, and connects to no other address in the address group of a seed, because anyone can rent an address next to one. After the first sync it may replace these connections, so that seeds keep free slots.
 - For its other outbound connections, a node first picks a source at random, each with the same chance: the list, the address table (section 10.1), or a connected peer that the node chose itself and that sent it addresses. Then it picks an address from that source, or another source if there is none it could connect to now. From a connected peer, only an `addr` of more than 10 entries counts, which is its answer to `getaddr`. A short one may hold what strangers sent it, and they would push that answer out (G30). An address from an inbound peer can be picked only through the table, which limits how much one group of senders can fill. Otherwise an attacker could buy chances by opening connections. This does not stop a flood through honest nodes, which pass made-up addresses on under their own address group: after hours of it, most of the untried part of the table and nearly all of a fresh `getaddr` answer can be made up. Only C8 slows that down.
-- A node never drops the entries of its list, not even when a handshake seems to show that a seed is the node itself, because anyone on the network path can fake that. When no new block arrives for 30 minutes, it tries them again before any other address (section 10.1).
+- A node never drops the entries of its list, not even when a handshake seems to show that a seed is the node itself, because anyone on the network path can fake that. It asks one of them at random times whether its peers hide blocks, and before any other address when no new block arrives (section 10.1).
 
 These connections are not authenticated. Someone who controls all of a node's traffic can pretend to be every seed, which is why section 10.2 has warnings.
 
@@ -376,9 +377,47 @@ An attacker who controls all of a node's connections can hide the real chain fro
 - In our node the parts have 1,024 and 256 buckets of 64 slots, and an address has at most one slot. Senders in one address group directly reach at most 64 buckets of the first part, and the addresses of one group at most 8 buckets of the second. A new address replaces only one that never worked and was last seen more than 30 days ago. After three failed attempts in a row an address is forgotten, but not within 7 days of its last handshake. Attempts do not count while no other outbound peer is connected.
 - A node waits 10 minutes before it tries the same address again, and makes at most 11 attempts in 10 s.
 - The two block-only peers are saved at shutdown and tried first at the next start. During a first sync, one in the address group of a seed waits. One that fails is given up, unless no other outbound peer was connected.
-- When inbound slots are full, a node first protects four peers each by most recent useful block, most recent useful transaction, lowest ping, and longest connection, in this order. Among the others, it then drops the newest peer from the group with the most of them.
-- If no new block arrives for 30 minutes, the node opens one extra outbound connection and compares chains. It takes a seed that it is not connected to, or a new address if there is none. The seed may be in the address group of another outbound peer, so that hostile peers next to the seeds cannot prevent this check. With honest mining on schedule, 30 minutes without a block happen by chance about 3 times in 10 million blocks `[computed]`. If still no block arrives, the next such connection follows 10 minutes after the last one ended.
-- **Not solved yet:** nothing replaces a hostile peer that never leaves, so an attacker who passes blocks on can surround a node slowly. [#585](https://github.com/post-quantum-reserve/core/issues/585) has to settle this before the first public testnet, and also when the extra connection ends.
+- When inbound slots are full and a new peer finishes its handshake, a node keeps at most 32 peers in their first minute, the new one included. If there would be more, one of those goes (section 11.3). Otherwise the node drops one of the older peers. It first protects four each by most recent useful block, most recent useful transaction, lowest ping, and longest connection, in this order. Among the others, it then drops the newest peer from the group with the most of them.
+
+**Peers that hide blocks.** Honest peers leave at some time and hostile ones do not, so an attacker with enough addresses gets all ten lasting places in the end. The node therefore compares chains with the eleventh peer, the *temporary* one of G2.
+
+- **When.** It opens the temporary connection when its newest block has a timestamp more than 30 minutes old. Each node adds a random 0 to 2 minutes, which it draws once at its start. Otherwise all nodes would ask the seeds in the same second. Old blocks that arrive now do not put this off. During the first sync all blocks are old, so there only their arrival counts. With honest mining on schedule and fresh timestamps, 30 minutes without a block happen by chance about 3 times in 10 million blocks `[computed]`. After the first sync, the node also opens it while blocks arrive, at a random time 10 to 110 minutes after the last one ended.
+- **To whom.** A random seed that it is not connected to. The seed may be in the address group of another outbound peer, so that hostile peers next to the seeds cannot prevent this check. If no seed can be reached, the node takes an address that worked before, and only then a new one, because an attacker can fill the other sources more easily. If a connection ends without an answer, the node tries another address at once. After an answer it waits at least 10 minutes, and no longer than that if somebody other than a seed answered.
+- **What it asks.** One `getheaders` from the last validated block (section 7.3). It sends no `getaddr`, no addresses and, once our node downloads blocks, no `getblock`. A temporary peer gives blocks only after it has become a full one.
+- **What the others see.** Nothing. If they noticed a check, they would pass the blocks on just in time. So after the first sync, nothing that arrives on a temporary connection may change what any other peer gets. This matters because anyone can put questions to the node, and can have an honest peer of the node send it something:
+  - A node names its best header in the `getheaders` that follows an announcement with an unknown parent. So it checks the headers in the first answer of a temporary peer and keeps only their number and the work of that chain. It ignores what that peer announces and starts no sync with it.
+  - A node passes addresses on, and an address that only the temporary peer can have sent would show the check. Someone who gives a seed made-up addresses would see one within seconds. So the node drops every `addr` from a temporary peer, and `last_seen` does not show when a check has ended.
+  - The same will hold for transactions, and the node must not ask any other peer for a block that only a temporary one has shown.
+  - In the other direction, the node does not announce its blocks to a temporary peer. A stranger could find a block there that hostile peers have made for this node alone.
+
+  Once the peer is a full one, none of this applies, and the node asks it again like the others.
+- **What counts as hidden.** The first answer shows a chain with more work, and the validated chain still has less 2 minutes later, plus 5 s for each block in that answer that was missing. The lasting peers had that time to pass the blocks on. The node measures it with its own clock, so no timestamp matters. The 5 s give a node that was offline time to catch up. The rule applies only after the first sync, and only to full peers that were connected when the answer came.
+- **What follows.** If the temporary peer is still there, it becomes a full one and gets a `getaddr`. An outbound peer in its address group leaves, and if there are still nine full peers, a random one of the suspects leaves too. If the temporary peer has gone, a random suspect leaves, unless a full place is free already. For the next 24 h the node acts as if no block arrived: it checks again 10 minutes after each check, and a free full place goes to a seed first.
+- **When it ends.** At once if the peer's chain has no more work than the validated one, and as soon as the missing blocks have arrived. Otherwise 10 minutes after the attempt, except that C11 limits a header sync during the first sync.
+
+Once our node downloads blocks, a block must not count as missing here if the node has received it but not checked it yet, or has found it invalid.
+
+Only one of the suspects leaves, because the proof can be forged: a hostile seed that also mines can show a block that it kept to itself. If all suspects left, that seed could empty the node's full places at will, and other hostile peers would fill them sooner. As it is, the seed gets one full place, and the node checks more often for a day. The miner risks a block for that, and it works on the nodes that ask this seed until the real chain has caught up: about 25 of 10,000 on average `[computed]`. A node whose network stalls for 2 minutes just after the answer can raise a false alarm, at the same price.
+
+**What this buys.** In a model, the attacker has addresses in 20 groups, supplies nine tenths of what honest nodes answer to `getaddr`, and honest connections last 24 h on average. While hostile peers hide something, a stranger asks the node every 5 s for its best header, others have honest nodes pass on made-up addresses, and the hostile peers pass everything on as soon as they notice a check. The model runs our finder and header sync, 100 times for 30 days each (`crates/node/tests/p2p_takeover.rs`). The attacker holds all ten lasting places after about 2.5 days in the median, or 0.7 to 0.8 days if seeds drop lasting connections or four of them are hostile. These rules do not change that. But hiding blocks then works only until the next check `[estimate]`:
+
+| What the attacker does with all ten places | Blocks hidden at most for | More than 10 min behind | Seeds asked per node and day |
+| --- | --- | --- | --- |
+| There is no attacker | 0 min | 0% | 24 |
+| Pass on nothing, or one old block every 29 min, or headers without blocks | 35 min | 0.5% of the time | 75 |
+| Pass on each block 10 min late | 10 min | 0% | 76 |
+| Pass on each block 20 min late | 20 min | 0.8% | 74 |
+| Show blocks of their own, mined with a tenth of the real hashrate | 104 min | 0.7% | 73 |
+| The same, and seeds drop lasting connections after a minute | 108 min | 1.7% | 103 |
+| Blocks of their own, and one of the five seeds is hostile | 187 min | 0.8% | 76 |
+| Blocks of their own, and four of the five seeds are hostile | 13 h | 1.9% | 76 |
+| Blocks of their own, and no seed can be reached after the first sync | 180 min | 0.5% | 0 |
+
+Each time, the attacker loses a place to an honest peer. So one who hides blocks, or delays them by 5 minutes or more, holds all ten places for only 1% to 2% of the time. If seeds drop lasting connections it is about 40%, but the node is then only 3.4 minutes behind on average. Before these rules, one old block every 29 minutes was enough to keep a node behind for days.
+
+**What it does not stop.** An attacker who holds each block back for less than 2 minutes, about the time between two blocks, is never found out and keeps all ten places. The node is then 0.7 minutes behind on average. If all seeds are hostile, no check helps, and only the warnings below are left. An attacker with thousands of addresses can also keep seeds out of reach for part of the time, and with more than 20,000 all the time (section 11.3). Nodes that worked before then answer the checks. If hostile peers prepare for that and leave after 2 minutes each for the first 4 days, many of those nodes are theirs, and the node is more than 10 minutes behind for 2.6% of the time instead of 0.5% `[estimate]`. A hostile seed that is asked can tell the others that the next check is at least 10 minutes away. Whoever can watch the network traffic of the node sees every check, and can pass the blocks on in time. Someone who holds nearly all inbound places of a seed sees that a node has connected to it, but not which one. That helps only in a network of a few nodes.
+
+**What it costs.** With 10,000 nodes and five seeds, each seed gets a check about every 2 s, or six times as many if all nodes have found hidden blocks. If no block arrives anywhere for 30 minutes, it gets about 17 per second for 2 minutes `[computed]`. A check is a handshake and one `getheaders`. Each seed sees the address of each node about once in five hours. The testnet should measure how long honest connections last and how full the seeds are, because the model only assumes both.
 
 ### 10.2 Warnings about a hidden chain
 
@@ -397,6 +436,7 @@ So once its first sync has ended, a node warns its operator while any of these i
 | Difficulty | The target that a block on top of the newest block would need (wave 2 §3.3) is more than 8 times the lowest target since the release's reference block, that block included |
 | Age | The timestamp of the newest block is more than 3,600 s behind the local clock |
 | Gap | Among the last 10,080 blocks, two consecutive ones have timestamps more than 7,200 s apart, and both are at height 10,080 or above |
+| No seed | The first sync ended at least 6 h ago, and the node has had no connection to a seed for the last 6 h |
 | Seeds | Seeds of fewer than three different operators completed the handshake and answered a `getheaders` during the first sync |
 | Old list | The date of the seed list is more than 12 months ago |
 
@@ -490,7 +530,7 @@ C23 also acts on an honest peer that downloads from one node at more than 2 MiB 
 | --- | --- | --- | --- |
 | G1 | Inbound connections after their handshake | 112 | Evict as in section 10.1, else refuse |
 | G2 | Outbound connections | 11: eight full, two block-only, one temporary | Do not open |
-| G3 | Unfinished inbound handshakes, which do not count in G1. Outbound ones count only in G2 | 16 | Close the oldest from the address group with the most |
+| G3 | Unfinished inbound handshakes, which do not count in G1. Outbound ones count only in G2 | 32 | Close one of them, as in section 11.3 |
 | G4 | Memory for payloads up to 65,536 bytes | 8 MiB | Wait |
 | G5 | Memory for larger payloads, and for decoding and handling frames of any size | 64 MiB: 42 MiB for payloads, 6 MiB more only for blocks at the tip, 16 MiB for decoding | Wait |
 | G6 | Blocks requested and not yet received, all peers | 160, or 16 for each of ten outbound peers | Do not send |
@@ -516,9 +556,9 @@ C23 also acts on an honest peer that downloads from one node at more than 2 MiB 
 | G26 | Recent blocks kept in memory for compact relay | 10 blocks and 40 MiB | Drop the oldest, and answer `getblocktxn` for it with `notfound` |
 | G27 | Addresses remembered as passed on, for 20 h | 100,000, of which at most 1,000 in one address group | Forget the oldest, first within a group that is over its share |
 | G28 | Block bodies on disk that wait for their parent | 1,023 blocks and 2 GiB. They use no memory | Do not request more. G7 already implies it |
-| G29 | Addresses whose budgets are remembered after they disconnect, for 1 h | 20,000 | Forget the oldest |
+| G29 | Addresses remembered after they disconnect, for 1 h, with their budgets and what section 11.3 counts | 20,000 | Forget the oldest from the address group with the most |
 | G30 | Addresses remembered from one outbound peer as a source (section 10) | 1,000 | Forget the oldest |
-| G31 | Inbound connections in any state, closing ones included | 144 | Refuse |
+| G31 | Inbound connections in any state, closing ones included | 176 | Refuse |
 
 The parts of G5 keep peers from blocking each other. A slow peer can hold memory for a payload, for as long as C3 allows, but memory for decoding is held only while the node itself works. If both came from one place, slow payloads could fill it and nothing could be decoded any more. G4 can never be full: each of the 123 connections holds at most one frame, and an unfinished handshake at most 1,024 bytes `[computed]`. Requests are served in the order they came, so small frames cannot keep a full block waiting.
 
@@ -526,7 +566,7 @@ A new inbound peer needs a place in G1 only once its handshake is complete, so a
 
 **Implemented:** C1 to C14, C18 to C20, C22 to C24, G1 to G5, G11 to G13, G20, G21, G24, G27 and G29 to G31, in [`crates/node/src/p2p`](../crates/node/src/p2p/mod.rs). The other rows belong to block sync and relay. G22 is not checked yet, because most of what it adds up does not exist.
 
-G22 leaves room for the other memory rows at the same time. G4, G5, G8, G15, G17, G20 and G26 add up to 180 MiB. C15, C17 and C19 take about 54 MiB for 123 peers at 32 bytes per ID, C18 at most 39 MiB, if every request is a `getblocktxn` of full length, and C24 31 MiB. In our node G27 takes at most 22 MiB and G29 less than 10 MiB (`crates/node/tests/p2p_memory.rs`). Together that is 336 MiB, before container overhead `[computed]`. G22 was 320 MiB in earlier drafts, which left out C18, C24 and G29.
+G22 leaves room for the other memory rows at the same time. G4, G5, G8, G15, G17, G20 and G26 add up to 180 MiB. C15, C17 and C19 take about 54 MiB for 123 peers at 32 bytes per ID, C18 at most 39 MiB, if every request is a `getblocktxn` of full length, and C24 31 MiB. In our node G27 takes at most 22 MiB and G29 less than 15 MiB (`crates/node/tests/p2p_memory.rs`). Together that is 341 MiB, before container overhead `[computed]`. G22 was 320 MiB in earlier drafts, which left out C18, C24 and G29.
 
 G25 does not count the first copy of a recent block, because new blocks have to spread. Every further copy counts. To tell them apart, a node remembers up to 20,000 pairs of recent block and address, and counts everything once that table is full. An address group is a /16 for IPv4 and a /32 for IPv6, as in section 10.1. The value of G25, about 3 MiB per second on average, is the operator's to change.
 
@@ -542,6 +582,58 @@ G16 is well above need: a full block confirms at most 264 inputs every 120 s, or
 Bodies for blocks are stored on disk only for chains with more work than the best one (section 8). For a node that has synced, filling the disk therefore costs real proof of work. A new node with a threshold of 0 lacks that protection until it knows the real chain (OPEN-3), which is why it asks all outbound peers for headers first.
 
 **Bans.** Version 1 has no permanent ban and no points system. A node MAY avoid the address of a peer that it disconnected for a broken rule for 24 h, in a table of at most 4,096 entries. Addresses are shared by many users and easy to change, so this only saves work and is not a defence.
+
+### 11.3 Who goes when many come at once
+
+A handshake takes one round trip after the connection is open. The first questions of a new node, or of a check for hidden blocks (section 10.1), arrive with the end of the handshake, and each further one takes another round trip. All that is over in less than a second for most nodes, and a flood of connections must not use up all places in that time. So one rule decides who loses a place for a handshake (G3), or a place for a peer in its first minute (section 10.1). There are 32 of each.
+
+**Rule.** If there is one newcomer more than places, the one with the highest *crowding* times *time* goes. That can be the one that has just come. Between equals, the last to come goes.
+
+- *Time* is how many seconds ago the connection came, the current second included. The end of the handshake does not start it again.
+- *Crowding* is fixed when the connection comes. It is the product of three numbers, each rounded to a whole one and at least 1:
+  - the connections of its address, this one included. As in C6, an address is one IPv4 address or one IPv6 /64;
+  - the addresses of its site, which is an IPv4 /24 or an IPv6 /48. One customer can usually get that much;
+  - a hundredth of the sites of its address group, because many honest nodes are in the groups of a few large hosters.
+- All three counts halve every 10 minutes. An address counts in its site only once, however often it comes: as 1 when it comes, and as a half 10 minutes after the last time. A site counts in its group in the same way.
+
+So an address that comes every 16 minutes has a crowding of 1, if it is alone in its site and has fewer than 149 other sites in its group. In its first second it keeps its place against everyone who comes later.
+
+**Why this way.**
+
+- With crowding alone, someone who comes once from each of a few hundred addresses would beat everybody from a busy group, and could keep all places until C4 ends the handshakes.
+- With time alone, everybody would lose the place as soon as a flood has filled the places once.
+- If the first to come went between equals, 33 new addresses would push out any honest node. An attacker knows when to use them: they hold all places from one address, and one of those connections is closed when somebody else comes.
+- If the time started again after the handshake, an attacker could fill the places for new peers while an honest node is still busy with its handshake.
+- More places alone do not help. A node would need as many as an attacker opens in a second, and after the handshake each can take about 1 MiB.
+
+Earlier drafts closed the oldest handshake of the largest group, and had 16 places. Then 100 silent connections per second from 20 groups kept out every node that was 200 ms away. If G1 was full, the newest peer went for each new one, so a single address with 5 handshakes per second was enough `[measured]` ([#604](https://github.com/post-quantum-reserve/core/issues/604)).
+
+**What an attack costs.** An address that has rested for 16 minutes can close one place for one second. So 32 of them close a node for a second, and *n* of them for *n* / 30,720 of the time. The attacker chooses when. More than 20,000 always suffice, because G29 remembers no more `[computed]`.
+
+In a model, the attacker has one address in each of many groups. They use whatever plan is worst for the honest nodes: a steady flood, waves, or waiting until an honest node comes, each with silent connections or with whole handshakes. Honest nodes are 300 ms away and need three round trips. This share of their visits works (`crates/node/tests/p2p_flood.rs`) `[estimate]`:
+
+| Where the honest nodes are | 300 addresses | 1,000 | 2,000 | 5,000 | 10,000 | 15,000 | 30,000 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Each alone in its group | 100% | 98% | 96% | 83% | 69% | 52% | 0% |
+| In one group, 30 visits in 10 minutes | 100% | 98% | 94% | 86% | 72% | 56% | 0% |
+| In one group, 100 visits in 10 minutes | 99% | 96% | 90% | 35% | 19% | 19% | 0% |
+| In one group, where the attacker has a whole /24 | 100% | 98% | 95% | 85% | 68% | 54% | 0% |
+| In one group, where the attacker has addresses in 100 sites | 100% | 98% | 96% | 83% | 68% | 54% | 0% |
+
+So most rows are as good as the rule allows. The third is worse, because 100 visits in 10 minutes from as many sites are enough for a crowding of 2. With 5,000 addresses in only 20 groups, the attacker does no better: 73% to 96% of the visits work if these are in 250 sites of each group, and all if they are in one site of each.
+
+With real sockets and 112 honest peers connected, an attacker with 40 addresses in as many groups opened 10,000 silent connections per second, or finished 3,000 handshakes per second. All 10 honest nodes that were 200 ms away got their answer. Another attacker waited for honest nodes and then finished 33 handshakes at once from new addresses, up to three times for each visit. 29 of 30 honest nodes got their answer. The last one came half a second after the attacker had used 33 addresses for another reason `[measured]`.
+
+A flood of new addresses from one IPv6 /48 does not make the node forget the others, because G29 forgets those of the largest group first.
+
+If everybody is honest, these limits do not act. In the hardest case of section 10.1, 17 nodes per second visit a full seed for 2 minutes, a tenth of them from one group, and all get their answer. With 16 places for new peers, 5% would not `[estimate]`.
+
+**What it does not stop.**
+
+- Someone with as many addresses as above, or with enough traffic to fill the line or the processor of the seed.
+- Whoever stays for longer than a second can be pushed out at any time with 33 addresses that have rested, until its first minute as a peer is over. So during an attack a seed answers questions, but hardly anybody gets a lasting place there. That also hits a node that needs more than a second for its questions, because it is far away or a packet was lost.
+- A node with a crowding of 2 or more can be pushed out in the same way in its first second. That is one whose address or site was used by somebody else in the last 10 minutes, such as a VPN exit, or an attacker in the same /24.
+- A single address can take the places of 32 lasting peers of a full node, with 32 handshakes. After that, only peers that share their address group with others go, as section 10.1 says, and only for peers from many groups that stay for a minute.
 
 ## 12. How a new node joins
 
