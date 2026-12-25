@@ -48,6 +48,6 @@ fn asert_matches_lean_vectors() {
         rows += 1;
     }
     // Exact count, so the boundary rows at the end of the table (2^32, 2^40,
-    // 6 * 2^40, 2^62 and two coefficient rows) cannot be dropped silently.
-    assert_eq!(rows, 562, "unexpected number of asert rows");
+    // 6 * 2^40, 2^62 and four coefficient rows) cannot be dropped silently.
+    assert_eq!(rows, 564, "unexpected number of asert rows");
 }

@@ -2,7 +2,7 @@
 //! (`#86` section 3, `vectors/asert_vectors.json` emitted from `AsertSpec.lean`).
 //!
 //! Replays the `asert`, `nbits`, `compress` and `header_nbits` tables and asserts exact row counts
-//! (`562`, `24`, `22`, `13`). The `asert` rows whose anchor has an exact `n_bits` also go through
+//! (`564`, `24`, `22`, `13`). The `asert` rows whose anchor has an exact `n_bits` also go through
 //! `core_types::block::expected_n_bits`, as do the `header_nbits` rows. The `timestamps`,
 //! `histories` and `templates` tables are replayed by `timestamp_vectors.rs`.
 
@@ -226,7 +226,7 @@ fn lean_asert_and_nbits_vectors_match_rust() {
     assert_eq!(doc.get("schema").as_str(), "asert_vectors/v1");
 
     let asert_rows = doc.get("asert").as_arr();
-    assert_eq!(asert_rows.len(), 562, "expected exactly 562 asert rows");
+    assert_eq!(asert_rows.len(), 564, "expected exactly 564 asert rows");
     let mut genesis_rows = 0;
     for (idx, row) in asert_rows.iter().enumerate() {
         let anchor = parse_u256_hex(row.get("anchor").as_str());
@@ -249,7 +249,7 @@ fn lean_asert_and_nbits_vectors_match_rust() {
             genesis_rows += 1;
         }
     }
-    assert_eq!(genesis_rows, 470, "rows whose anchor a genesis can have");
+    assert_eq!(genesis_rows, 472, "rows whose anchor a genesis can have");
 
     let nbits_rows = doc.get("nbits").as_arr();
     assert_eq!(nbits_rows.len(), 24, "expected exactly 24 nbits rows");

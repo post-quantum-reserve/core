@@ -50,8 +50,9 @@ def asertInputs : List (Nat × Nat × Int) :=
    (MAX_TARGET, 6 * 2 ^ 40, 0), (MAX_TARGET, 6 * 2 ^ 40, (MAX_CONSENSUS_TIMESTAMP : Int)),
    -- `120 × height_delta` above `i64::MAX`: a 64-bit product overflows here
    (MAX_TARGET, 2 ^ 62, 0), (MAX_TARGET, 2 ^ 62, (MAX_CONSENSUS_TIMESTAMP : Int)),
-   -- `frac` 42375 and 64937: the only two that change if 971821376 is one lower
-   (2 ^ 200, 0, 111731), (2 ^ 200, 0, 171221)]
+   -- `frac` 42375 and 64937: the only two that change if 971821376 is one lower. 49372 and 11680
+   -- are the first to change if a coefficient (49372) or the rounding `2⁴⁷` (11680) is too high.
+   (2 ^ 200, 0, 111731), (2 ^ 200, 0, 171221), (2 ^ 200, 0, 130181), (2 ^ 200, 0, 30797)]
 
 def asertJson : (Nat × Nat × Int) → String
   | (a, hd, td) =>
