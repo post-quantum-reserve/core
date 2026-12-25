@@ -11,6 +11,7 @@ use core_types::Hash32;
 use node::chain::{Ancestors, BlockLink, ChainRules, ChainStore, Coins};
 use node::error::StoreError;
 use node::index::MemoryIndex;
+use node::p2p::compact::Pool;
 use node::p2p::storage::{Bodies, Storage};
 use node::rules::sha3;
 use std::path::PathBuf;
@@ -70,6 +71,49 @@ fn coinbase(height: u64, tag: &[u8]) -> Transaction {
     Transaction::new(BaseTx::Coinbase(base), BoundedVec::new(vec![]).unwrap()).unwrap()
 }
 
+/// A spend of one input that no rule here looks at. Each `n` gives another one, of 8,000 bytes and
+/// `extra` more.
+pub fn spend(n: u32, extra: usize) -> Transaction {
+    let mut tx = vec![1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
+    tx.extend(n.to_le_bytes());
+    tx.extend([0; 36]);
+    // One output that burns nothing and carries `extra` bytes.
+    let burns = extra / 80 + 1;
+    tx.push(burns as u8);
+    for i in 0..burns {
+        let length = if i + 1 < burns { 80 } else { extra % 80 };
+        tx.extend([1, 0, 0, 0, 0, 0, 0, 0, 0, length as u8]);
+        tx.extend(vec![7; length]);
+    }
+    tx.push(1);
+    tx.extend([0, 1]);
+    tx.extend([0; 32 + 7_856]);
+    Transaction::decode(&tx).unwrap()
+}
+
+/// Waiting transactions.
+#[derive(Default)]
+pub struct TestPool(pub Mutex<Vec<(Hash32, Arc<[u8]>)>>);
+
+impl TestPool {
+    pub fn add(&self, tx: &Transaction) {
+        let entry = (wtxid(&sha3, tx), tx.encode().into());
+        self.0.lock().unwrap().push(entry);
+    }
+}
+
+impl Pool for TestPool {
+    fn ids(&self) -> Vec<Hash32> {
+        self.0.lock().unwrap().iter().map(|(id, _)| *id).collect()
+    }
+
+    fn get(&self, wtxid: &Hash32) -> Option<Arc<[u8]>> {
+        let txs = self.0.lock().unwrap();
+        let found = txs.iter().find(|(id, _)| id == wtxid);
+        found.map(|(_, tx)| tx.clone())
+    }
+}
+
 /// A chain of blocks from the genesis block of `header_chain`.
 #[derive(Clone)]
 pub struct Blocks {
@@ -92,17 +136,25 @@ impl Blocks {
     /// `n` more blocks, 120 s apart. Chains with different tags differ from here on.
     pub fn grow(mut self, n: usize, tag: &[u8]) -> Self {
         for _ in 0..n {
-            let last = &self.blocks.last().unwrap().header;
-            let time = last.timestamp.get() + 120;
-            let tx = coinbase(self.blocks.len() as u64, tag);
-            let mut header = header(self.tip(), time, EASY, 1);
-            header.tx_merkle_root = tx_merkle_root(&sha3, &[txid(&sha3, tx.base())]).unwrap();
-            header.witness_commitment_root =
-                witness_commitment_root(&sha3, &[wtxid(&sha3, &tx)]).unwrap();
-            self.ids.push(block_id(&sha3, &header));
-            let txs = BoundedVec::new(vec![tx]).unwrap();
-            self.blocks.push(Block { header, txs });
+            self = self.grow_with(tag, vec![]);
         }
+        self
+    }
+
+    /// One block more, with these transactions.
+    pub fn grow_with(mut self, tag: &[u8], spends: Vec<Transaction>) -> Self {
+        let last = &self.blocks.last().unwrap().header;
+        let time = last.timestamp.get() + 120;
+        let mut txs = vec![coinbase(self.blocks.len() as u64, tag)];
+        txs.extend(spends);
+        let mut header = header(self.tip(), time, EASY, 1);
+        let txids: Vec<_> = txs.iter().map(|tx| txid(&sha3, tx.base())).collect();
+        let wtxids: Vec<_> = txs.iter().map(|tx| wtxid(&sha3, tx)).collect();
+        header.tx_merkle_root = tx_merkle_root(&sha3, &txids).unwrap();
+        header.witness_commitment_root = witness_commitment_root(&sha3, &wtxids).unwrap();
+        self.ids.push(block_id(&sha3, &header));
+        let txs = BoundedVec::new(txs).unwrap();
+        self.blocks.push(Block { header, txs });
         self
     }
 
@@ -167,6 +219,7 @@ pub struct Disk {
     pub blocks: SimDisk,
     pub bodies: Dir,
     pub gate: Arc<Mutex<()>>,
+    pub pool: Option<Arc<dyn Pool>>,
 }
 
 impl Disk {
@@ -175,6 +228,7 @@ impl Disk {
             blocks: SimDisk::new(Fault::Never),
             bodies: Dir::new(),
             gate: Arc::default(),
+            pool: None,
         }
     }
 
@@ -200,6 +254,7 @@ impl Disk {
         Storage {
             blocks: store,
             bodies: Bodies::open(&self.bodies.0).unwrap(),
+            pool: self.pool.clone(),
         }
     }
 }

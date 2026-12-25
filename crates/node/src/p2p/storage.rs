@@ -2,6 +2,7 @@
 //! parent (`docs/p2p-wire.md` §§8 and 11.2, G28).
 
 use super::blocks::Outcome;
+use super::compact::Pool;
 use super::network::{Hash, Source};
 use super::served::Charge;
 use crate::chain::{Added, ChainRules, ChainStore};
@@ -188,4 +189,6 @@ impl Source for BlockAnswer {
 pub struct Storage {
     pub blocks: Arc<dyn Blocks>,
     pub bodies: Bodies,
+    /// The mempool, if there is one. Without it the node asks for full blocks.
+    pub pool: Option<Arc<dyn Pool>>,
 }
