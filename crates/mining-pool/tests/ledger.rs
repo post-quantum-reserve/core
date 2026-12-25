@@ -47,7 +47,7 @@ fn entry(work: Work, shares: usize, paid: &[(u32, u64)]) -> Entry {
 
 /// A right job on the block `parent`. It pays 5 atoms to the first miner and 4 to the second.
 fn job_on(parent: Hash32, ledger: &Ledger, number: u8, shares: usize, height: u64) -> Entry {
-    let mark = ledger.mark(shares).unwrap_or(NO_LOG);
+    let mark = ledger.mark().unwrap_or(NO_LOG);
     let work = block(number, parent, height, &mark, &[(PAYEE, 5), ([2; 32], 4)]);
     entry(work, shares, &[(0, 5), (1, 4)])
 }
@@ -100,7 +100,7 @@ fn the_first_line() {
 #[test]
 fn each_log_has_its_own_name() {
     let mut other = Ledger::new(&[9; 32], RULES);
-    assert_eq!((other.id(), other.mark(0)), (None, None));
+    assert_eq!((other.id(), other.mark()), (None, None));
     let mut first = name([9; 32], RULES);
     if let Entry::Pool { random, .. } = &mut first {
         random.0[15] = 6;
@@ -145,9 +145,11 @@ fn jobs_and_miners() {
     // It must count all the work before it.
     assert_eq!(add(&mut ledger, 1, 0, 1), Err(Fault::BadJob));
     add(&mut ledger, 1, 1, 1).unwrap();
-    // The same header again, under another number.
-    assert_eq!(add(&mut ledger, 1, 1, 1), Err(Fault::Repeated));
-    assert_eq!(ledger.jobs().len(), 2);
+    // The same job again is not after the same lines.
+    let again = job(&ledger, 2, 1, 1);
+    ledger.apply(&again).unwrap();
+    assert_eq!(ledger.apply(&again), Err(Fault::Repeated));
+    assert_eq!(ledger.jobs().len(), 3);
 }
 
 /// The log says what each job pays, and the header must have exactly that. An operator could
@@ -155,7 +157,7 @@ fn jobs_and_miners() {
 #[test]
 fn a_job_shows_its_payments() {
     let mut ledger = ledger();
-    let mark = ledger.mark(0).unwrap();
+    let mark = ledger.mark().unwrap();
     let other_log = Mark {
         log: [7; 32],
         ..mark

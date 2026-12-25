@@ -22,12 +22,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
-/// What to remember of a log: its number of shares, and the digest after them. A log that goes on
+/// What to remember of a log: its number of lines, and the digest after them. A log that goes on
 /// has the same digest at that place for ever, so nothing that was shown once can be left out later.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Seen {
-    pub shares: usize,
+    pub lines: usize,
     pub head: Hex<Hash32>,
 }
 
@@ -79,7 +79,7 @@ pub struct Report {
     /// before something that it wants to hide.
     pub log_height: u64,
     pub chain_height: u64,
-    /// The digest after each number of shares, from 0 on. Empty if the log does not replay.
+    /// The digest after each line. Empty if the log does not replay.
     pub heads: Vec<Hash32>,
 }
 
@@ -87,13 +87,14 @@ impl Report {
     /// What to remember of this log.
     pub fn seen(&self) -> Option<Seen> {
         let head = Hex(*self.heads.last()?);
-        let shares = self.heads.len() - 1;
-        Some(Seen { shares, head })
+        let lines = self.heads.len();
+        Some(Seen { lines, head })
     }
 
     /// Whether this log goes on from an earlier one.
     pub fn continues(&self, earlier: &Seen) -> bool {
-        self.heads.get(earlier.shares) == Some(&earlier.head.0)
+        let last = earlier.lines.checked_sub(1);
+        last.and_then(|last| self.heads.get(last)) == Some(&earlier.head.0)
     }
 }
 

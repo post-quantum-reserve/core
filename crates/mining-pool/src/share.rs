@@ -17,7 +17,6 @@ use node::rules::sha3;
 /// Tags of the pool's own hashes. No consensus rule uses these bytes.
 pub(crate) const TAG_LOG: u8 = 0xf0;
 const TAG_MINER: u8 = 0xf1;
-pub(crate) const TAG_RULES: u8 = 0xf2;
 
 /// The part of a nonce that the miner chooses: bytes 16..32.
 pub type Tail = [u8; 16];

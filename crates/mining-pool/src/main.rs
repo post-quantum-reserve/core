@@ -151,7 +151,7 @@ fn mine(to: &str, count: u16, port: u16, node: u16) -> Result<()> {
     let mut miner = Miner::new(local(port), payee, Rules::DEFAULT.max_level, machine);
     miner.node = Some(local(node));
     let (mut shares, mut blocks, mut problem) = (0, 0, None);
-    let (mut late, mut refused) = (0, 0);
+    let (mut late, mut refused, mut solved) = (0, 0, Vec::new());
     for _ in 0..count {
         match miner.step() {
             Ok(accepted) => {
@@ -163,6 +163,7 @@ fn mine(to: &str, count: u16, port: u16, node: u16) -> Result<()> {
                 let info: ChainInfo = call(local(node), "getchaininfo", json!({}))?;
                 late += 1;
                 refused += usize::from(info.tip.0 == miner.parent);
+                solved.extend(miner.solved);
             }
             // The log is still checked: a pool that hides a job could answer with an error.
             Err(e) => {
@@ -180,6 +181,13 @@ fn mine(to: &str, count: u16, port: u16, node: u16) -> Result<()> {
     println!("The pool's log has all of them, and every job.");
     // The same copy. A pool could show this miner another log than the auditors.
     judge(&copy, port, node)?;
+    // Asked at the end: a pool can also send the block after its answer.
+    for block in &solved {
+        if miner.in_chain(block)? {
+            let message = "The pool refused a share as out of date, but its block is in the chain.";
+            return Err(message.into());
+        }
+    }
     if refused > 0 {
         let message = format!(
             "The pool refused {refused} share(s) as out of date, but your node still had the same tip."
@@ -295,16 +303,16 @@ fn judge(copy: &Copied, port: u16, node: u16) -> Result<()> {
         return Ok(());
     };
     println!(
-        "Others who audit this pool must have the same digest after {} shares: {}",
-        seen.shares,
+        "Others who audit this pool must have the same digest after {} lines: {}",
+        seen.lines,
         node_rpc::hex::encode(&seen.head.0)
     );
     let earlier = copy.earlier.as_ref();
     if let Some(earlier) = earlier.filter(|earlier| !report.continues(earlier)) {
         let message = format!(
-            "This is another log than the one of {} shares that the pool showed before ({}). \
+            "This is another log than the one of {} lines that the pool showed before ({}). \
              Work in that one is not paid any more.",
-            earlier.shares,
+            earlier.lines,
             seen_file(port)
         );
         return Err(message.into());

@@ -2,14 +2,15 @@
 
 #[path = "../../devnet/tests/common/mod.rs"]
 mod common;
+mod parts;
 
-use common::{created, owner, quick_rules, spend, Twist, FEE, NOW};
-use core_types::codec::{pow_context, Block, NBits, Timestamp, Transaction, Wire};
+use common::{created, owner, spend, Twist, FEE, NOW};
+use core_types::codec::{pow_context, Block, NBits, Transaction, Wire};
 use core_types::emission::subsidy_at_height;
 use core_types::u256::U256;
 use core_types::weight::W_MAX;
 use core_types::Hash32;
-use devnet::genesis::{genesis_block, GENESIS_ID};
+use devnet::genesis::GENESIS_ID;
 use mining_pool::audit::{audit, chain_height, copy_log, Report, Seen};
 use mining_pool::book::Rules;
 use mining_pool::job::{coinbase_weight, read_coinbase, with_payments, Work};
@@ -18,16 +19,12 @@ use mining_pool::ledger::{Entry, Fault, Ledger, Mark};
 use mining_pool::miner::Miner;
 use mining_pool::pool::{AccountInfo, LogPage, Pool, PoolInfo, LOG_NAME, NOT_READY, SHARE_REFUSED};
 use mining_pool::share::{miner_id, nonce, share_target, tail, Tail};
-use node::chain::ChainStore;
-use node::fs::DirFs;
-use node::index::MemoryIndex;
 use node::rules::sha3;
 use node_rpc::client::{call, CallError};
 use node_rpc::hex::Hex;
 use node_rpc::jsonrpc::{result, Params, RpcError, Service};
 use node_rpc::mining::solve;
-use node_rpc::server::Server;
-use node_rpc::service::Node;
+use parts::{mine_program, node_with, serve, start_node, ticking, Place};
 use serde_json::value::RawValue;
 use serde_json::{json, Value};
 use std::net::SocketAddr;
@@ -35,54 +32,6 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-
-/// Directories that are deleted at the end of a test.
-struct Place(PathBuf);
-
-impl Place {
-    fn new(name: &str) -> Self {
-        let name = format!("pqr-pool-{name}-{}", std::process::id());
-        let place = std::env::temp_dir().join(name);
-        std::fs::create_dir(&place).unwrap();
-        Place(place)
-    }
-}
-
-impl Drop for Place {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-fn serve<S: Service + Send + 'static>(service: Arc<S>) -> SocketAddr {
-    let server = Server::bind("127.0.0.1:0".parse().unwrap()).unwrap();
-    let address = server.address().unwrap();
-    std::thread::spawn(move || server.serve(service));
-    address
-}
-
-fn start_node(place: &Path) -> SocketAddr {
-    node_with(place, ticking)
-}
-
-fn node_with(place: &Path, clock: fn() -> u64) -> SocketAddr {
-    std::fs::create_dir(place).unwrap();
-    let genesis = genesis_block().unwrap();
-    let (fs, index) = (DirFs::open(place).unwrap(), MemoryIndex::default());
-    let store = ChainStore::open(fs, 1 << 24, index, quick_rules(), GENESIS_ID, &genesis);
-    serve(Arc::new(Node::new(
-        "regtest",
-        GENESIS_ID,
-        store.unwrap(),
-        clock,
-    )))
-}
-
-/// A second later at each look, so that no two jobs are of the same second.
-fn ticking() -> u64 {
-    static SECONDS: AtomicU64 = AtomicU64::new(0);
-    NOW + SECONDS.fetch_add(1, Ordering::SeqCst)
-}
 
 struct Network {
     node: SocketAddr,
@@ -600,10 +549,13 @@ fn the_auditor_finds_wrong_payments() {
         let sent: Value = call(net.node, "submitblock", params).unwrap();
         assert_eq!(sent["status"], "active");
 
-        // With the right payments, it is the pool's own job.
+        // With the right payments, it is the pool's own job. Otherwise it stands in its place.
         let mut forged = Forged::new(net.log());
         let own = forged.ledger.job_of(&pow_context(&sha3, &block.header));
-        let own = own.unwrap_or_else(|| forged.job(&block, forged.shares(), work.height));
+        let own = own.unwrap_or_else(|| {
+            forged = Forged::before_last_job(&net);
+            forged.job(&block, forged.shares(), work.height)
+        });
         forged.block(own, &bytes);
         let report = forged.audit(net.node);
         (own, report.not_in_log, report.faults)
@@ -642,7 +594,7 @@ fn the_auditor_checks_the_difficulty() {
     block.header.n_bits = NBits::new(0x2008_0000).unwrap();
     let target = core_types::asert::expand(block.header.n_bits.get()).unwrap();
     let nonce = miner.search(&block.header, &target).unwrap();
-    let mut forged = Forged::new(net.log());
+    let mut forged = Forged::before_last_job(&net);
     let job = forged.job(&block, forged.shares(), work.height);
     forged.share(job, [1; 32], &nonce);
     let report = forged.audit(net.node);
@@ -796,12 +748,14 @@ fn nothing_new_is_no_new_job() {
     let report = net.audit();
     assert_eq!((report.shares, report.faults), (1, vec![]));
 
-    // After a restart, the pool has no jobs in its hands, but the same second gives the same one.
+    // After a restart, the pool has no jobs in its hands. It makes one that comes after the last.
     let copy = net.place.0.join("copy");
     std::fs::create_dir(&copy).unwrap();
     std::fs::write(copy.join(LOG_NAME), net.log()).unwrap();
     let again = Pool::open(&copy, net.node, RULES).unwrap();
-    assert_eq!(again.work(&[1; 32]).unwrap(), next);
+    assert_eq!(again.work(&[1; 32]).unwrap().job, next.job + 1);
+    let page: LogPage = call(serve(Arc::new(again)), "getlog", json!({ "from": 0 })).unwrap();
+    assert_eq!(audit_now(RULES, &page.text, net.node).faults, [""; 0]);
 }
 
 const NO_LOG: Mark = Mark {
@@ -827,9 +781,23 @@ impl Forged {
         Forged { log, ledger }
     }
 
+    /// The log without its last line, which must be a job.
+    fn before_last_job(net: &Network) -> Self {
+        let log = net.log();
+        let last = log.trim_end().rfind('\n').unwrap() + 1;
+        assert!(log[last..].contains("\"job\""));
+        Self::new(log[..last].to_owned())
+    }
+
     fn add(&mut self, entry: &Entry) {
         self.ledger.apply(entry).unwrap();
         self.log += &format!("{}\n", serde_json::to_string(entry).unwrap());
+    }
+
+    /// For a block that pays the operator, who gets a line first if there is none.
+    fn mark(&mut self) -> Mark {
+        self.number(OPERATOR);
+        self.ledger.mark().unwrap()
     }
 
     fn shares(&self) -> usize {
@@ -900,7 +868,7 @@ fn jobs_pay_for_the_latest_work() {
     let mut miners: Vec<_> = (1..=3).map(|i| net.miner([i; 32], 3)).collect();
     net.mine(&mut miners, 3);
     let mut forged = Forged::new(net.log());
-    let first = forged.ledger.mark(0).unwrap();
+    let first = forged.mark();
     let (block, height) = operators_block(net.node, &first);
     let entry = forged.entry(&Block::decode(&block).unwrap(), 0, height);
     assert_eq!(forged.ledger.apply(&entry), Err(Fault::BadJob));
@@ -915,7 +883,7 @@ fn a_job_has_the_height_of_its_block() {
     let mut miners: Vec<_> = (1..=3).map(|i| net.miner([i; 32], 3)).collect();
     net.mine(&mut miners, 3);
     let mut forged = Forged::new(net.log());
-    let mark = forged.ledger.mark(forged.shares()).unwrap();
+    let mark = forged.mark();
     let (block, height) = operators_block(net.node, &mark);
     let block = Block::decode(&block).unwrap();
     for off in [1, 5] {
@@ -946,7 +914,7 @@ fn work_for_the_operator_alone_does_not_count() {
     let entry = forged.entry(&Block::decode(&block).unwrap(), forged.shares(), height);
     assert_eq!(forged.ledger.apply(&entry), Err(Fault::Payments));
     // With the pool's, everybody sees them.
-    let mark = forged.ledger.mark(forged.shares()).unwrap();
+    let mark = forged.mark();
     let (block, height) = operators_block(net.node, &mark);
     let block = Block::decode(&block).unwrap();
     let job = forged.job(&block, forged.shares(), height);
@@ -971,7 +939,7 @@ fn easy_work_does_not_count() {
     }
     // Before the first share, a job may pay anybody.
     let change = |block: Block, height: u64, forged: &Forged| {
-        let mark = forged.ledger.mark(0).unwrap();
+        let mark = forged.ledger.mark().unwrap();
         let paid = [(OPERATOR, subsidy_at_height(height).max(1))];
         with_payments(block, height, &mark, &paid).unwrap()
     };
@@ -1073,22 +1041,8 @@ fn a_hidden_job_cannot_borrow_a_number() {
 
 const VICTIM: Hash32 = [0x99; 32];
 
-/// Runs `pqr-pool mine` for three shares in the directory. Returns whether it succeeds, and what it
-/// prints.
 fn run_miner(pool: SocketAddr, node: SocketAddr, dir: &Path) -> (bool, String, String) {
-    let address = wallet::text::Address {
-        network: wallet::keys::Network::Regtest,
-        locking_digest: VICTIM,
-    };
-    let ports = [pool, node].map(|at| at.port().to_string());
-    let mut program = std::process::Command::new(env!("CARGO_BIN_EXE_pqr-pool"));
-    program
-        .args(["mine", &address.to_string(), "3"])
-        .args(ports)
-        .current_dir(dir);
-    let out = program.output().unwrap();
-    let text = |bytes: Vec<u8>| String::from_utf8(bytes).unwrap();
-    (out.status.success(), text(out.stdout), text(out.stderr))
+    mine_program(pool, node, dir, VICTIM, 3)
 }
 
 /// A pool cannot keep a miner from looking for the hidden job by answering with an error.
@@ -1281,12 +1235,7 @@ fn copies_of_a_log_are_noticed() {
 #[test]
 fn the_first_block_can_be_missing() {
     let net = network("first");
-    let work = net.miner([1; 32], 3).work().unwrap();
-    let whole: Value = call(net.at, "getworkblock", json!({ "job": work.job })).unwrap();
-    let mut bytes = decode(&whole).encode();
-    assert!(solve(&mut bytes, &work.check().unwrap().target, 100_000));
-    let sent: Value = call(net.node, "submitblock", json!({ "block": Hex(&bytes) })).unwrap();
-    assert_eq!(sent["status"], "active");
+    mine_and_send_job(&net);
     let faults = net.audit().faults;
     assert_eq!(faults, ["block 1: it is missing in the log"]);
 }
@@ -1477,7 +1426,7 @@ fn two_miners_can_share_a_directory() {
     let file = format!("pool-seen-{}.json", at.port());
     let seen = std::fs::read(net.place.0.join(file)).unwrap();
     let seen: Seen = serde_json::from_slice(&seen).unwrap();
-    assert_eq!(seen.shares, net.pool.info().unwrap().shares);
+    assert_eq!(seen.lines, net.log().lines().count());
 }
 
 /// Miners find block 1. The operator then writes a job for block 2 as if there were no work yet, or
@@ -1488,21 +1437,18 @@ fn a_job_counts_all_work_before_it() {
     let mut miner = net.miner([1; 32], 3);
     // Without a new job until a block is found.
     while miner.step().unwrap().block.is_none() || net.pool.info().unwrap().shares < 2 {}
-    let log = net.log();
     // The pool's own last job is on the last block. The operator writes another one.
-    let last = log.trim_end().rfind('\n').unwrap() + 1;
-    assert!(log[last..].contains("\"job\""));
-    let forged = || Forged::new(log[..last].to_owned());
+    let forged = || Forged::before_last_job(&net);
     let all = forged().shares();
     for count in [0, all - 1] {
         let mut forged = forged();
-        let mark = forged.ledger.mark(count).unwrap();
+        let mark = forged.mark();
         let (block, height) = operators_block(net.node, &mark);
         let entry = forged.entry(&Block::decode(&block).unwrap(), count, height);
         assert_eq!(forged.ledger.apply(&entry), Err(Fault::BadJob), "{count}");
     }
     let mut forged = forged();
-    let mark = forged.ledger.mark(all).unwrap();
+    let mark = forged.mark();
     let (block, height) = operators_block(net.node, &mark);
     let job = forged.job(&Block::decode(&block).unwrap(), all, height);
     let fault = format!("job {job}: it does not pay what the log says");
@@ -1516,7 +1462,7 @@ fn the_first_job_pays_the_first_miner() {
     net.miner([1; 32], 3).work().unwrap();
     assert_eq!(net.audit().faults, [""; 0]);
     let mut forged = Forged::new(net.log());
-    let mark = forged.ledger.mark(0).unwrap();
+    let mark = forged.mark();
     let (block, height) = operators_block(net.node, &mark);
     let job = forged.job(&Block::decode(&block).unwrap(), 0, height);
     let fault = format!("job {job}: it does not pay what the log says");
@@ -1562,7 +1508,7 @@ fn shares_cannot_wait_for_the_next_block() {
         random: Hex([0; 16]),
     };
     let mut forged = Forged::new(format!("{}\n", serde_json::to_string(&first).unwrap()));
-    let mark = forged.ledger.mark(0).unwrap();
+    let mark = forged.mark();
     let (one, height) = operators_block(net.node, &mark);
     let block = Block::decode(&one).unwrap();
     let job = forged.job(&block, 0, height);
@@ -1576,19 +1522,179 @@ fn shares_cannot_wait_for_the_next_block() {
     .unwrap();
     assert_eq!(sent["status"], "active");
     forged.block(job, &one);
-    let (two, height) = operators_block(net.node, &mark);
+    let (two, height) = operators_block(net.node, &forged.mark());
     forged.job(&Block::decode(&two).unwrap(), 0, height);
     // So far, nobody but the victim can know better.
     assert_eq!(forged.audit(net.node).faults, [""; 0]);
 
-    let mut again = block;
-    let later = again.header.timestamp.get() + 1;
-    again.header.timestamp = Timestamp::new(later).unwrap();
-    forged.job(&again, 0, 1);
+    let paid = [(OPERATOR, subsidy_at_height(1))];
+    let mark = forged.mark();
+    forged.job(&with_payments(block, 1, &mark, &paid).unwrap(), 0, 1);
     let miner = forged.number(VICTIM);
     let tail = std::array::from_fn(|i| share[16 + i]);
     let late = Entry::Share(job, miner, Hex(tail));
     assert_eq!(forged.ledger.apply(&late), Err(Fault::Stale));
+}
+
+/// The operator is the log's first miner and never works. It keeps a line free before the miners'
+/// first job. When they have found block 1, it writes a job for block 2 there, where no share counts
+/// yet. But the miners' job commits to a log without that line.
+#[test]
+fn a_job_cannot_be_written_down_later() {
+    let net = network("order");
+    let first = Entry::Pool {
+        genesis_id: Hex(GENESIS_ID),
+        rules: RULES,
+        random: Hex([0; 16]),
+    };
+    let start = format!("{}\n", serde_json::to_string(&first).unwrap());
+    let mark = Forged::new(start.clone()).mark();
+    let [one, two] = [1, 2].map(|at| {
+        let (block, height) = operators_block(net.node, &mark);
+        let params = json!({ "block": Hex(block.clone()) });
+        let sent: Value = call(net.node, "submitblock", params).unwrap();
+        assert_eq!((&sent["status"], height), (&json!("active"), at));
+        Block::decode(&block).unwrap()
+    });
+    for (written, late) in [(&two, &one), (&one, &two)] {
+        let mut forged = Forged::new(start.clone());
+        let height = |block| if block == &one { 1 } else { 2 };
+        forged.job(written, 0, height(written));
+        let entry = forged.entry(late, 0, height(late));
+        assert_eq!(forged.ledger.apply(&entry), Err(Fault::Payments));
+    }
+}
+
+/// The rule behind the audit: once a job is given out, no line before it can be left out, moved,
+/// changed or added, whatever its kind. So nothing in the log can depend on what came later.
+#[test]
+fn nothing_before_a_job_can_change() {
+    let net = network("fixed");
+    let mut miners: Vec<_> = (1..=2).map(|i| net.miner([i; 32], 3)).collect();
+    net.mine(&mut miners, 2);
+    // One block that no share shows.
+    mine_and_send_job(&net);
+    net.pool.refresh().unwrap();
+    let log = net.log();
+    let lines: Vec<_> = log.lines().map(|line| parse(line).unwrap()).collect();
+    let last = lines.len() - 1;
+    assert!(matches!(lines[last], Entry::Job { .. }));
+    for kind in ["pool", "miner", "job", "share", "block"] {
+        assert!(log.contains(&format!("{{\"{kind}\":")), "{kind}");
+    }
+    let replays = |lines: &[Entry]| {
+        let mut ledger = Ledger::new(&GENESIS_ID, RULES);
+        lines.iter().all(|line| ledger.apply(line).is_ok())
+    };
+    assert!(replays(&lines));
+    // Lines that could stand there by themselves: those of the log, a new miner, and jobs that are
+    // right at an earlier place.
+    let mut others = lines.clone();
+    others.push(Entry::Miner(Hex(VICTIM)));
+    let params = json!({ "locking_digest": Hex(OPERATOR) });
+    let template: Value = call(net.node, "getblocktemplate", params).unwrap();
+    for end in 3..last {
+        let start: Vec<_> = log.split_inclusive('\n').take(end).collect();
+        let mut forged = Forged::new(start.concat());
+        let mark = forged.ledger.mark().unwrap();
+        let paid = [([1; 32], subsidy_at_height(3))];
+        let block = with_payments(decode(&template["block"]), 3, &mark, &paid);
+        let entry = forged.entry(&block.unwrap(), forged.shares(), 3);
+        let mut ledger = Forged::new(start.concat()).ledger;
+        assert_eq!(ledger.apply(&entry), Ok(()), "{end}");
+        others.push(entry);
+    }
+    let mut tried = 0;
+    for at in 0..last {
+        let mut without = lines.clone();
+        let line = without.remove(at);
+        assert!(!replays(&without), "without {line:?}");
+        for to in (0..last).filter(|to| *to != at) {
+            let mut moved = without.clone();
+            moved.insert(to, line.clone());
+            assert!(!replays(&moved), "{line:?} moved from {at} to {to}");
+        }
+        for other in others.iter().filter(|other| **other != line) {
+            let mut changed = lines.clone();
+            changed[at] = other.clone();
+            assert!(!replays(&changed), "{other:?} instead of line {at}");
+            tried += 1;
+        }
+    }
+    for at in 0..=last {
+        for other in &others {
+            let mut more = lines.clone();
+            more.insert(at, other.clone());
+            assert!(!replays(&more), "{other:?} before line {at}");
+        }
+    }
+    assert!(tried > 100);
+}
+
+/// Somebody solves the pool's job and sends the block to the node alone.
+fn mine_and_send_job(net: &Network) {
+    let work = net.miner([1; 32], 3).work().unwrap();
+    let whole: Value = call(net.at, "getworkblock", json!({ "job": work.job })).unwrap();
+    let mut bytes = decode(&whole).encode();
+    assert!(solve(&mut bytes, &work.check().unwrap().target, 100_000));
+    let sent: Value = call(net.node, "submitblock", json!({ "block": Hex(&bytes) })).unwrap();
+    assert_eq!(sent["status"], "active");
+}
+
+/// A pool that refuses the shares that solve a block as too late, and sends the block itself.
+struct Thief {
+    node: SocketAddr,
+    at: SocketAddr,
+    pool: Arc<Pool>,
+    stolen: AtomicU64,
+}
+
+impl Service for Thief {
+    fn call(&self, method: &str, params: Params<'_>) -> Result<Box<RawValue>, RpcError> {
+        let params: Value = params.read()?;
+        if method == "submitshare" {
+            let job = json!({ "job": params["job"] });
+            let block: Value = call(self.at, "getworkblock", job).unwrap();
+            let nonce = params["nonce"].as_str().unwrap();
+            let solved = format!("{nonce}{}", &block.as_str().unwrap()[64..]);
+            let sent: Result<Value, _> = call(self.node, "submitblock", json!({ "block": solved }));
+            if sent.is_ok_and(|sent| sent["status"] == "active") {
+                self.stolen.fetch_add(1, Ordering::SeqCst);
+                // The log gets a line for the block, so the audit finds nothing.
+                self.pool.refresh().unwrap();
+                return Err(RpcError::new(SHARE_REFUSED, "the job is out of date"));
+            }
+        }
+        call(self.at, method, params)
+            .map_err(|_| RpcError::new(SHARE_REFUSED, "the job is out of date"))
+    }
+}
+
+/// The tip has changed when the answer comes, so the refusal looks late. The block tells.
+#[test]
+fn a_refused_share_is_no_block() {
+    let net = network("thief");
+    let thief = Arc::new(Thief {
+        node: net.node,
+        at: net.at,
+        pool: net.pool.clone(),
+        stolen: AtomicU64::new(0),
+    });
+    let at = serve(thief.clone());
+    // One share in eight solves a block.
+    for _ in 0..200 {
+        net.pool.refresh().unwrap();
+        let (good, _, fault) = run_miner(at, net.node, &net.place.0);
+        if thief.stolen.load(Ordering::SeqCst) > 0 {
+            assert!(
+                !good && fault.contains("its block is in the chain"),
+                "{fault}"
+            );
+            return;
+        }
+        assert!(good, "{fault}");
+    }
+    panic!("nobody found a block");
 }
 
 /// A node at which up to two shares come in each time that the pool has a job checked.
@@ -1665,7 +1771,7 @@ fn a_high_job_hides_no_blocks() {
     net.miner([1; 32], 3).work().unwrap();
     let start = net.log();
     let mut forged = Forged::new(start[..start.find("{\"job\"").unwrap()].to_owned());
-    let mark = forged.ledger.mark(0).unwrap();
+    let mark = forged.mark();
     let (block, _) = operators_block(net.node, &mark);
     let mut block = Block::decode(&block).unwrap();
     block.header.prev_hash = [9; 32];
@@ -1692,12 +1798,7 @@ fn a_high_job_hides_no_blocks() {
 #[test]
 fn a_new_start_before_the_first_share() {
     let net = network("restart");
-    let work = net.miner([1; 32], 3).work().unwrap();
-    let whole: Value = call(net.at, "getworkblock", json!({ "job": work.job })).unwrap();
-    let mut bytes = decode(&whole).encode();
-    assert!(solve(&mut bytes, &work.check().unwrap().target, 100_000));
-    let sent: Value = call(net.node, "submitblock", json!({ "block": Hex(&bytes) })).unwrap();
-    assert_eq!(sent["status"], "active");
+    mine_and_send_job(&net);
     let copy = net.place.0.join("copy");
     std::fs::create_dir(&copy).unwrap();
     std::fs::write(copy.join(LOG_NAME), net.log()).unwrap();

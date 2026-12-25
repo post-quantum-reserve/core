@@ -2,12 +2,12 @@
 //!
 //! The pool writes it, publishes it and starts again from it, and anybody can replay it. Replaying
 //! repeats every check, proofs of work included, so a log with invented work does not replay.
-//! Each job's block commits to the log so far ([`Ledger::head`]). What a share counts for is
-//! therefore fixed before the block with it is found.
+//! Each job's block commits to every line before the job ([`Ledger::mark`]). Once somebody works on
+//! a job, no line before it can be added, changed, moved or left out.
 
 use crate::book::{Book, Miner, Rules};
 use crate::job::pays;
-use crate::share::{level, nonce, share_target, units, Tail, TAG_LOG, TAG_RULES};
+use crate::share::{level, nonce, share_target, units, Tail, TAG_LOG};
 use core_types::asert::expand;
 use core_types::block::pow_hash;
 use core_types::codec::{block_id, pow_context, BlockHeader, Wire, HEADER_BYTES};
@@ -106,7 +106,7 @@ pub struct Mark {
     /// after the same start uses one name for all of them, so each finds the others' blocks in the
     /// chain.
     pub log: Hash32,
-    /// The digest after the shares that the block pays for.
+    /// The digest after all lines before the job.
     pub head: Hash32,
 }
 
@@ -135,24 +135,15 @@ pub struct Ledger {
     jobs: Vec<Job>,
     /// The job of each `pow_context`.
     numbers_of_jobs: HashMap<Hash32, u32>,
-    /// The head after each number of shares. Empty before the first line.
+    /// The digest after each line.
     heads: Vec<Hash32>,
 }
 
-/// The digest of the first line, where the chain of heads starts.
-fn first_head(genesis_id: &Hash32, rules: &Rules, random: &[u8; 16]) -> Hash32 {
-    let mut data = genesis_id.to_vec();
-    for number in [
-        rules.window_blocks,
-        rules.usual_payees as u64,
-        rules.most_payees as u64,
-        rules.least_payout_atoms,
-        u64::from(rules.max_level),
-    ] {
-        data.extend_from_slice(&number.to_le_bytes());
-    }
-    data.extend_from_slice(random);
-    sha3(TAG_RULES, &data)
+/// The digest after the line with `entry`, which covers all lines so far. `last` is the one before,
+/// or zeros. A line is hashed as the pool writes it, without the end of the line.
+fn next_head(last: &Hash32, entry: &Entry) -> Hash32 {
+    let line = serde_json::to_vec(entry).expect("an entry can always be written");
+    sha3(TAG_LOG, &[&last[..], &line].concat())
 }
 
 impl Ledger {
@@ -195,16 +186,16 @@ impl Ledger {
         self.heads.first()
     }
 
-    /// The digest after each number of shares. Empty before the first line.
+    /// The digest after each line.
     pub fn heads(&self) -> &[Hash32] {
         &self.heads
     }
 
-    /// What a block says that pays for the first `shares` shares.
-    pub fn mark(&self, shares: usize) -> Option<Mark> {
+    /// What the block of a job says that comes next.
+    pub fn mark(&self) -> Option<Mark> {
         Some(Mark {
             log: *self.id()?,
-            head: *self.heads.get(shares)?,
+            head: *self.heads.last()?,
         })
     }
 
@@ -281,19 +272,23 @@ impl Ledger {
 
     /// Checks the next entry and adds it. After an error, the ledger is as before.
     pub fn apply(&mut self, entry: &Entry) -> Result<(), Fault> {
+        self.add(entry)?;
+        let last = self.heads.last().unwrap_or(&[0; 32]);
+        self.heads.push(next_head(last, entry));
+        Ok(())
+    }
+
+    fn add(&mut self, entry: &Entry) -> Result<(), Fault> {
         if self.named == matches!(entry, Entry::Pool { .. }) {
             return Err(Fault::Name);
         }
         match entry {
             Entry::Pool {
-                genesis_id,
-                rules,
-                random,
+                genesis_id, rules, ..
             } => {
                 if (genesis_id.0, rules) != (self.genesis_id, &self.rules) {
                     return Err(Fault::Name);
                 }
-                self.heads = vec![first_head(&genesis_id.0, rules, &random.0)];
                 self.named = true;
             }
             Entry::Miner(payee) => {
@@ -328,7 +323,7 @@ impl Ledger {
                 let payments = self.payees(paid)?;
                 let path: Vec<Hash32> = path.iter().map(|sibling| sibling.0).collect();
                 let proof = (*transactions, &path[..]);
-                let mark = self.mark(*shares).ok_or(Fault::BadJob)?;
+                let mark = self.mark().ok_or(Fault::BadJob)?;
                 if !pays(&header, *height, &mark, &payments, proof) {
                     return Err(Fault::Payments);
                 }
@@ -355,11 +350,6 @@ impl Ledger {
                     // The pool may have found the block in the chain before the share came.
                     let _ = self.add_found(*job, &header);
                 }
-                let mut data = self.heads[self.heads.len() - 1].to_vec();
-                data.extend_from_slice(&self.jobs[*job as usize].context);
-                data.extend_from_slice(&header.nonce);
-                data.extend_from_slice(&payee);
-                self.heads.push(sha3(TAG_LOG, &data));
                 self.jobs[*job as usize].seen.insert(header.nonce);
                 self.book.add_share(*miner, units(level(tail)));
             }

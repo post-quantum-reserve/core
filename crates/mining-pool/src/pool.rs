@@ -97,6 +97,8 @@ struct State {
     compared: BTreeSet<(u64, Hash32)>,
     /// Found blocks that the node has not answered for.
     unsent: Vec<Vec<u8>>,
+    /// The number of lines after the last job, and the template that it was made from.
+    latest: Option<(usize, Vec<u8>)>,
     /// Who asked for work first, also before a new start. Paid while there are no shares.
     first: Option<Hash32>,
     /// The log could not be written, so memory and file may differ.
@@ -206,6 +208,8 @@ struct JobParams {
 
 /// A block for a new job.
 struct Planned {
+    /// The digest that the block commits to.
+    head: Hash32,
     /// How many shares it counts.
     shares: usize,
     paid: Vec<(u32, u64)>,
@@ -265,12 +269,13 @@ impl State {
             let payee = payee.ok_or(PoolError::Other("a miner is missing"))?;
             payments.push((*payee, atoms));
         }
-        let mark = self.ledger.mark(shares);
+        let mark = self.ledger.mark();
         let mark = mark.ok_or(PoolError::Other("the log's digest is missing"))?;
         let bad = |_| PoolError::Other("the node's template cannot be used");
         let block = Block::decode(&template.block.0).map_err(bad)?;
         let block = with_payments(block, height, &mark, &payments).map_err(bad)?;
         Ok(Planned {
+            head: mark.head,
             shares,
             paid,
             block,
@@ -327,6 +332,7 @@ impl Pool {
                 active: Vec::new(),
                 compared: BTreeSet::new(),
                 unsent: Vec::new(),
+                latest: None,
                 first,
                 broken: false,
             }),
@@ -399,6 +405,11 @@ impl Pool {
         let mut planned = {
             let mut state = self.state()?;
             state.compared.extend(compared);
+            // Nothing is new since the last job, not even the second.
+            let lines = state.ledger.heads().len();
+            if state.latest.as_ref() == Some(&(lines, template.block.0.clone())) {
+                return Ok(Tried::Done);
+            }
             state.plan(&template, &active)?
         };
         if planned.paid.len() > payees {
@@ -416,37 +427,35 @@ impl Pool {
         }
 
         let mut state = self.state()?;
-        // A job counts every share before it. If some came during the check, the reward is split
-        // again. The node need not check that: it is the same sum, and there is room for it.
-        if state.ledger.book().shares() != planned.shares {
+        // A job counts every share before it, and commits to every line. If some came during the
+        // check, the reward is split again. The node need not check that: it is the same sum, and
+        // there is room for it.
+        if state.ledger.heads().last() != Some(&planned.head) {
             planned = state.plan(&template, &active)?;
             if planned.paid.len() > payees {
                 return Ok(Tried::MorePayees(planned.paid.len()));
             }
         }
         let Planned {
+            head: _,
             shares,
             paid,
             block,
         } = planned;
-        // If nothing is new since a job of the same second, it is that job again.
-        let known = state.ledger.job_of(&pow_context(&sha3, &block.header));
-        let next = u32::try_from(state.ledger.jobs().len());
-        let next = next.map_err(|_| PoolError::Other("there are too many jobs"))?;
-        let job = known.unwrap_or(next);
+        let job = u32::try_from(state.ledger.jobs().len());
+        let job = job.map_err(|_| PoolError::Other("there are too many jobs"))?;
         let height = template.height;
         let work = Work::of(job, height, &block);
         let work = work.ok_or(PoolError::Other("the job has no coinbase"))?;
-        if known.is_none() {
-            state.record(&Entry::Job {
-                shares,
-                height,
-                header: work.header.clone(),
-                paid,
-                transactions: work.transactions,
-                path: work.path.clone(),
-            })?;
-        }
+        state.record(&Entry::Job {
+            shares,
+            height,
+            header: work.header.clone(),
+            paid,
+            transactions: work.transactions,
+            path: work.path.clone(),
+        })?;
+        state.latest = Some((state.ledger.heads().len(), template.block.0));
         // The block commits to the shares so far, so they must not get lost any more.
         state.sync()?;
         if state.parent != template.parent.0 {

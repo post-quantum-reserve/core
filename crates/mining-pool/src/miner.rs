@@ -9,7 +9,7 @@ use crate::ledger::{Entry, HeaderRest};
 use crate::pool::Accepted;
 use crate::share::{nonce, share_target, tail, Tail};
 use core_types::block::pow_hash;
-use core_types::codec::BlockHeader;
+use core_types::codec::{block_id, BlockHeader};
 use core_types::u256::U256;
 use core_types::Hash32;
 use node::rules::{blake3, sha3};
@@ -34,6 +34,8 @@ pub struct Miner {
     pub machine: [u8; 7],
     /// The block that the last job was on.
     pub parent: Hash32,
+    /// The last share's block, if it solved one.
+    pub solved: Option<Hash32>,
     counter: u64,
     /// What the pool asked for and accepted. [`Miner::check_log`] looks for it.
     jobs: BTreeSet<(u32, HeaderRest)>,
@@ -49,6 +51,7 @@ impl Miner {
             level,
             machine,
             parent: [0; 32],
+            solved: None,
             counter: 0,
             jobs: BTreeSet::new(),
             shares: BTreeSet::new(),
@@ -68,11 +71,17 @@ impl Miner {
             .check()
             .map_err(|e| format!("the pool's job is wrong: {e}"))?;
         self.parent = checked.header.prev_hash;
+        self.solved = None;
         if !self.parent_known()? {
             return Err("the pool's job is on a block that your node does not have".into());
         }
         let found = self.search(&checked.header, &checked.target);
         let nonce = found.ok_or("the target is too hard for this test miner")?;
+        let mut header = checked.header;
+        header.nonce = nonce;
+        let hash = pow_hash(&sha3, &blake3, &header);
+        let solves = U256::from_be_bytes(&hash) <= checked.target;
+        self.solved = solves.then(|| block_id(&sha3, &header));
         // A pool could give out two jobs under one number, so both are kept.
         self.jobs.insert((work.job, work.header.0));
         let share = json!({
@@ -90,10 +99,15 @@ impl Miner {
     /// back and give out jobs on it. Each refusal would look late, and nobody could check yet what
     /// the jobs pay.
     fn parent_known(&self) -> Result<bool, String> {
+        self.in_chain(&self.parent)
+    }
+
+    /// Whether a block is in the chain of the miner's own node. Without a node, nobody can say no.
+    pub fn in_chain(&self, block: &Hash32) -> Result<bool, String> {
         let Some(node) = self.node else {
             return Ok(true);
         };
-        let params = json!({ "block_id": Hex(self.parent) });
+        let params = json!({ "block_id": Hex(*block) });
         let work: Option<IgnoredAny> =
             call(node, "getworkabove", params).map_err(|e| e.to_string())?;
         Ok(work.is_some())
