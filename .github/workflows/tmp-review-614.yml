@@ -10,7 +10,7 @@ permissions:
   actions: read
 
 concurrency:
-  group: tmp-review-614
+  group: tmp-review-614-b
   cancel-in-progress: true
 
 jobs:
@@ -30,19 +30,23 @@ jobs:
           for v in old new; do base64 -w 3000 $v/app-release-unsigned.apk | sed "s/^/APK-$v: /"; done
 
   try:
-    name: ${{ matrix.apk }} APK on Android API ${{ matrix.api }}
+    name: ${{ matrix.apk }} APK on Android API ${{ matrix.api }} (${{ matrix.steps }})
     runs-on: ubuntu-24.04
     timeout-minutes: 50
     strategy:
       fail-fast: false
       matrix:
         include:
-          - {api: 30, apk: new}
-          - {api: 30, apk: old}
-          - {api: 31, apk: new}
-          - {api: 34, apk: new}
-          - {api: 34, apk: old}
-          - {api: 36, apk: new}
+          - {api: 34, apk: new, steps: 'own,server,cover,pip'}
+          - {api: 34, apk: new, steps: 'server,held,tls,words'}
+          - {api: 34, apk: new, steps: 'broken'}
+          - {api: 36, apk: new, steps: 'own,server,cover,pip'}
+          - {api: 36, apk: new, steps: 'server,held,tls,words'}
+          - {api: 36, apk: new, steps: 'broken'}
+          - {api: 30, apk: new, steps: 'broken'}
+          - {api: 34, apk: old, steps: 'server,cover'}
+          - {api: 34, apk: old, steps: 'server,held,tls,words'}
+          - {api: 34, apk: old, steps: 'broken'}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with: {persist-credentials: false}
@@ -65,6 +69,6 @@ jobs:
           python3 -m venv v; v/bin/pip -q install pillow
           tmp-review-614/cover/build.sh cover.apk
           # The gate's own start script, with another image and this review's script.
-          sed -i -e 's/android-34;google_apis/android-${{ matrix.api }};google_apis/' -e 's#^python3 .*#cd "$GITHUB_WORKSPACE" \&\& v/bin/python tmp-review-614/try.py "$apk" cover.apk ${{ matrix.apk }} tree/aegis/android/network-test#' tree/aegis/android/network-test/ci.sh
+          sed -i -e 's/android-34;google_apis/android-${{ matrix.api }};google_apis/' -e 's#^python3 .*#cd "$GITHUB_WORKSPACE" \&\& v/bin/python tmp-review-614/try.py "$apk" cover.apk ${{ matrix.apk }} tree/aegis/android/network-test ${{ matrix.steps }}#' tree/aegis/android/network-test/ci.sh
           tail -3 tree/aegis/android/network-test/ci.sh
           tree/aegis/android/network-test/ci.sh signed/aegis-test.apk out.json

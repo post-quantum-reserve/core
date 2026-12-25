@@ -4,7 +4,7 @@ and what it shows for findings L1, L2, L3 and L5. Prints lines that start with "
 
     try.py AEGIS.apk COVER.apk LABEL
 """
-import base64, io, json, re, socket, ssl, subprocess, sys, threading, time, traceback
+import base64, io, json, os, re, socket, ssl, subprocess, sys, threading, time, traceback
 from pathlib import Path
 
 NET = Path(sys.argv[4] if len(sys.argv) > 4 else "tree/aegis/android/network-test").resolve()
@@ -15,6 +15,18 @@ from server import Server, Handler
 APK, COVER, LABEL = sys.argv[1:4]
 API = int(d.sh("getprop ro.build.version.sdk"))
 NOTE = "Another app is showing something"
+
+
+_home = d.home
+def home():
+    """Start the app anew. Android asks about notifications a second time after the first no; refuse again."""
+    d.sh(f"am start -W -n {d.ACTIVITY} --activity-clear-task"); time.sleep(1.5)
+    if API >= 33:
+        for n in d.nodes():
+            if n["text"].startswith("Don") and n["package"] != d.PACKAGE:
+                d.tap(n); time.sleep(1); z("refused notifications again")
+    d.find("Aegis")
+d.home = home
 
 
 def z(*a): print("Z", f"[{LABEL} api{API}]", *a, flush=True)
@@ -287,8 +299,41 @@ def words(srv):
     srv.words = None
 
 
+@step("the connection breaks after the TLS handshake")
+def broken(srv):
+    import struct
+    for how in ("reset by the network", "cut without a TLS goodbye"):
+        tls_server(ssl.TLSVersion.TLSv1_3)  # makes the certificate
+        c = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); c.load_cert_chain("cert.pem", "key.pem")
+        s = socket.create_server(("127.0.0.1", 0)); seen = []
+        def one(r):
+            try:
+                t = c.wrap_socket(r, server_side=True)
+                for line in t.makefile("rb"):
+                    q = json.loads(line); seen.append(q["method"])
+                    if q["method"] == "server.version" or len(seen) < 6:
+                        t.sendall(json.dumps({"jsonrpc": "2.0", "id": q["id"], "result": srv.answer(q["method"], q["params"])}).encode() + b"\n")
+                        continue
+                    if how.startswith("reset"): t.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+                    seen.append("BROKEN"); os.close(t.detach()); return
+            except Exception as e: seen.append(type(e).__name__)
+        def run():
+            while True: threading.Thread(target=one, args=(s.accept()[0],), daemon=True).start()
+        threading.Thread(target=run, daemon=True).start()
+        d.set_server(f"ssl://{d.HOST}:{s.getsockname()[1]}"); d.press("Same, accept it"); seen.clear()
+        end = time.time() + 60; got = []
+        while time.time() < end and not got:
+            if d.PACKAGE not in d.in_front():
+                d.sh(f"input text {d.PIN}"); d.sh("input keyevent KEYCODE_ENTER"); time.sleep(2)
+            got = [x for x in texts() if re.search("connection|Connection|error|reset|Read|TLS 1", x)]
+        z(f"TLS connection {how}: the server saw {seen}; the app shows: {got}"); shot("broken-" + how.split()[0])
+
+
 if __name__ == "__main__":
     srv = Quirky()
-    setup(); own_message(); set_server(srv); covered(); pip(); held(); tls(); words(srv)
+    steps = {"own": own_message, "server": lambda: set_server(srv), "cover": covered, "pip": pip, "held": held,
+             "tls": tls, "words": lambda: words(srv), "broken": lambda: broken(srv)}
+    setup()
+    for n in sys.argv[5].split(","): steps[n]()
     z("crashes:", re.findall(r"FATAL EXCEPTION.*|Process: org.continuon.*", d.adb("logcat", "-d", "-b", "crash"))[:4])
     z("done")
