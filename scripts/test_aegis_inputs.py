@@ -155,6 +155,7 @@ class AegisInputs(Repo):
                 "Cargo.toml": TOML.replace("crates/aegis-jni", "tools/verifier"), "tools/verifier/src/lib.rs": "// x"},
             "a crate that an Aegis crate uses, in another directory": {
                 "Cargo.toml": TOML.replace("crates/shared", "tools/shared"), "tools/shared/src/lib.rs": "// x"},
+            "a nearer workspace for a crate built by its own path": {"crates/Cargo.toml": "[workspace]\n"},
             "an indirect dependency": {"Cargo.lock": LOCK.replace('"bb"', '"b2"')},
             "a second version of a dependency": {"Cargo.lock": LOCK + NODE + LOCK.split("[[package]]\n")[-1].join(
                 ["[[package]]\n", ""]).replace("1.0.0", "2.0.0")},
@@ -175,6 +176,15 @@ class AegisInputs(Repo):
     def test_the_pull_request_cannot_change_its_own_answer(self) -> None:
         # The planted copy always says run=false, and only main's copy is run.
         self.assertEqual(self.answer({"scripts/aegis_inputs.py": 'print("run=false")'}), "run=true")
+
+    def test_a_manifest_that_is_a_link_runs(self) -> None:
+        # The target's name reads as the same manifest; the file behind it says something else.
+        name = TOML.replace('sha2]\n', 'sha2]#/\n')
+        self.commit({"Cargo.toml": None})
+        self.git("reset", "-q", "--soft", "HEAD^")
+        (self.repo / name).parent.mkdir(parents=True)
+        (self.repo / name).write_text(TOML.replace("lto = true", "lto = false"), encoding="utf-8")
+        self.assertEqual(self.answer({"Cargo.toml": f"-> {name}"}), "run=true")
 
     def test_another_base_branch_cannot_change_the_answer(self) -> None:
         self.commit({"scripts/aegis_inputs.py": 'print("run=false")'})
@@ -199,7 +209,7 @@ class AegisInputs(Repo):
             self.assertIn("Cargo.lock", paths)
             self.assertIn(".github/workflows/aegis-inputs.yml", paths)
             for path in set(paths) - aegis_inputs.MANIFESTS:
-                self.assertRegex(path, aegis_inputs.AEGIS, name)
+                self.assertIsNotNone(aegis_inputs.AEGIS.match(path), f"{name}: {path}")
 
     def test_every_job_waits_for_the_answer(self) -> None:
         # A job that needs no other job must need `inputs`. The rest follow one of these.
