@@ -59,6 +59,50 @@ fn xpub_checksum_and_length() {
     assert_eq!(Xpub::parse("0OIl"), Err(Bip32Error::Base58));
 }
 
+/// BIP 32 serializes a public key as 0x02 or 0x03 and its x. SEC 1 libraries
+/// also read 0x05 and an x ("compact"), which is no BIP 32 key.
+#[test]
+fn an_xpub_key_starts_with_02_or_03() {
+    use sha2::{Digest, Sha256};
+    const B58: &[u8] = b"123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+    // Version xpub, depth 1, then parent, index and chain code 0, and x = 1,
+    // which is on the curve: 1 + 7 = 8 is a square mod p.
+    let xpub = |prefix: u8| {
+        let mut b = vec![0x04, 0x88, 0xb2, 0x1e, 1];
+        b.resize(45, 0);
+        b.push(prefix);
+        b.resize(77, 0);
+        b.push(1);
+        let check = Sha256::digest(Sha256::digest(&b));
+        b.extend_from_slice(&check[..4]);
+        let mut digits: Vec<u32> = Vec::new();
+        for byte in b {
+            let mut carry = byte as u32;
+            for d in &mut digits {
+                carry += *d << 8;
+                *d = carry % 58;
+                carry /= 58;
+            }
+            while carry > 0 {
+                digits.push(carry % 58);
+                carry /= 58;
+            }
+        }
+        digits
+            .iter()
+            .rev()
+            .map(|d| B58[*d as usize] as char)
+            .collect::<String>()
+    };
+    for prefix in 0..=255u8 {
+        let got = Xpub::parse(&xpub(prefix));
+        match prefix {
+            2 | 3 => assert_eq!(got.unwrap().key[0], prefix),
+            _ => assert_eq!(got, Err(Bip32Error::BadKey), "{prefix:02x}"),
+        }
+    }
+}
+
 /// BIP84 account 0 (`zpub` version bytes are accepted as is).
 #[test]
 fn bip84_vectors() {

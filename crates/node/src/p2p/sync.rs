@@ -90,6 +90,8 @@ struct Peer {
     turn: u64,
     /// The header with the most work that the peer has shown to know.
     known: Option<Hash32>,
+    /// The last block that was pushed to it, so that it needs no announcement.
+    pushed: Option<Hash32>,
 }
 
 enum Pass {
@@ -348,8 +350,7 @@ impl<R: HeaderRules> HeaderSync<R> {
         }
         let headers = self.tree.new_since(&before, MAX_ANNOUNCED_HEADERS);
         for (peer, state) in &self.peers {
-            let has_it = state.known.is_some_and(|k| self.tree.is_before(&tip, &k));
-            if has_it || self.is_check(*peer) {
+            if !self.lacks_block(*peer, state, &tip) {
                 continue;
             }
             let announcement = Headers {
@@ -358,6 +359,32 @@ impl<R: HeaderRules> HeaderSync<R> {
             };
             self.out.push((*peer, Message::Headers(announcement)));
         }
+    }
+
+    /// Whether to tell the peer of this block.
+    fn lacks_block(&self, id: PeerId, peer: &Peer, block: &Hash32) -> bool {
+        let knows = |k: Hash32| self.tree.is_before(block, &k);
+        !peer.known.is_some_and(knows) && peer.pushed != Some(*block) && !self.is_check(id)
+    }
+
+    /// Which of these peers a new block can be pushed to. They get no announcement of it later.
+    pub fn push(&mut self, block: &Hash32, to: impl Iterator<Item = PeerId>) -> Vec<PeerId> {
+        if !self.serving {
+            return Vec::new();
+        }
+        let mut chosen = Vec::new();
+        for id in to {
+            let peer = self.peers.get(&id);
+            if peer.is_some_and(|peer| self.lacks_block(id, peer, block)) {
+                chosen.push(id);
+            }
+        }
+        for id in &chosen {
+            if let Some(peer) = self.peers.get_mut(id) {
+                peer.pushed = Some(*block);
+            }
+        }
+        chosen
     }
 
     /// Takes the messages that wait to be sent.
@@ -508,6 +535,7 @@ impl<R: HeaderRules> HeaderSync<R> {
             next: outbound.then_some(Purpose::Probe),
             turn: 0,
             known: None,
+            pushed: None,
         };
         self.peers.insert(id, peer);
         if outbound {

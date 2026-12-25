@@ -244,10 +244,14 @@ class TestHashMargins(unittest.TestCase):
         self.assertNotIn(">=", cost_2a["quantum_bht_unlimited_mem"])
         self.assertIn("not proved for SHA3-256 as built", cost_2a["quantum_bht_unlimited_mem"])
         # A constant BLAKE3 (CodecProofs pow_needs_collision uses one): a 0x08 birthday collision
-        # (2^128) makes the outer inputs equal for every shared nonce, then one PoW grind (W).
-        self.assertTrue(cost_2a["classical_if_blake3_constant"].startswith("2^128 + W "))
-        self.assertTrue(cost_2a["quantum_if_blake3_constant"].startswith("2^85.3 + (pi/4) * sqrt(W) "))
-        self.assertIn("2^128 + W", report["_raw"]["q5"]["iff_summary"])
+        # (2^128) between headers on any two parents makes the outer inputs equal for every shared
+        # nonce, then one PoW grind against the smaller target (W_max). No equal n_bits or height.
+        floor = cost_2a["classical_if_blake3_constant"]
+        self.assertTrue(floor.startswith("2^128 + W_max "))
+        self.assertIn("no equal n_bits or heights needed", floor)
+        self.assertNotIn("needs equal", floor)
+        self.assertTrue(cost_2a["quantum_if_blake3_constant"].startswith("2^85.3 + (pi/4) * sqrt(W_max) "))
+        self.assertIn("2^128 + W_max", report["_raw"]["q5"]["iff_summary"])
 
     def test_no_blake3_failure_alone_shares_a_proof_of_work(self) -> None:
         """wave2 v5.7: the outer 0x07 input fixes the nonce and a 0x08 digest of the rest of the header,

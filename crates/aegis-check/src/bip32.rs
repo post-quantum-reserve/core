@@ -63,6 +63,10 @@ fn base58_decode(s: &str) -> Result<Vec<u8>, Bip32Error> {
 }
 
 fn decompress(key: &[u8; 33]) -> Result<AffinePoint, Bip32Error> {
+    // `from_bytes` also reads SEC 1's 0x05 ("compact"), which BIP 32 does not have.
+    if !matches!(key[0], 0x02 | 0x03) {
+        return Err(Bip32Error::BadKey);
+    }
     let ep = EncodedPoint::from_bytes(key).map_err(|_| Bip32Error::BadKey)?;
     Option::from(AffinePoint::from_encoded_point(&ep)).ok_or(Bip32Error::BadKey)
 }

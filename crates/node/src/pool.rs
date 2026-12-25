@@ -53,6 +53,8 @@ const ENTRY_BYTES: usize = 1_300;
 const SPEND_BYTES: usize = 300;
 /// What a payment with one input and two outputs counts for. A pool with less room is full.
 const PAYMENT_BYTES: usize = 8_028 + SPEND_BYTES + ENTRY_BYTES;
+/// The weight of such a payment.
+const PAYMENT_WEIGHT: u64 = 8_970;
 
 /// A transaction whose fee is known.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -180,6 +182,14 @@ pub struct Left {
 struct Rate {
     fee: u64,
     weight: u64,
+}
+
+impl Rate {
+    /// The next rate above this one, in atoms for 1,000 units.
+    fn beaten_by(self) -> u64 {
+        let rate = u128::from(self.fee) * 1_000 / u128::from(self.weight);
+        u64::try_from(rate).unwrap_or(u64::MAX).saturating_add(1)
+    }
 }
 
 impl Ord for Rate {
@@ -372,11 +382,22 @@ impl Pool {
         let floor = self.floor(now);
         let full = self.memory + PAYMENT_BYTES > self.limit;
         let worst = self.order.first().filter(|_| full);
-        worst.map_or(floor, |slot| {
-            let rate = u128::from(slot.rate.fee) * 1_000 / u128::from(slot.rate.weight);
-            let above = u64::try_from(rate).unwrap_or(u64::MAX).saturating_add(1);
-            floor.max(above)
-        })
+        worst.map_or(floor, |slot| floor.max(slot.rate.beaten_by()))
+    }
+
+    /// The lowest rate at which a payment is mined within `blocks` blocks, if nothing better comes
+    /// and all miners have the same transactions.
+    pub fn rate_within(&self, blocks: u64, now: u64) -> u64 {
+        let room = blocks.saturating_mul(W_MAX - RESERVED_WEIGHT);
+        let mut room = room.saturating_sub(PAYMENT_WEIGHT);
+        // The best that would leave no room for the payment has to come after it.
+        let in_the_way = self.chunks().find(|chunk| {
+            let fits = chunk.weight <= room;
+            room = room.saturating_sub(chunk.weight);
+            !fits
+        });
+        let wanted = self.wanted(now);
+        in_the_way.map_or(wanted, |chunk| wanted.max(chunk.rate().beaten_by()))
     }
 
     /// Whether [`Pool::add`] would keep `payment`. Signatures cost the most to check, so ask this

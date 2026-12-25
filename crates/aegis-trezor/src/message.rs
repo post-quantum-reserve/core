@@ -194,9 +194,9 @@ pub(crate) fn failure(body: &[u8]) -> Result<Failure, BodyError> {
 
 const MAX_TEXT: usize = 200;
 
-/// Device text the app may show: at most [`MAX_TEXT`] characters, with control,
+/// Text from a device or a server that the app may show: at most [`MAX_TEXT`] characters, with control,
 /// zero-width and direction-changing characters replaced.
-pub(crate) fn plain(b: &[u8]) -> String {
+pub fn plain(b: &[u8]) -> String {
     // Four bytes hold any character, so this cut loses none that are kept.
     let b = &b[..b.len().min(4 * MAX_TEXT)];
     String::from_utf8_lossy(b)
