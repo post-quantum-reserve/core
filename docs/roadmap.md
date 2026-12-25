@@ -81,8 +81,8 @@ After Mainnet there is no later ([`ARCHITECTURE.md`](../ARCHITECTURE.md) §1), s
 
 | Gate | Tracking | State |
 | --- | --- | --- |
-| Mainnet emission sign-off under the 21,000,000 cap | #126, #152 | `K` = 10 nominal years [decided](https://github.com/post-quantum-reserve/core/issues/126#issuecomment-7997489545) for Mainnet as well as Testnet v0. Sign-off is still open: #126 requires a review of the economics by someone who did not write it. An uncapped tail is ruled out by Constitution §1.2 unless that section were amended |
-| Rust rule code proved to match the locked specs, for every input ([`ARCHITECTURE.md`](../ARCHITECTURE.md#proof-of-the-rust-rule-code-before-mainnet) §8) | #528, #80 | Required since 2026-12-24. No file is finished; see [the list below](#proofs-of-the-rust-rule-code) |
+| Mainnet emission sign-off under the 21,000,000 cap | #126 | `K` = 10 nominal years [decided](https://github.com/post-quantum-reserve/core/issues/126#issuecomment-7997489545) for Mainnet as well as Testnet v0. Sign-off is still open: #126 requires a review of the economics by someone who did not write it. An uncapped tail is ruled out by Constitution §1.2 unless that section were amended |
+| Rust rule code proved to match the locked specs, for every input ([`ARCHITECTURE.md`](../ARCHITECTURE.md#proof-of-the-rust-rule-code-before-mainnet) §8) | #528 | Required since 2026-12-24. No file is finished; see [the list below](#proofs-of-the-rust-rule-code) |
 | Coin types beyond single keys: `0x01` shared custody with optional waits, and `0x03` swap | wave 2 §7, #105 | Two flat types [decided](https://github.com/post-quantum-reserve/core/issues/105#issuecomment-7997488971). Nothing blocks the RFC now that #423 and #426 are merged. Each type still needs its own spec, proofs and negative vectors |
 | One signature for several coins of the same key | #63 | Open ([proposal](https://github.com/post-quantum-reserve/core/issues/63#issuecomment-7970860721)). The maintainer chose on 2026-12-24 to decide it after Testnet v0 has run, from at least four weeks of data with the pool running, and before the single re-lock in section 4. Omitted if the evidence is unclear |
 | 264-signature block verification under 500 ms, then freeze `extra_sig_weight` | #65, #85 (closed) | Differential suite (#135) and benchmark harness (#330) merged; the x86_64 and ARM64 [results table](../crates/crypto-diff/BENCHMARKS.md) is empty |
@@ -131,15 +131,12 @@ Open: the length of the red-team window and its restart rule. One proposal from 
 | --- | --- | --- | --- |
 | 1 | #598, #600 | `spec-lock-approved` is on both. Merge each once its reviews and checks pass | Proof checks that block a merge |
 | 2 | Admission of the eight specs | `spec-lock-approved` on one admission PR. Not ready yet | A live node may use the rules; first manifest |
-| 3 | #126, #152 | Outside review of the economics, before the freeze | Mainnet emission sign-off |
+| 3 | #126 | Outside review of the economics, before the freeze | Mainnet emission sign-off |
 | 4 | Red-team window | Length, restart rule, bounty funding | Mainnet date |
 
 ## 6. Not on the critical path
 
-- **Candidates to close:** #56 (landed through #185 and #334); #262 (done in #280); #64 (retired by RFC-004); #61 (the legacy-schedule Aeneas spike, continued in #80).
-- **The work they waited for has merged, so check each and close it:** #92 and #142 (emission re-lock, #422).
-- **Waits for its first use:** #57 (`from_canonical` in Mersenne31 decoders). No decoder reads such an element yet.
 - **Parked drafts:** #78 and #109 (RFC-005), #131.
 - **Old drafts closed on 2026-12-25:** their branches are kept. The ideas worth keeping are in #183 and #189 (from #194) and #157 (from #103).
 - **Verified-toolchain evaluation:** #274 asks whether Anthropic's Rattle (a research preview that proves an x86-64 Linux process down to its executable bytes, including inline SIMD; unmaintained and not security audited) is worth an experiment on the public-input §8(b) verification workloads: `SLH-DSA` verification for the #65 benchmark, `BLAKE3` and `SHA3-256`. No secret is handled there, and proved SIMD code is where Rattle is strongest. Any result is a benchmark reference or a differential oracle outside consensus, starting no earlier than node slice N0. It changes no §8 admission rule, and Lean 4 stays the gate. The 2026-12-25 trial in [`verification/slh-verify-aeneas`](../verification/slh-verify-aeneas/README.md) took another route: a small Rust verifier, translated to Lean and proved to follow FIPS 205 for any hash functions. No node code uses it, and proving the primitive stays optional.
-- **Research and tracking issues with no code due:** #68, #71, #94, #99, #104, #105, #108, #110, #127, #132, #141, #144, #149, #151, #154–#158, #161–#163, #165, #167, #169, #174, #176, #177, #180, #183, #184, #189, #190, #195, #198.
+- **Research and tracking issues with no code due:** #68, #71, #94, #99, #104, #105, #108, #110, #127, #132, #141, #144, #149, #151, #154, #156–#158, #161–#163, #165, #167, #169, #174, #176, #177, #180, #183, #184, #189, #190, #195, #198.

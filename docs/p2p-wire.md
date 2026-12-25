@@ -690,7 +690,7 @@ At step 4 the node checks everything itself. No step trusts a peer's height, ser
 | OPEN-14 | Messages for light clients: Merkle proofs, filters, history proofs | None. A light client can already sync headers | [#96](https://github.com/post-quantum-reserve/core/issues/96) |
 | OPEN-15 | Serving old blocks without signatures | None. A node serves a block whole or not at all | A decision on pruning witnesses in #86 |
 
-[RFC-006](https://github.com/post-quantum-reserve/core/pull/88) is an open draft on the node's internal design: storage, threads and dependencies. This file covers only what crosses the connection, and takes from that draft headers-first sync, address groups, compact blocks and the bounded deferral queue.
+[RFC-006](https://github.com/post-quantum-reserve/core/pull/88) was a draft on the node's internal design: storage, threads and dependencies. It was closed on 2026-12-25. This file covers only what crosses the connection, and took from that draft headers-first sync, address groups, compact blocks and the bounded deferral queue.
 
 ## 14. Example bytes
 
