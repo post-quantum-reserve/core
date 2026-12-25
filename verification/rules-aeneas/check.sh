@@ -159,6 +159,23 @@ for name in sorted(files):
         sys.exit(f"error: {name}: only #[cfg(test)] and #[cfg(kani)] are allowed here, because"
                  f" {found[0]} can give users other code than the code that is proved")
 PY
+# Aeneas writes what it finds in the Rust into the Lean file as it is. So `impl X<'/', '-'>` starts a comment
+# there, and a name such as λ is a keyword. The rules need neither.
+python3 -I - "$tmp/generated.llbc" <<'PY'
+import json, re, sys
+from pathlib import Path
+
+def plain(item):
+    name = item["Ident"][0] if "Ident" in item else item.get("name")
+    if isinstance(name, str) and not re.fullmatch(r"'?\w+", name, re.ASCII):
+        sys.exit(f"error: use only letters, digits and _ in the names of the translated Rust, not {name!r}")
+    return item
+
+llbc = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"), object_hook=plain)
+del llbc["translated"]["target_information"]  # the sizes of all types, used or not
+if '"Char"' in json.dumps(llbc):
+    sys.exit("error: the translated Rust may not use a char")
+PY
 aeneas -emit-json -backend lean "$tmp/generated.llbc" -dest "$tmp/out"
 # A function elsewhere in the Rust can have the same name in Lean as one of these, or even the same path,
 # if it is inside another function. So list the ones that Charon found by looking up the paths above, as the

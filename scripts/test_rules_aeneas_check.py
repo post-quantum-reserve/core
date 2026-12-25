@@ -48,7 +48,8 @@ names = [re.findall(r"^(?:public )?import (.+)$", Path(p).read_text("utf-8"), re
 print(json.dumps({"imports": [{"errors": [], "result": {"imports": [{"module": n} for n in ns]}} for ns in names]}))
 """
 # What Charon and Aeneas write about a function at a path in check.sh, its loop, and one that it calls.
-LLBC = {"translated": {"fun_decls": [{"def_id": 0, "item_meta": {"started_from": True}},
+LLBC = {"translated": {"target_information": [{"key": {"Scalar": "Char"}}],
+                       "fun_decls": [{"def_id": 0, "item_meta": {"started_from": True}},
                                      {"def_id": 1, "item_meta": {"started_from": False}}, None]}}
 TRANSLATION = {"functions": [
     {"def_id": 0, "lean_name": "core_types.a.f_loop", "rust_name": "core_types::a::f", "loop": {"id": 0}},
@@ -145,6 +146,16 @@ class Check(unittest.TestCase):
         self.env["GENERATED"] = str(self.repo / generated)
         for code in ['def emission.f := toStr "" #eval 1 --"\n', '@[reducible, rust_trait_impl "" ] #eval 1 --"]\n']:
             self.refused(generated, code, "may not use a string", append=True)
+
+    def test_the_rust_may_use_only_plain_names_and_no_char(self) -> None:
+        for item, message in [({"kind": {"Char": "/"}}, "may not use a char"),
+                              ({"Ident": ["\u03bb", 0]}, "use only letters"), ({"name": "f-/"}, "use only letters")]:
+            self.env["LLBC"] = json.dumps({"translated": {**LLBC["translated"], "item_names": [item]}})
+            with self.subTest(item=item):
+                result = self.check()
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn(message, result.stdout)
+                self.assertFalse(self.log.exists(), "Lean ran on a refused change")
 
     def test_users_must_build_the_code_that_is_translated(self) -> None:
         for path in [f"{CRATE}/.cargo/config.toml", "crates/.cargo/config.toml", ".cargo/config",

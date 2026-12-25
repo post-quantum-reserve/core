@@ -27,7 +27,7 @@ Read [`RulesAeneas/RustSpec.lean`](./RulesAeneas/RustSpec.lean) for exactly what
   - Code that depends on who compiles it: a `.cargo` folder or toolchain file that would apply to the crate, and in `core-types` anything but the library (a program, a build script, a dependency, `package.metadata`), a source file outside `src`, `env!`, `option_env!`, `debug_assert!`, and every `cfg` except `#[cfg(test)]` and `#[cfg(kani)]`. It also refuses `unsafe` and `#[no_mangle]`, because a function named `bcmp` would replace the comparison of arrays in the finished program.
   - Words in a proof file that run code while it is built, such as `run_cmd`, `#eval`, `initialize` and `elab`. Such code could also change the tools or the build output. This is a list of words, not a sandbox, so reviewers should still ask why a proof needs a new `macro`, `notation` or `prefix`.
   - A locked file that imports an unlocked one other than `Generated.lean`, an imported name with other characters than letters, digits and `_`, and names of Lean files, here and under `lean/`, that do not belong to one module.
-  - A string in the translated Rust. Aeneas does not escape the quotes in it, so it could go on as Lean code.
+  - A string or a `char` in the translated Rust, and a name with other characters than letters, digits and `_`. Aeneas writes them as they are, so a string could go on as Lean code, and `impl X<'/', '-'>` would start a comment.
   - A symbolic link in `crates/core-types`, `lean/` or this folder, because the job is skipped when only the target of a link changes.
 
   [`test_rules_aeneas_check.py`](../../scripts/test_rules_aeneas_check.py) plants each of these and expects a refusal.
