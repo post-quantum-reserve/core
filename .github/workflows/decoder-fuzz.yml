@@ -1,0 +1,89 @@
+name: Decoder Fuzzing
+# Not a required check: it runs only when one of these paths changes, and every night.
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/decoder-fuzz.yml'
+      - 'Cargo.toml' # build profiles
+      - 'crates/core-types/Cargo.toml'
+      - 'crates/core-types/src/**'
+      - 'crates/core-types/tests/support/mod.rs'
+      - 'crates/decoder-fuzz/**'
+      - 'crates/node/Cargo.toml'
+      - 'crates/node/src/crc32c.rs'
+      - 'crates/node/src/p2p/frame.rs'
+      - 'crates/node/src/p2p/message.rs'
+      - 'crates/node/tests/fixtures/p2p_frames.txt'
+      - 'lean/domain-merkle/**'
+      - 'lean/wire-codec/**'
+      - 'vectors/codec_vectors.json'
+  schedule:
+    - cron: '23 3 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: decoder-fuzz-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  fuzz:
+    name: Fuzz the decoders and compare them with Lean and Python
+    # AFL++ and the four fuzzers use all four cores.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    env:
+      RUSTUP_TOOLCHAIN: "1.97.0"
+      # Five minutes for a pull request, an hour otherwise.
+      SECONDS_TO_FUZZ: ${{ github.event_name == 'pull_request' && '300' || '3600' }}
+      # New cases every night. A pull request always gets the same ones.
+      CASE_SEED: ${{ github.event_name == 'pull_request' && '1' || github.run_number }}
+      WORK: /tmp/decoder-fuzz
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Install Rust, AFL++ and elan
+        run: |
+          set -euo pipefail
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          cargo install cargo-afl --version 0.19.2 --locked
+          curl https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -sSf | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+      - name: Get the corpus of the last nightly run
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: /tmp/decoder-fuzz/corpus
+          key: decoder-fuzz-corpus-${{ github.run_id }}
+          restore-keys: decoder-fuzz-corpus-
+
+      - name: Fuzz
+        run: crates/decoder-fuzz/fuzz.sh "$SECONDS_TO_FUZZ" "$WORK"
+
+      - name: Compare with the Lean specification and the Python decoder
+        # Also after a failure: the seeds are always there, and both answers help.
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          # Compile from source only: drop any checked-in build output.
+          find lean \( -name .lake -o -name '*.olean' \) -prune -exec rm -rf {} +
+          mkdir -p "$WORK/corpus"/{parts,transaction,block,message}
+          crates/decoder-fuzz/compare.sh 5000 "$CASE_SEED" "$WORK"
+
+      - name: Keep the corpus
+        if: github.event_name != 'pull_request'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: /tmp/decoder-fuzz/corpus
+          key: decoder-fuzz-corpus-${{ github.run_id }}
+
+      - name: Upload the failing inputs
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: decoder-fuzz-failures
+          path: |
+            /tmp/decoder-fuzz/failures
+            /tmp/decoder-fuzz/out/*.log
+          if-no-files-found: ignore
