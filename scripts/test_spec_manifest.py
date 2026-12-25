@@ -78,9 +78,9 @@ def base_files() -> dict[str, str]:
     return {
         "CONSTITUTION.md": "abc",
         sm.WAVE2: ANCHOR_TABLE,
-        "rfcs/001-consensus-and-propagation.md": "one\n",
-        "rfcs/002-proof-of-work.md": "two\r\n",
-        "rfcs/003-pq-cryptography-and-privacy.md": "three\n",
+        "rfcs/001-consensus-and-propagation.md": "not a member\n",
+        "rfcs/002-proof-of-work.md": "not a member\n",
+        "rfcs/003-pq-cryptography-and-privacy.md": "not a member\n",
         "rfcs/004-contributor-incentives-and-launch.md": "not a member\n",
         sm.REGISTRY: registry([SPEC]),
         sm.FORMALIZATION: formalization({"lean/pkg": [SPEC, EMISSION]}),
@@ -158,8 +158,7 @@ class WithoutLean(ManifestCase):
         self.commit()
         members = [
             "vectors/a.json", "vectors/B.json", "CONSTITUTION.md", SPEC,
-            "rfcs/specs/wave2-tier1-consensus.md", "rfcs/001-consensus-and-propagation.md",
-            "rfcs/002-proof-of-work.md", "rfcs/003-pq-cryptography-and-privacy.md",
+            "rfcs/specs/wave2-tier1-consensus.md",
             "lean/consensus-registry.yaml", "lean/pkg/lakefile.lean", "lean/pkg/lean-toolchain",
             "lean/pkg/lake-manifest.json",
         ]
@@ -225,8 +224,7 @@ class WithoutLean(ManifestCase):
 
     def test_missing_fixed_member_fails(self) -> None:
         for path in ("CONSTITUTION.md", "rfcs/specs/wave2-tier1-consensus.md",
-                     "rfcs/001-consensus-and-propagation.md", "rfcs/002-proof-of-work.md",
-                     "rfcs/003-pq-cryptography-and-privacy.md", "lean/consensus-registry.yaml"):
+                     "lean/consensus-registry.yaml"):
             with self.subTest(path):
                 self.commit()
                 self.git("rm", "-q", path)
@@ -599,9 +597,6 @@ class WithLean(ManifestCase):
             "lean/top/Top/MainSpec.lean",
             "lean/top/lakefile.lean",
             "lean/top/lean-toolchain",
-            "rfcs/001-consensus-and-propagation.md",
-            "rfcs/002-proof-of-work.md",
-            "rfcs/003-pq-cryptography-and-privacy.md",
             "rfcs/specs/wave2-tier1-consensus.md",
         ])
         self.assertEqual(self.generate(), first)
