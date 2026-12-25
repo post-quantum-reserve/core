@@ -49,6 +49,10 @@ REQUEST_TIMEOUT = int(os.environ.get("REVIEW_REQUEST_TIMEOUT", "3000"))
 MAX_RELATED_CHARS = int(os.environ.get("REVIEW_MAX_RELATED_CHARS", "400000"))
 # Vectors, fixtures and lock files: bulk data that says little about the code around it.
 DATA_FILE = re.compile(r"\.(?:json|vec|txt|hex|csv|xml|lock|sha256|svg)$")
+# Up to this size a changed data file (a manifest, a lock file) goes in with the changed code.
+SMALL_DATA_CHARS = 20_000
+# Changes to these are judged against main's locked specs, so the specs go in before related files.
+RULE_CHANGE = re.compile(r"^(?:lean/|rfcs/|crates/core-types/|[^/]+\.md$)")
 CODE_FILE = re.compile(r"\.(?:rs|lean|py|kt|kts|sh|cl)$")
 TEST_FILE = re.compile(r"(?:^|/)(?:tests?/|test_)")
 # A name in more files than this says nothing about which files belong together.
@@ -114,8 +118,8 @@ that would reproduce it). Use the REVIEW.md §3 severity bar. At most 3 MINOR \
 findings. No style nits, no generic advice.
 - You cannot run code. Never claim a test, build or command passed. Where a \
 finding would need a run to confirm, say so in its evidence.
-- The package does not hold every file. The manifest says which changed files are \
-not shown in full, and the file list names everything that exists. Before you call \
+- The package does not hold every file. The manifest says which changed files \
+and which of main's specs are not shown, and the file list names everything that exists. Before you call \
 something missing, unused, untested, unchecked or unbuildable, check that the \
 package shows the file that would settle it. If it does not, do not report a \
 finding: name the file and the open question in Checks Verified.
@@ -270,7 +274,9 @@ def package(number: str, base: str, head: str, diff_base: str | None = None) -> 
 
     Rules and the diff always go in. The rest is added in order of use until
     MAX_INPUT_CHARS: main's core context, changed files, the file list, related
-    files, the other locked specs, changed data files. What is left out is named.
+    files, main's other context (locked specs and lock registries), large changed
+    data files. A change to the rules themselves swaps related files and specs.
+    The manifest names what is left out and the description counts it.
     Raises ValueError for content that needs a separate review.
     """
     start = git("merge-base", diff_base or base, head).strip()
@@ -291,8 +297,10 @@ def package(number: str, base: str, head: str, diff_base: str | None = None) -> 
 
     rules = [block(f"Base main / {p}", git("show", f"{base}:{p}")) for p in review_package.RULES]
     diff = block("Untrusted PR diff", patch)
-    # Room for the header and a manifest line per changed file.
-    left = MAX_INPUT_CHARS - sum(map(len, rules)) - len(diff) - 3000 - sum(len(json.dumps(p)) + 80 for p in changed)
+    context = [p for p in review_package.context_paths(base) if p not in changed]
+    # Room for the header and a manifest line per changed or context file.
+    left = (MAX_INPUT_CHARS - sum(map(len, rules)) - len(diff) - 3000
+            - sum(len(json.dumps(p)) + 80 for p in (*changed, *context)))
     if left < 0:
         die(f"PR #{number} is too large for one review pass: its rules and diff alone exceed {MAX_INPUT_CHARS} chars.")
 
@@ -314,17 +322,19 @@ def package(number: str, base: str, head: str, diff_base: str | None = None) -> 
     def from_head(paths):
         return ((p, block(f"M {json.dumps(p)} (head)", full[p])) for p in sorted(paths, key=lambda p: (len(full[p]), p)))
 
-    context = [p for p in review_package.context_paths(base) if p not in changed]
     core = [p for p in context if p.startswith(("rfcs/", "lessons/", ".github/")) or "/" not in p]
     main_files = take(from_main(core))
-    head_shown = take(from_head(p for p in full if not DATA_FILE.search(p)))
+    head_shown = take(from_head(p for p in full if not DATA_FILE.search(p) or len(full[p]) <= SMALL_DATA_CHARS))
     listing = take([("list", block("Every file at the PR head (size in bytes)", "\n".join(
         f"{size} {json.dumps(p)}" for p, (_, size) in sorted(tree.items()))))])
+    if any(RULE_CHANGE.search(p) for p in changed):
+        main_files |= take(from_main(p for p in context if p not in main_files))
     related = take(((p, block(f"Related file {json.dumps(p)} (head, not changed by this PR)", text))
                     for p, text in rank_related(patch, changed, tree) if p not in main_files
                     and p not in review_package.RULES), MAX_RELATED_CHARS)
     main_files |= take(from_main(p for p in context if p not in main_files and p not in related))
-    head_shown |= take(from_head(p for p in full if DATA_FILE.search(p)))
+    head_shown |= take(from_head(p for p in full if p not in head_shown))
+    main_cut = [p for p in context if p not in main_files and p not in related]
 
     def shown(status: str, path: str) -> str:
         if path in head_shown:
@@ -333,6 +343,9 @@ def package(number: str, base: str, head: str, diff_base: str | None = None) -> 
             status, "NOT shown in full (no room), diff only")
 
     manifest = "\n".join(f"{status} {json.dumps(path)}: {shown(status, path)}" for status, path, _ in changes)
+    manifest += "".join(f"\nmain's {json.dumps(p)}: NOT shown (no room)" for p in main_cut)
+    if not listing:
+        manifest += "\nThe list of every file at the PR head: NOT shown (no room)"
     stacked = (f"Stacked PR: diff base {diff_base} (the PR's own base branch, not main)\n"
                if diff_base and diff_base != base else "")
     text = "".join([
@@ -344,7 +357,8 @@ def package(number: str, base: str, head: str, diff_base: str | None = None) -> 
         *head_shown.values(), *listing.values(), *related.values(), f"\nEND PR {number} {head}\n"])
     cut = len(full) - len(head_shown)
     scope = (f"rules, diff, changed files and {len(related)} related files"
-             + (f" ({cut} changed files only as a diff, for lack of room)" if cut else ""))
+             + (f" ({cut} changed files only as a diff, for lack of room)" if cut else "")
+             + (f" ({len(main_cut)} of main's specs and registries left out, for lack of room)" if main_cut else ""))
     print("Related files: " + (", ".join(map(json.dumps, related)) or "none"))
     return text, scope
 
@@ -356,6 +370,8 @@ def prepare(number: str, base: str, head: str, out_dir: str, diff_base: str | No
         text, scope = package(number, base, head, diff_base)
     except ValueError as exc:
         die(f"Review package refused PR #{number}: {exc}")
+    if len(text) > MAX_INPUT_CHARS:
+        die(f"PR #{number}: the review package has {len(text)} chars, over the limit of {MAX_INPUT_CHARS}.")
     (out / "input.md").write_text(text, encoding="utf-8")
     (out / "meta.json").write_text(json.dumps({"pr": number, "head": head, "base": base, "scope": scope,
                                                        "stacked": bool(diff_base and diff_base != base)}))

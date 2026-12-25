@@ -242,12 +242,77 @@ class PrepareTests(unittest.TestCase):
         self.assertEqual(text.count("kept = 1"), 400 + 4)  # the file, plus the diff's context
         self.assertIn(f'M "{big}": NOT shown in full (no room), diff only', text)
         self.assertIn("(1 changed files only as a diff", json.loads((out / "meta.json").read_text())["scope"])
+        with mock.patch.object(ds, "SMALL_DATA_CHARS", 10):
+            ds.prepare("1", self.main, head, str(out))
+        self.assertIn(f'M "{big}": in full below', (out / "input.md").read_text())
 
     def test_rules_and_diff_over_the_limit_are_refused(self):
         base, head, out = self.repo(lambda: Path("a.py").write_text("x = 1\n" * 3000))
         with mock.patch.object(ds, "MAX_INPUT_CHARS", 10_000), self.assertRaises(SystemExit):
             ds.prepare("1", base, head, str(out))
         self.assertFalse((out / "input.md").exists())
+
+    def crowded(self, path, limit, **patches):
+        """One edited file, a locked spec and two related files (the callee ranks first)."""
+        pad = "// edit\n" * 300
+        def change():
+            for name, body in {path: "fn edited() {}\n" + pad, "lean/p/P/BigSpec.lean": "-- locked spec\n" * 200,
+                               "src/callee.rs": "fn first_choice() {}\n" + "// callee\n" * 300,
+                               "src/mention.rs": "fn go() { first_choice() }\n" + "// mention\n" * 300,
+                               **{f"f/{i}.rs": "\n" for i in range(30)}}.items():
+                Path(name).parent.mkdir(parents=True, exist_ok=True)
+                Path(name).write_text(body)
+            subprocess.run(["git", "add", "-A"], check=True)
+            subprocess.run(["git", "commit", "-qm", "main"], check=True)
+            self.main = subprocess.check_output(["git", "rev-parse", "HEAD"]).decode().strip()
+            Path(path).write_text("fn edited() { first_choice() }\n" + pad)
+        _, head, out = self.repo(change)
+        with mock.patch.multiple(ds, MAX_INPUT_CHARS=limit, **patches):
+            ds.prepare("1", self.main, head, str(out))
+        text = (out / "input.md").read_text()
+        self.assertLessEqual(len(text), limit)
+        return text, json.loads((out / "meta.json").read_text())["scope"]
+
+    def test_related_files_stop_at_their_cap_best_first(self):
+        text, scope = self.crowded("src/edit.rs", 100_000, MAX_RELATED_CHARS=4_000)
+        self.assertIn('Related file "src/callee.rs"', text)
+        self.assertNotIn('Related file "src/mention.rs"', text)
+        self.assertIn("1 related files", scope)
+
+    def test_a_locked_spec_without_room_is_named(self):
+        # Opus review of 89adc4d: 13 of 58 past PRs lost locked specs without a word.
+        spec, left_out = "## Base main / lean/p/P/BigSpec.lean", 'main\'s "lean/p/P/BigSpec.lean": NOT shown (no room)'
+        text, scope = self.crowded("src/edit.rs", 15_500)
+        self.assertNotIn(spec, text)
+        self.assertIn(left_out, text)
+        self.assertIn("1 of main's specs and registries left out", scope)
+        # With room it is there, and nothing is reported.
+        text, scope = self.crowded("src/edit.rs", 100_000)
+        self.assertIn(spec, text)
+        self.assertIn('Related file "src/mention.rs"', text)
+        self.assertNotIn("NOT shown", text)
+        self.assertNotIn("left out", scope)
+        # A change to the rules is judged against the specs, so they come first.
+        text, _ = self.crowded("crates/core-types/src/edit.rs", 15_500)
+        self.assertIn(spec, text)
+        self.assertNotIn('Related file "src/mention.rs"', text)
+
+    def test_a_missing_file_list_is_named(self):
+        text, _ = self.crowded("src/edit.rs", 4_400)
+        self.assertNotIn("## Every file", text)
+        self.assertIn("The list of every file at the PR head: NOT shown", text)
+
+    def test_a_small_changed_data_file_comes_before_related_files(self):
+        # #614: a changed 2.3 KB AndroidManifest.xml was cut while unchanged files went in.
+        text, _ = self.crowded("app/Manifest.xml", 9_500)
+        self.assertIn('M "app/Manifest.xml": in full below', text)
+
+    def test_a_package_over_the_limit_is_refused(self):
+        with mock.patch.object(ds, "package", return_value=("x" * 11, "")), \
+                mock.patch.object(ds, "MAX_INPUT_CHARS", 10), tempfile.TemporaryDirectory() as d:
+            with self.assertRaises(SystemExit):
+                ds.prepare("1", "a", "b", d)
+            self.assertFalse((Path(d) / "input.md").exists())
 
     def related_package(self):
         """main holds a library, its caller, its test and unrelated code; the PR edits one user of it."""
