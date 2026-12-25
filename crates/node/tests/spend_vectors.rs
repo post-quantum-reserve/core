@@ -336,7 +336,7 @@ fn job(shown: &Json) -> (Job<'_>, Option<(usize, u8)>) {
     ((signer, how, shown.get("message").bytes()), flip)
 }
 
-/// Wave 2 §4.4, with both cases of point 3. Each refused payment has one fault.
+/// Wave 2 §4.4, with both cases of point 3. Each refused payment has one kind of fault.
 #[test]
 fn real_signatures() {
     let fixture = Json::parse(SIGNATURES);

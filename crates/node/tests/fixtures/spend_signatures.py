@@ -10,8 +10,8 @@ derives from SEEDS. The test derives them again and compares.
 
 Answers:
   valid
-  key         every signature is valid for the scheme and public key next to it, but one of these
-              pairs is not the one that its coin commits to
+  key         every signature is valid for the scheme and public key next to it, but one or
+              both of these pairs are not the ones that their coins commit to
   signature   every coin commits to the scheme and public key shown, but one signature is wrong
 """
 
