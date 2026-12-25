@@ -701,6 +701,9 @@ impl<R: HeaderRules> Handler for Joined<R> {
                 finder.connected_to_self(own);
             }
         }
+        if matches!(why, Closed::Unreachable(_)) {
+            finder.unreachable(peer);
+        }
         finder.closed(peer, self.now());
     }
 

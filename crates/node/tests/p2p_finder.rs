@@ -1120,6 +1120,33 @@ fn an_address_is_retried_at_a_random_time() {
     assert!(different.len() > 60, "{}", different.len());
 }
 
+/// If nobody answers and the node has no other outbound peer, its own line may be down. It must have
+/// tried again before it gives up on its own peers.
+#[test]
+fn a_node_that_starts_before_its_line() {
+    assert!(RETRY_ALONE < node::p2p::sync::ALONE_FOR);
+    let mut node = Node::new(with_seeds("ab"));
+    let fail = |node: &mut Node, id, now| {
+        node.finder.unreachable(id);
+        node.close(id, at(now));
+    };
+    // An inbound peer or another attempt under way says nothing about the line.
+    node.inbound(v6(1, 1), 1);
+    let first = node.dial(at(T0)).unwrap();
+    let second = node.dial(at(T0)).unwrap();
+    fail(&mut node, first.0, T0);
+    fail(&mut node, second.0, T0);
+    assert_eq!(node.dial(at(MINUTE - SECOND)), None);
+    // Connected to one, the other waits as usual.
+    let (id, one, kind) = node.dial(at(MINUTE)).unwrap();
+    node.finder
+        .connected(id, one, Some(kind), &hello(1), at(MINUTE));
+    let (id, other, _) = node.dial(at(MINUTE)).unwrap();
+    assert_eq!(HashSet::from([one, other]), [first.1, second.1].into());
+    fail(&mut node, id, MINUTE);
+    assert_eq!(node.dial(at(17 * MINUTE - SECOND)), None);
+}
+
 /// A network that refuses at once gets 11 attempts in 10 seconds, not a busy loop.
 #[test]
 fn attempts_have_a_rate() {
@@ -1216,12 +1243,14 @@ fn three_operators_end_the_first_sync() {
     }
     assert!(heard.len() >= 3);
 
-    // If the others cannot be reached, 15 minutes after the first answer are enough.
+    // If the others cannot be reached, 33 minutes after the first answer are enough. By then the
+    // node has tried them twice.
+    assert!(SEEDS_WAIT > RETRY_AFTER + RETRY_WITHIN);
     let mut node = Node::new(with_seeds("abc"));
     let (id, _, _) = node.dial(at(T0)).unwrap();
     node.finder.heard(id, now);
     node.finder.heard(id, at(60 * SECOND));
-    let end = SECOND + 15 * 60 * SECOND;
+    let end = SECOND + 33 * MINUTE;
     assert!(!node
         .finder
         .has_heard_enough(at(end - Duration::from_nanos(1))));

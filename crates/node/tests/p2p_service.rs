@@ -811,7 +811,8 @@ fn places_become_free() {
     settle(&[&node]);
     drop(raw);
     wait(|| node.network().connections() == 0);
-    // It is tried again, but not before 16 minutes have passed.
+    // It has answered, so it is tried again, but not before 16 minutes have passed.
+    time.pass(15 * MINUTE);
     step(&time, &[&node]);
     assert!(!was_dialled(&peer), "{address} was dialled too early");
     let again = std::thread::spawn(move || Raw::accept(&peer).shake(2));
@@ -824,6 +825,33 @@ fn places_become_free() {
         std::thread::sleep(Duration::from_millis(10));
     }
     panic!("it is not dialled again");
+}
+
+/// A node that starts before its network does tries its seeds again after a minute.
+#[test]
+fn a_node_that_starts_before_its_network() {
+    let time = Time::new();
+    // No other test listens there, so the port stays free until this one takes it again.
+    let address = {
+        let unused = TcpListener::bind("127.0.0.3:0").unwrap();
+        unused.local_addr().unwrap()
+    };
+    let node = service(&time, finder(&time, &[address], None));
+    node.network().tick();
+    wait(|| node.network().connections() == 0);
+    let socket = TcpListener::bind(address).unwrap();
+    time.pass(MINUTE - 1);
+    step(&time, &[&node]);
+    wait(|| {
+        node.network().tick();
+        node.network().connections() == 1
+    });
+    // Now somebody answers and drops the node, as a busy seed does. Then it waits for longer.
+    drop(Raw::accept(&socket));
+    wait(|| node.network().connections() == 0);
+    time.pass(15 * MINUTE);
+    step(&time, &[&node]);
+    assert!(!was_dialled(&socket));
 }
 
 /// Places for seeds that cannot be reached stay free until the first sync ends.

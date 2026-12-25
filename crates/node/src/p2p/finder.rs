@@ -26,8 +26,9 @@ use std::time::Duration;
 /// Operators of seeds that a node stays connected to during its first sync.
 pub const SEED_OPERATORS: usize = 3;
 /// How long the first sync goes on after the first answer to a `getheaders`, if seeds of fewer
-/// operators than that have answered one. Each seed is tried twice in this time.
-pub const SEEDS_WAIT: Duration = Duration::from_secs(15 * 60);
+/// operators than that have answered one. Each seed is tried twice in this time, so it is longer
+/// than [`RETRY_AFTER`] and [`RETRY_WITHIN`] together.
+pub const SEEDS_WAIT: Duration = Duration::from_secs(33 * 60);
 /// Age of the newest block at which the node asks somebody else.
 pub const NO_BLOCK_FOR: Duration = Duration::from_secs(30 * 60);
 /// Each node adds a random part of this. Otherwise all of them would ask the seeds in the same
@@ -40,6 +41,10 @@ pub const RETRY_AFTER: Duration = Duration::from_secs(16 * 60);
 /// After [`RETRY_AFTER`], the address may be tried again at a random second within this time.
 /// Whoever had the last connection closed must not know when to do it again.
 pub const RETRY_WITHIN: Duration = Duration::from_secs(16 * 60);
+/// Time until the next attempt if nobody answered and no other outbound peer is connected. Then this
+/// node's own line may be down, for example when it starts before its network does. This must be
+/// shorter than [`super::sync::ALONE_FOR`], when the node stops waiting for its own peers.
+pub const RETRY_ALONE: Duration = Duration::from_secs(60);
 /// Shortest time between the end of one temporary connection and the start of the next.
 pub const CHECK_AFTER: Duration = Duration::from_secs(10 * 60);
 /// After [`CHECK_AFTER`], the next temporary connection starts at a random second within this time,
@@ -539,6 +544,15 @@ impl Finder {
         if conn.kind.is_some() {
             let addr = conn.addr;
             self.table.worked(addr, now.unix);
+        }
+    }
+
+    /// Nobody answered this attempt. Call it before [`Finder::closed`].
+    pub fn unreachable(&mut self, id: PeerId) {
+        let alone = !self.conns.values().any(|c| c.kind.is_some() && c.ready);
+        let addr = self.conns.get(&id).filter(|_| alone).map(|c| c.addr);
+        if let Some(tried) = addr.and_then(|addr| self.tried.get_mut(&addr)) {
+            tried.again = tried.last + RETRY_ALONE;
         }
     }
 
