@@ -30,7 +30,7 @@ use crate::RunOutput;
 /// Default per-request and TCP connect deadline when talking to an Electrum server.
 pub const DEFAULT_ELECTRUM_TIMEOUT_MS: u64 = 15_000;
 
-/// Maximum serialized `AEGISCS3` chain-cache file size accepted on disk (`256 MiB`),
+/// Maximum serialized `AEGISCS4` chain-cache file size accepted on disk (`256 MiB`),
 /// covering full header history plus `Config::max_kept_bytes` (`32 MiB`) of retained
 /// raw transactions and Merkle proofs while bounding memory against unbounded files.
 pub const MAX_CHAIN_CACHE_BYTES: u64 = 256 * 1024 * 1024;

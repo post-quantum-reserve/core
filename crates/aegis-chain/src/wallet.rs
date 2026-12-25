@@ -13,6 +13,7 @@ use aegis_check::tx::{parse_tx, Tx, TxIn};
 use sha2::{Digest, Sha256};
 
 use crate::chain::{Checkpoint, HeaderChain};
+use crate::exposure::unproven_key;
 use crate::header::{Header, Network};
 use crate::merkle::merkle_root;
 use crate::source::{Error, HistoryItem, Invalid, MerkleProof, Source};
@@ -414,14 +415,16 @@ fn bound(h: Option<u32>, window: u32, found: u32) -> u64 {
     (h.map_or(0, |x| x as u64 + 1) + window as u64).max(found as u64)
 }
 
-/// `found` raised to cover every used index of a scan. An unconfirmed claim
-/// counts, so a pending payment is not lost by narrowing. It cannot stretch
-/// the scan: a used index is always one that was scanned already. Capped at
+/// `found` raised to cover every index in `used`. It cannot stretch the scan: a
+/// used index is always one that was scanned already. Capped at
 /// `MAX_ACCOUNT_KEYS`, past which the checker derives no account, so `decode`
 /// reads back everything `sync` can store.
-fn raise(found: PerChain<u32>, used: &[UsedScript]) -> PerChain<u32> {
+fn raise<'a>(
+    found: PerChain<u32>,
+    used: impl Iterator<Item = &'a UsedScript> + Clone,
+) -> PerChain<u32> {
     let top = |c: Chain| {
-        used.iter()
+        used.clone()
             .filter(|u| u.chain == c)
             .map(|u| u.index + 1)
             .fold(found.get(c), u32::max)
@@ -496,6 +499,24 @@ fn verified_tx(txid: &Txid, raw: &[u8]) -> Result<Tx, Error> {
     Ok(tx)
 }
 
+/// Download a transaction and check it against its txid, within `budget`.
+fn download<S: Source>(
+    src: &mut S,
+    txid: &Txid,
+    budget: &mut usize,
+) -> Result<(Vec<u8>, Tx), Error> {
+    let raw = src.transaction(txid)?;
+    // Before it is parsed, and again by its parsed size.
+    if raw.len() > MAX_TX_BYTES || raw.len() > *budget {
+        return Err(Error::TooMuchData);
+    }
+    let tx = verified_tx(txid, &raw)?;
+    *budget = budget
+        .checked_sub(held_size(&raw, &tx))
+        .ok_or(Error::TooMuchData)?;
+    Ok((raw, tx))
+}
+
 fn check_proof(txid: &Txid, header: &Header, p: &MerkleProof) -> Result<(), Error> {
     match merkle_root(txid, p.pos, &p.branch) {
         Some(r) if r == header.merkle_root => Ok(()),
@@ -510,15 +531,20 @@ pub struct ChainSource {
     cfg: Config,
     chain: HeaderChain,
     /// The snapshot's transactions double as the download cache; no second
-    /// copy is kept. A txid fixes everything but the scriptSigs' and
-    /// witnesses' signatures, so one that a server altered stays until the
-    /// store is dropped (see `Snapshot::earlier_spends`).
+    /// copy is kept. A txid does not fix the witnesses, so one that a server
+    /// altered stays until the store is dropped (see
+    /// `Snapshot::earlier_spends`), unless it holds an owner's key that nothing
+    /// vouches for: the next sync downloads that transaction again.
     snapshot: Snapshot,
-    /// One past the highest index any sync found used on each chain. Every
-    /// scan covers at least these, whatever the window. Never lowered, so
-    /// neither a narrower window nor one sync that omits a payment makes the
-    /// phone stop looking there.
+    /// One past the highest index any sync found paid by a confirmed
+    /// transaction on each chain. Every scan covers at least these, whatever
+    /// the window. Never lowered, so neither a narrower window nor one sync
+    /// that omits a payment makes the phone stop looking there.
     found: PerChain<u32>,
+    /// `found`, raised to cover the unconfirmed payments in the snapshot, so
+    /// that a pending one is not lost by narrowing. An unconfirmed payment is
+    /// the server's word alone, so this holds only for the next scan.
+    reach: PerChain<u32>,
 }
 
 impl ChainSource {
@@ -540,6 +566,7 @@ impl ChainSource {
             chain,
             snapshot,
             found: ZERO,
+            reach: ZERO,
         })
     }
 
@@ -613,8 +640,9 @@ impl ChainSource {
         // first, which keeps its progress.
         self.scan(src, &mut chain, &mut txs, &mut scanned)?;
         let txs = relevant(txs, &scanned);
-        let (highest_used, used) = usage(&self.enrollment, self.cfg.window, self.found, &txs);
-        self.found = raise(self.found, &used);
+        let (highest_used, used) = usage(&self.enrollment, self.cfg.window, self.reach, &txs);
+        self.found = raise(self.found, used.iter().filter(|u| u.confirmed));
+        self.reach = raise(self.found, used.iter());
         self.snapshot = Snapshot {
             network: chain.network(),
             tip_height: chain.tip_height(),
@@ -656,7 +684,7 @@ impl ChainSource {
         for c in [Chain::External, Chain::Internal] {
             let mut h: Option<u32> = None;
             let mut i: u64 = 0;
-            while i < bound(h, self.cfg.window.get(c), self.found.get(c)) {
+            while i < bound(h, self.cfg.window.get(c), self.reach.get(c)) {
                 let script = match self.enrollment.derive(c, i as u32) {
                     Ok(k) => k.script,
                     Err(_) => {
@@ -681,19 +709,7 @@ impl ChainSource {
                         // Verified against its txid when it was kept.
                         (w.raw.clone(), w.tx.clone())
                     } else {
-                        let r = src.transaction(&item.txid)?;
-                        if r.len() > MAX_TX_BYTES {
-                            return Err(Error::TooMuchData);
-                        }
-                        // Before it is parsed, and again by its parsed size.
-                        if r.len() > budget {
-                            return Err(Error::TooMuchData);
-                        }
-                        let tx = verified_tx(&item.txid, &r)?;
-                        budget = budget
-                            .checked_sub(held_size(&r, &tx))
-                            .ok_or(Error::TooMuchData)?;
-                        (r, tx)
+                        download(src, &item.txid, &mut budget)?
                     };
                     examined = examined
                         .checked_sub(held_size(&raw, &tx))
@@ -784,6 +800,36 @@ impl ChainSource {
                 i += 1;
             }
         }
+        // A stored witness may come from another server, and neither the txid
+        // nor the proof covers it. One that holds an owner's key without
+        // spending that address's coin would keep the address out of use
+        // whatever this server says, so take this server's copy instead.
+        let scripts: BTreeSet<&[u8]> = scanned.iter().map(Vec::as_slice).collect();
+        let mut stale: Vec<usize> = Vec::new();
+        {
+            let mut coins: BTreeMap<OutPoint, &[u8]> = BTreeMap::new();
+            for t in txs.iter() {
+                for (vout, o) in (0u32..).zip(&t.tx.outputs) {
+                    if scripts.contains(o.script.as_slice()) {
+                        coins.insert(OutPoint { txid: t.txid, vout }, &o.script);
+                    }
+                }
+            }
+            for (ix, t) in txs.iter().enumerate() {
+                if cache.contains_key(&t.txid) && unproven_key(&t.tx, &scripts, &coins) {
+                    stale.push(ix);
+                }
+            }
+        }
+        for ix in stale {
+            let t = &mut txs[ix];
+            let (raw, tx) = download(src, &t.txid, &mut budget)?;
+            kept_bytes = (kept_bytes - held_size(&t.raw, &t.tx))
+                .checked_add(held_size(&raw, &tx))
+                .filter(|k| *k <= self.cfg.max_kept_bytes)
+                .ok_or(Error::TooMuchData)?;
+            (t.raw, t.tx) = (raw, tx);
+        }
         Ok(())
     }
 
@@ -791,7 +837,7 @@ impl ChainSource {
     /// storage (to be kept encrypted, like the payee book).
     pub fn encode(&self) -> Vec<u8> {
         let mut b = Vec::new();
-        b.extend_from_slice(b"AEGISCS3");
+        b.extend_from_slice(b"AEGISCS4");
         let chain = self.chain.encode();
         put_bytes(&mut b, &chain);
         b.extend_from_slice(&enrollment_id(&self.enrollment));
@@ -817,6 +863,8 @@ impl ChainSource {
                 _ => b.push(0),
             }
         }
+        b.extend_from_slice(&self.reach.external.to_le_bytes());
+        b.extend_from_slice(&self.reach.internal.to_le_bytes());
         b
     }
 
@@ -835,9 +883,14 @@ impl ChainSource {
         cfg.validate()?;
         let bad = |m: &str| Error::Store(m.to_string());
         let mut r = Rd { b, i: 0 };
-        if r.take(8)? != b"AEGISCS3" {
-            return Err(bad("magic"));
-        }
+        // Version 3 kept one count for `found` and `reach`, so unconfirmed
+        // payments had raised it for good. It is read as `reach` alone: the
+        // next scan still covers it, and keeps what is confirmed there.
+        let v3 = match r.take(8)? {
+            b"AEGISCS3" => true,
+            b"AEGISCS4" => false,
+            _ => return Err(bad("magic")),
+        };
         let chain = HeaderChain::decode(r.bytes()?, network, checkpoint)?;
         if r.take(32)? != enrollment_id(&enrollment) {
             return Err(bad("enrollment"));
@@ -849,15 +902,19 @@ impl ChainSource {
         if window.external > MAX_WINDOW || window.internal > MAX_WINDOW {
             return Err(bad("window"));
         }
-        let found = PerChain {
-            external: r.u32()?,
-            internal: r.u32()?,
+        let counts = |r: &mut Rd| {
+            let n = PerChain {
+                external: r.u32()?,
+                internal: r.u32()?,
+            };
+            // Past this the checker derives no account, and the walk below
+            // would take minutes.
+            if n.external > MAX_ACCOUNT_KEYS || n.internal > MAX_ACCOUNT_KEYS {
+                return Err(bad("found"));
+            }
+            Ok(n)
         };
-        // Past this the checker derives no account, and the walk below would
-        // take minutes.
-        if found.external > MAX_ACCOUNT_KEYS || found.internal > MAX_ACCOUNT_KEYS {
-            return Err(bad("found"));
-        }
+        let mut found = counts(&mut r)?;
         let mut synced_at = r.u64()?;
         if cfg.window.external > window.external || cfg.window.internal > window.internal {
             synced_at = 0;
@@ -911,11 +968,18 @@ impl ChainSource {
                 proof,
             });
         }
+        let reach = if v3 {
+            core::mem::replace(&mut found, ZERO)
+        } else {
+            counts(&mut r)?
+        };
         if r.i != b.len() {
             return Err(bad("trailing"));
         }
-        let (highest_used, used) = usage(&enrollment, window, found, &txs);
-        let found = raise(found, &used);
+        let (highest_used, used) = usage(&enrollment, window, reach, &txs);
+        let found = raise(found, used.iter().filter(|u| u.confirmed));
+        // Version 3's count stays for one more scan.
+        let reach = raise(if v3 { reach } else { found }, used.iter());
         let snapshot = Snapshot {
             network: chain.network(),
             tip_height,
@@ -933,6 +997,7 @@ impl ChainSource {
             chain,
             snapshot,
             found,
+            reach,
         })
     }
 }
@@ -994,7 +1059,7 @@ mod tests {
                 script: Vec::new(),
                 confirmed: true,
             }];
-            let f = raise(ZERO, &used);
+            let f = raise(ZERO, used.iter());
             assert_eq!((f.external, f.internal), (want, 0), "index {index}");
         }
     }
