@@ -406,7 +406,13 @@ class CheckReviewPassesCategoryTests(unittest.TestCase):
         workflow = (REPO_ROOT / ".github/workflows/ci-gates.yml").read_text(encoding="utf-8")
         g2 = workflow.split("  g2-lean4-axioms:", 1)[1].split("  g1-spec-lock:", 1)[0]
         ran = set(re.findall(r"(?m)^[^#\n]*?\b(scripts/\w+\.\w+)", g2))
-        self.assertEqual(ran, {"scripts/install_lean.sh", "scripts/lean_check.py", "scripts/spec_manifest.py"})
+        self.assertEqual(ran, {"scripts/install_lean.sh", "scripts/lean_check.py", "scripts/spec_manifest.py",
+                               "scripts/test_lean_check.py", "scripts/test_proof_inventory.py",
+                               "scripts/test_spec_manifest.py"})
+        # `unittest discover` and a plain `python3` would also run unlocked files of scripts/. What each
+        # of these imports is tested in test_g2_required.py.
+        for command in re.findall(r"(?m)^[^#\n]*?\b(python.*)", g2):
+            self.assertRegex(command, r"^python3 -I scripts/\w+\.py\b")
         for path in (*ran, "scripts/lean_export.lean"):  # lean_check.py runs the last one
             self.assertIn(path, check_review_passes.G1_GLOBS)
 

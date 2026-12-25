@@ -4,11 +4,18 @@ import os
 from pathlib import Path
 import re
 import shutil
+import sys
+import tempfile
 import unittest
 
-import spec_manifest
-
 ROOT = Path(__file__).resolve().parents[1]
+
+# As in lean_check.py: nothing unlocked in this folder may run here.
+with tempfile.TemporaryDirectory() as alone:
+    Path(alone, "spec_manifest.py").symlink_to(Path(__file__).resolve().with_name("spec_manifest.py"))
+    sys.path.insert(0, alone)
+    import spec_manifest
+    sys.path.remove(alone)
 
 
 def read(path):
@@ -478,3 +485,7 @@ class ProofInventoryTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0, "accepted an unlisted locked statement")
             self.assertIn("ConsensusRules.UnlistedStmt: declared in ConsensusRules.AsertSpec but missing "
                           "from lockedTriples", result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,4 +1,4 @@
-"""Run python3 -m unittest discover -s scripts -p test_lean_check.py.
+"""Run python3 -I scripts/test_lean_check.py.
 
 Tests that read a lakefile.lean need `lake` on PATH, and the end-to-end replay test also
 needs a working bwrap sandbox. The replay job runs them with LEAN_CHECK_REQUIRE_LAKE=1,
@@ -10,12 +10,18 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
-import lean_check as m
+# As in lean_check.py: nothing unlocked in this folder may run here.
+with tempfile.TemporaryDirectory() as alone:
+    Path(alone, "lean_check.py").symlink_to(Path(__file__).resolve().with_name("lean_check.py"))
+    sys.path.insert(0, alone)
+    import lean_check as m
+    sys.path.remove(alone)
 
 TOOLCHAIN = (Path(__file__).resolve().parents[1] / "lean/CoreLemmas/lean-toolchain").read_text()
 HEADER = "import Lake\nopen Lake DSL\n\npackage pkg\n\n"

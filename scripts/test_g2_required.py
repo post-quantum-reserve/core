@@ -9,14 +9,17 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import py_compile
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import textwrap
 import unittest
 
-WORKFLOW = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "ci-gates.yml"
+ROOT = Path(__file__).resolve().parents[1]
+WORKFLOW = ROOT / ".github" / "workflows" / "ci-gates.yml"
 
 
 def jobs() -> dict[str, str]:
@@ -124,6 +127,44 @@ class G2StepTests(unittest.TestCase):
         self.assertEqual(list(self.dir.glob("lean/*/*.olean")), [])
         self.assertEqual(list(self.dir.glob("lean/*/.lake/*")), [])
         self.assertNotEqual(self.calls(script, 1)[0], 0)
+
+    def test_no_unlocked_file_in_scripts_runs(self) -> None:
+        """`python3 -I` leaves scripts/ off the path. A script that put it back ran a pull request's
+        own scripts/hashlib.py, which could end the check with success (Gemini review of #598)."""
+        ran = sorted(set(re.findall(r"python3 -I scripts/(\w+)\.py", "".join(
+            text for text in self.jobs.values() if '    name: "G2' in text))))
+        self.assertGreaterEqual(len(ran), 5)
+        for part in ("lean", ".github"):  # The scripts read these when they start.
+            shutil.copytree(ROOT / part, self.dir / part, dirs_exist_ok=True,
+                            ignore=shutil.ignore_patterns(".lake"))
+        scripts, planted = self.dir / "scripts", self.dir / "planted-ran"
+        shutil.copytree(ROOT / "scripts", scripts, ignore=shutil.ignore_patterns("__pycache__"))
+        plant = f"import os\nopen({str(planted)!r}, 'w').close()\nos._exit(0)\n"
+        siblings = list(scripts.glob("*.py"))
+        for name in {*sys.stdlib_module_names, "__init__"} - {"__main__"}:
+            (scripts / f"{name}.py").write_text(plant)
+        for path in siblings:
+            path.with_suffix("").mkdir()  # a package is found ahead of a module
+            (path.with_suffix("") / "__init__.py").write_text(plant)
+            # A compiled file which says that it need not be compared with its source.
+            source = path.read_bytes()
+            path.write_text(plant)
+            py_compile.compile(str(path), doraise=True,
+                               invalidation_mode=py_compile.PycInvalidationMode.UNCHECKED_HASH)
+            path.write_bytes(source)
+
+        def start(*args: str) -> subprocess.CompletedProcess[str]:
+            planted.unlink(missing_ok=True)
+            return subprocess.run([sys.executable, *args, "--help"], cwd=self.dir, capture_output=True,
+                                  text=True, check=False)
+
+        start(f"scripts/{ran[0]}.py")
+        self.assertTrue(planted.exists(), "the planted files must run without -I")
+        for name in ran:
+            with self.subTest(script=name):
+                done = start("-I", f"scripts/{name}.py")
+                self.assertEqual((done.returncode, planted.exists()), (0, False), done.stderr)
+                self.assertIn("usage: ", done.stdout)
 
 
 if __name__ == "__main__":

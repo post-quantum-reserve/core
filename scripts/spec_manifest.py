@@ -199,9 +199,8 @@ def parse_registry(text: str) -> dict[str, list[str]]:
     for key in keys:
         if key not in found:
             raise ManifestError(f"{key} is missing from {REGISTRY}")
-    if not found["consensus_spec_files"]:
-        raise NothingAdmitted(f"consensus_spec_files is empty in {REGISTRY}: "
-                              "no consensus component has been admitted yet")
+    if found["consensus_vector_files"] and not found["consensus_spec_files"]:
+        raise ManifestError(f"{REGISTRY} lists vector files but no spec")
     return found
 
 
@@ -547,6 +546,10 @@ def build_manifest(commit: Commit) -> bytes:
 
     locked = parse_locked_specs(commit.text(FORMALIZATION))
     patterns = parse_g1_patterns(commit.text(CI_GATES))
+    anchors = parse_emission_anchors(commit.text(WAVE2))
+    if not specs:  # After the parsers, so that `check` reports a file they cannot read already now.
+        raise NothingAdmitted(f"consensus_spec_files is empty in {REGISTRY}: "
+                              "no consensus component has been admitted yet")
     for spec in specs:
         if not spec.endswith("Spec.lean"):
             raise ManifestError(f"{show(spec)} in consensus_spec_files is not a *Spec.lean file")
@@ -555,7 +558,6 @@ def build_manifest(commit: Commit) -> bytes:
         if not shell_match(spec, patterns):
             raise ManifestError(f"{spec} matches no G1 lock pattern in {CI_GATES}")
     if any(spec.rpartition("/")[2] == "EmissionSpec.lean" for spec in specs):
-        anchors = parse_emission_anchors(commit.text(WAVE2))
         if not any(holds_anchors(commit.blob(path), anchors) for path in vectors):
             raise ManifestError("consensus_spec_files lists EmissionSpec.lean, but no file in "
                                 "consensus_vector_files holds the wave2 §5 emission anchors")

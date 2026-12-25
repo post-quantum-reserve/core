@@ -2,7 +2,7 @@
 
 Run from the repository root after `lake build` in the package:
 python3 -I scripts/lean_check.py lean/CoreLemmas [--paranoid]
-python3 -m unittest discover -s scripts -p test_lean_check.py
+python3 -I scripts/test_lean_check.py
 
 1. Coverage: every module under lean/<pkg>/, executable roots included, must
    have a built .olean that is newer than its source, so a module outside the
@@ -29,7 +29,9 @@ python3 -m unittest discover -s scripts -p test_lean_check.py
 4. The package's Axioms.lean, if any, runs on the same files, so the theorems it
    ties to locked statements are tied to the freshly compiled ones.
 So a proof file can still forge its own .olean, but not one in which a theorem that
-Axioms.lean lists is missing, unproved or about another statement.
+Axioms.lean lists is missing, unproved or about another statement. That assumes a well-formed
+file: Lean maps an .olean without checking its layout. The damaged ones tried so far crashed the
+exporter, which fails the check.
 Library modules are replayed in one export. Each lean_exe root is replayed in
 an export of its own, restricted to its proofs (theorems, axioms, and Prop-typed
 definitions; skipped if it has none), because every root defines `main`. So declaring a module as an
@@ -63,8 +65,13 @@ import time
 import tomllib
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))  # `python3 -I` leaves it out
-from spec_manifest import CI_GATES, ManifestError, parse_g1_patterns, shell_match  # noqa: E402
+# Import spec_manifest.py from a folder that holds nothing else. With scripts/ on sys.path, an unlocked file
+# in it could stand in for that script or for a standard module (Gemini review of #598).
+with tempfile.TemporaryDirectory() as alone:
+    Path(alone, "spec_manifest.py").symlink_to(Path(__file__).resolve().with_name("spec_manifest.py"))
+    sys.path.insert(0, alone)
+    from spec_manifest import CI_GATES, ManifestError, parse_g1_patterns, shell_match
+    sys.path.remove(alone)
 
 REPO = Path(__file__).resolve().parents[1]
 OLEAN_PARTS = (".olean", ".olean.server", ".olean.private", ".ir")
