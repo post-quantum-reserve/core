@@ -68,6 +68,19 @@ impl SpendRules for Spending {
         verdict(apply_spend(&self.env(genesis_id), height, coins, tx))
     }
 
+    fn spend_unsigned(
+        &self,
+        genesis_id: &Hash32,
+        height: u64,
+        tx: &Transaction,
+        coins: &mut Coins<'_>,
+    ) -> Result<Option<u64>, StoreError> {
+        let unsigned = Spending {
+            verify: |_, _, _, _| true,
+        };
+        unsigned.spend(genesis_id, height, tx, coins)
+    }
+
     fn connect(
         &self,
         genesis_id: &Hash32,

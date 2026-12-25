@@ -87,6 +87,19 @@ pub trait SpendRules {
         coins: &mut Coins<'_>,
     ) -> Result<Option<u64>, StoreError>;
 
+    /// Like [`spend`](SpendRules::spend), but may leave out the signatures. The transaction pool asks
+    /// this for transactions whose signatures it has checked or will check, and
+    /// [`connect`](SpendRules::connect) must never use it.
+    fn spend_unsigned(
+        &self,
+        genesis_id: &Hash32,
+        height: u64,
+        tx: &Transaction,
+        coins: &mut Coins<'_>,
+    ) -> Result<Option<u64>, StoreError> {
+        self.spend(genesis_id, height, tx, coins)
+    }
+
     /// Checks `txs`, the transactions of the block at `height`, on top of `coins` and applies them.
     /// Returns whether they are valid. Like [`ChainRules::connect`], an error is a local failure
     /// and never a verdict.
@@ -206,5 +219,15 @@ impl<S: SpendRules> TemplateRules for Rules<S> {
         coins: &mut Coins<'_>,
     ) -> Result<Option<u64>, StoreError> {
         self.spending.spend(&self.genesis_id, height, tx, coins)
+    }
+
+    fn spend_unsigned(
+        &self,
+        height: u64,
+        tx: &Transaction,
+        coins: &mut Coins<'_>,
+    ) -> Result<Option<u64>, StoreError> {
+        let genesis_id = &self.genesis_id;
+        self.spending.spend_unsigned(genesis_id, height, tx, coins)
     }
 }

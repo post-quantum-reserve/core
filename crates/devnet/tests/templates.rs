@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::{created, owner, quick_rules, quick_signature, spend, TestNode, Twist};
+use common::{created, owner, quick_rules, quick_signature, spend, TestNode, Twist, FEE};
 use core_types::codec::{Block, Transaction, Wire};
 use core_types::emission::subsidy_at_height;
 use core_types::Hash32;
@@ -83,8 +83,8 @@ fn every_template_is_a_valid_block() {
                     _ => ("plain", ""),
                 };
                 let total: u64 = chosen.iter().map(|coin| coin.atoms).sum();
-                let fee = random.below(1000) as u64;
-                if total < fee + 10 {
+                let fee = FEE + random.below(40_000) as u64;
+                if total < fee + 40_000 {
                     continue;
                 }
                 let parts = 1 + random.below(3) as u64;
@@ -166,10 +166,10 @@ fn a_new_tip_drops_what_is_not_valid_any_more() {
     let texts =
         |txs: &[&Transaction]| json!(txs.iter().map(|t| encode(&t.encode())).collect::<Vec<_>>());
 
-    let first = spend(&[coin(0), coin(10)], 100, 1, Twist::default());
-    let child = spend(&created(&first), 100, 1, Twist::default());
+    let first = spend(&[coin(0), coin(10)], FEE, 1, Twist::default());
+    let child = spend(&created(&first), FEE, 1, Twist::default());
     let others: Vec<_> = (1..10)
-        .map(|i| spend(&[coin(i)], 100, 1, Twist::default()))
+        .map(|i| spend(&[coin(i)], FEE, 1, Twist::default()))
         .collect();
     assert!(!a.send(&child), "its input does not exist yet");
     for tx in [&first, &child, &first].into_iter().chain(&others) {
@@ -181,14 +181,14 @@ fn a_new_tip_drops_what_is_not_valid_any_more() {
         listed(&a),
         texts(&[&[&first, &child][..], &others].concat())
     );
-    assert!(b.send(&spend(&[coin(0)], 200, 1, Twist::default())));
+    assert!(b.send(&spend(&[coin(0)], 2 * FEE, 1, Twist::default())));
     let (block, _) = b.mine(&owner());
     assert_eq!(b.submit(&block), "active");
     assert_eq!(a.submit(&block), "active");
     assert_eq!(listed(&a), texts(&others));
     assert_eq!(pending(&a), 9);
-    assert_eq!(a.mine(&owner()).1["fee_atoms"], 900);
-    let other_coin = spend(&[coin(10)], 100, 1, Twist::default());
+    assert_eq!(a.mine(&owner()).1["fee_atoms"], 9 * FEE);
+    let other_coin = spend(&[coin(10)], FEE, 1, Twist::default());
     assert!(a.send(&other_coin), "nothing spends it any more");
 }
 
@@ -203,7 +203,7 @@ fn coins_have_their_required_age() {
             min_input_age,
             ..Twist::default()
         };
-        spend(&[coin], 1, 1, twist)
+        spend(&[coin], FEE, 1, twist)
     };
     assert!(!node.send(&aged(0)), "a coinbase needs 720 blocks");
     node.grow(&owner(), 1);
@@ -211,34 +211,38 @@ fn coins_have_their_required_age() {
     assert!(node.send(&aged(720)));
 }
 
-/// A transaction with 265 inputs has 265 × (40 + 7,890) + 78 bytes, so two of 132 inputs and
-/// their outputs fill the block and a third does not fit.
+/// A payment of 33 inputs with one output and a burn of 4 bytes weighs 262,232, so seven of them fit
+/// into a block of 2,097,152 and the eighth waits.
 #[test]
-fn a_full_block_takes_no_more() {
+fn a_full_block_leaves_out_what_pays_least() {
     let node = TestNode::new("full");
     let mut coins = Vec::new();
     for block in node.grow(&owner(), 720 + 264) {
         coins.extend(created(&Block::decode(&block).unwrap().txs.as_slice()[0]));
     }
-    for part in [&coins[..132], &coins[132..263]] {
-        assert!(node.send(&spend(part, 5, 1, Twist::default())));
+    let fee = |i: u64| 300_000 + 1_000 * ((i + 5) % 8);
+    let payments: Vec<_> = (0..)
+        .zip(coins[..264].chunks(33))
+        .map(|(i, part)| spend(part, fee(i), 1, Twist::default()))
+        .collect();
+    for tx in &payments {
+        assert!(node.send(tx));
     }
-    let params = |tx: &Transaction| json!({ "transaction": encode(&tx.encode()) });
-    let error = |part| {
-        let tx = spend(part, 5, 1, Twist::default());
-        node.try_call("sendtransaction", params(&tx)).unwrap_err().1
-    };
-    assert_eq!(error(&coins[200..202]), "the next block is full");
-    assert_eq!(error(&coins[200..201]), "it is not valid in the next block");
-    let one_more = spend(&coins[263..264], 5, 1, Twist::default());
-    // 263 × 7,930 + 2 × (90 + 471) + 671 is 2,086,... : there is room for one more input.
-    assert!(node.send(&one_more));
-    let tx = spend(&coins[200..201], 5, 1, Twist::default());
-    let error = node.try_call("sendtransaction", params(&tx)).unwrap_err();
-    assert_eq!(error, (-32002, "the next block is full".to_owned()));
     let (block, template) = node.mine(&owner());
-    assert_eq!(template["fee_atoms"], 15);
+    assert_eq!(
+        template["fee_atoms"],
+        7 * 300_000 + 1_000 * (1 + 2 + 3 + 4 + 5 + 6 + 7)
+    );
+    let mined = Block::decode(&block).unwrap().txs;
+    let last = &payments[3];
+    assert!(mined.as_slice().len() == 8 && !mined.as_slice().contains(last));
+    // The best comes first.
+    assert_eq!(mined.as_slice()[1], payments[2]);
     assert_eq!(node.submit(&block), "active");
+    assert_eq!(
+        node.call("getpending", json!({}))["transactions"],
+        json!([encode(&last.encode())])
+    );
 }
 
 /// Spending rules that let a single transaction spend coins too early, but not a block.
@@ -266,7 +270,8 @@ impl SpendRules for Careless {
     }
 }
 
-/// The planted mismatch: the miner still gets a valid block, without the bad transaction.
+/// The planted mismatch: the miner always gets a valid block. The first is empty, the second has what
+/// comes before the bad payment, and then only that one is gone.
 #[test]
 fn a_template_that_the_block_rules_refuse_is_not_handed_out() {
     let sound = quick_rules();
@@ -275,20 +280,44 @@ fn a_template_that_the_block_rules_refuse_is_not_handed_out() {
         spending: Careless(sound.spending),
     };
     let node = TestNode::with("careless", rules, || common::NOW);
-    let block = &node.grow(&owner(), 1)[0];
-    let coin = created(&Block::decode(block).unwrap().txs.as_slice()[0])[0];
-    let young = spend(&[coin], 1, 1, Twist::default());
-    assert!(node.send(&young));
+    let blocks = node.grow(&owner(), 760);
+    let coin = |i: usize| created(&Block::decode(&blocks[i]).unwrap().txs.as_slice()[0])[0];
     let pending = || node.call("getchaininfo", json!({}))["pending_transactions"].clone();
-    assert_eq!(pending(), 1);
-    node.mine(&owner());
-    assert_eq!(pending(), 0);
-    // The dropped payment has not spent its coin.
-    assert!(node.send(&young));
-    let (block, _) = node.mine(&owner());
-    assert_eq!(Block::decode(&block).unwrap().txs.as_slice().len(), 1);
-    assert_eq!(node.submit(&block), "active");
-    assert_eq!(pending(), 0);
+    // How many payments a template has, and how many wait after it.
+    let mine = || {
+        let (block, _) = node.mine(&owner());
+        let txs = Block::decode(&block).unwrap().txs.as_slice().len();
+        (txs - 1, pending(), block)
+    };
+    for (round, bad) in [0, 3, 6].into_iter().enumerate() {
+        // The first one pays most, and the bad one spends a coin that is too young.
+        let payment = |i: usize| {
+            let coin = coin(if i == bad {
+                100 + round
+            } else {
+                10 * round + i
+            });
+            spend(&[coin], FEE * (10 - i as u64), 1, Twist::default())
+        };
+        let payments: Vec<_> = (0..7).map(payment).collect();
+        for tx in &payments {
+            assert!(node.send(tx));
+        }
+        for _ in 0..2 {
+            assert_eq!(mine().0, 0);
+            assert_eq!(pending(), 7);
+            let (count, left, _) = mine();
+            assert_eq!((count, left), (bad, json!(6)));
+            assert_eq!(mine().0, 6);
+            // It has not spent its coin, and the next search is like the first.
+            assert!(node.send(&payments[bad]));
+        }
+        mine();
+        mine();
+        let (count, _, block) = mine();
+        assert_eq!((count, node.submit(&block)), (6, "active".to_owned()));
+        assert_eq!(pending(), 0);
+    }
 }
 
 #[test]
@@ -364,37 +393,38 @@ fn a_local_failure_is_no_verdict() {
         assert_eq!(error.0, -32603, "{method}");
         node.call(method, params)
     };
-    let parent = spend(&[coin(0)], 100, 1, Twist::default());
-    let child = spend(&created(&parent), 7, 1, Twist::default());
+    let parent = spend(&[coin(0)], FEE + 100, 1, Twist::default());
+    let child = spend(&created(&parent), FEE + 7, 1, Twist::default());
     let both = [&parent, &child].map(|tx| encode(&tx.encode()));
-    for (tx, fee) in both.iter().zip([100, 7]) {
+    for (tx, fee) in both.iter().zip([FEE + 100, FEE + 7]) {
         let sent = twice("sendtransaction", json!({ "transaction": tx }));
         assert_eq!(sent["fee_atoms"], fee);
     }
     let again = node.call("sendtransaction", json!({ "transaction": both[1] }));
-    assert_eq!(again["fee_atoms"], 7);
+    assert_eq!(again["fee_atoms"], FEE + 7);
 
     let payee = json!({ "locking_digest": encode(&owner()) });
-    assert_eq!(twice("getblocktemplate", payee)["fee_atoms"], 107);
-    // The new tip has neither payment, so both are checked again and stay.
+    assert_eq!(twice("getblocktemplate", payee)["fee_atoms"], 2 * FEE + 107);
+    // The new tip has neither payment, so both stay.
     assert_eq!(node.submit(&empty), "active");
-    assert_eq!(twice("getpending", json!({}))["transactions"], json!(both));
+    let pending = || node.call("getpending", json!({}))["transactions"].clone();
+    assert_eq!(pending(), json!(both));
     // The next one has both, and only a later payment stays.
     let (block, _) = node.mine(&owner());
-    let last = spend(&[coin(1)], 1, 1, Twist::default());
+    let last = spend(&[coin(1)], FEE, 1, Twist::default());
     assert!(node.send(&last));
     assert_eq!(node.submit(&block), "active");
     let last = [encode(&last.encode())];
-    assert_eq!(twice("getpending", json!({}))["transactions"], json!(last));
+    assert_eq!(pending(), json!(last));
     // Sending is the first call after this one.
     let (block, _) = node.mine(&owner());
     assert_eq!(node.submit(&block), "active");
-    let tx = encode(&spend(&[coin(2)], 3, 1, Twist::default()).encode());
+    let tx = encode(&spend(&[coin(2)], FEE + 3, 1, Twist::default()).encode());
     let sent = twice("sendtransaction", json!({ "transaction": tx }));
-    assert_eq!(sent["fee_atoms"], 3);
+    assert_eq!(sent["fee_atoms"], FEE + 3);
 }
 
-/// Whichever method is called first after a new tip, the waiting payments are checked again.
+/// Whichever method is called first after a new tip, it sees what the new block did.
 #[test]
 fn the_first_call_after_a_new_tip_sees_it() {
     let node = TestNode::new("first-call");
@@ -405,10 +435,10 @@ fn the_first_call_after_a_new_tip_sees_it() {
     };
     // The new tip has the first payment, and the second one still waits.
     let next = |i: usize| {
-        let mined = paid(i, 1);
+        let mined = paid(i, FEE);
         assert!(node.send(&mined));
         let (block, _) = node.mine(&owner());
-        assert!(node.send(&paid(i + 1, 10)));
+        assert!(node.send(&paid(i + 1, FEE + 10)));
         assert_eq!(node.submit(&block), "active");
         (mined, Block::decode(&block).unwrap().header)
     };
@@ -416,7 +446,7 @@ fn the_first_call_after_a_new_tip_sees_it() {
     assert!(!node.send(&mined));
     next(2);
     let payee = json!({ "locking_digest": encode(&owner()) });
-    assert_eq!(node.call("getblocktemplate", payee)["fee_atoms"], 10);
+    assert_eq!(node.call("getblocktemplate", payee)["fee_atoms"], FEE + 10);
     let (_, tip) = next(4);
     let info = node.call("getchaininfo", json!({}));
     assert_eq!(info["pending_transactions"], 1);
@@ -427,9 +457,10 @@ fn the_first_call_after_a_new_tip_sees_it() {
 
 static CHECKS: AtomicUsize = AtomicUsize::new(0);
 
-/// However many payments wait, a new one costs the check of its own signatures.
+/// However many payments wait and whatever the tip does, a new one costs the check of its own
+/// signatures.
 #[test]
-fn a_waiting_payment_is_checked_once_per_tip() {
+fn a_waiting_payment_is_checked_once() {
     let rules = regtest(Spending::with_test_signatures(
         |_, public, message, signature| {
             CHECKS.fetch_add(1, Ordering::Relaxed);
@@ -440,7 +471,7 @@ fn a_waiting_payment_is_checked_once_per_tip() {
     let blocks = node.grow(&owner(), 725);
     let paid = |i: usize, twist| {
         let coin = created(&Block::decode(&blocks[i]).unwrap().txs.as_slice()[0])[0];
-        spend(&[coin], 1, 1, twist)
+        spend(&[coin], FEE, 1, twist)
     };
     let (empty, _) = node.mine(&owner());
     let checks = || CHECKS.swap(0, Ordering::Relaxed);
@@ -455,15 +486,19 @@ fn a_waiting_payment_is_checked_once_per_tip() {
     };
     assert!(!node.send(&paid(5, forged)));
     assert_eq!(checks(), 1);
+    // One that is refused for its fee costs none.
+    let coin = created(&Block::decode(&blocks[5]).unwrap().txs.as_slice()[0])[0];
+    assert!(!node.send(&spend(&[coin], 8_000, 1, Twist::default())));
+    assert_eq!(checks(), 0);
     assert!(node.send(&paid(0, Twist::default())));
     assert_eq!(checks(), 0);
     assert_eq!(node.submit(&empty), "active");
     assert!(node.send(&paid(5, Twist::default())));
-    assert_eq!(checks(), 6);
+    assert_eq!(checks(), 1);
     // The new payment has not made the node forget the ones before it.
     assert!(!node.send(&spend(
         &created(&Block::decode(&blocks[0]).unwrap().txs.as_slice()[0]),
-        2,
+        FEE + 1,
         1,
         Twist::default()
     )));
@@ -475,7 +510,7 @@ fn a_waiting_payment_keeps_its_coin() {
     let node = TestNode::new("keeps");
     let block = &node.grow(&owner(), 720)[0];
     let coin = created(&Block::decode(block).unwrap().txs.as_slice()[0])[0];
-    let [paid, double] = [1, 2].map(|fee| spend(&[coin], fee, 1, Twist::default()));
+    let [paid, double] = [0, 1].map(|more| spend(&[coin], FEE + more, 1, Twist::default()));
     assert!(node.send(&paid));
     let paid = json!({ "transaction": encode(&paid.encode()) });
     let payee = json!({ "locking_digest": encode(&owner()) });

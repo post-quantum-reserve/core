@@ -62,6 +62,11 @@ fn chunks(pool: &Pool) -> Vec<(u64, Vec<Hash32>)> {
     pool.chunks().map(|c| (c.fee, c.txids.clone())).collect()
 }
 
+/// The transactions in the order in which a restart gives them back.
+fn arrivals(pool: Pool) -> Vec<Hash32> {
+    pool.restart().1.iter().map(|(p, _)| p.txid).collect()
+}
+
 fn transaction(inputs: &[OutPoint], amounts: &[u64], burns: &[usize]) -> Transaction {
     let inputs = inputs.iter().map(|&prevout| TxIn {
         prevout,
@@ -182,9 +187,9 @@ fn a_mined_transaction_comes_back_without_a_fee() {
     let mut free = light(1, &[coin(1)], 9_000, 0);
     free.smallest_output = Some(1);
     assert_eq!(pool.check(&free, 0), Err(Refusal::OutputTooSmall));
-    pool.add_back(free, 0).unwrap();
+    pool.add_back(free, 0, 0).unwrap();
     let heavy = light(2, &[coin(2)], MAX_WEIGHT + 1, 0);
-    assert_eq!(pool.add_back(heavy, 0), Err(Refusal::TooHeavy));
+    assert_eq!(pool.add_back(heavy, 0, 0), Err(Refusal::TooHeavy));
     // Its child pays for both now.
     put(&mut pool, light(3, &[out(1, 0)], 9_000, 18_000));
     assert_eq!(chunks(&pool), [(18_000, vec![id(1), id(3)])]);
@@ -395,8 +400,178 @@ fn eviction_makes_just_enough_room() {
     // The best of them paid 9,003 for 9,000, rounded up 1,001.
     assert_eq!(pool.floor(0), 2_001);
     // They come out in the order in which they came.
-    let order: Vec<_> = pool.into_payments().iter().map(|p| p.txid).collect();
+    let order: Vec<_> = arrivals(pool);
     assert_eq!(order, [id(4), id(5), id(6)]);
+}
+
+/// Section 5: a transaction reaches the raised rate together with the parents it pays for.
+#[test]
+fn the_raised_floor_counts_the_parents() {
+    let mut pool = Pool::new(4 * 1_700);
+    put(&mut pool, light(1, &[coin(1)], 9_000, 22_500));
+    put(&mut pool, light(2, &[coin(2)], 9_000, 90_000));
+    put(&mut pool, light(3, &[coin(3)], 9_000, 90_000));
+    put(&mut pool, light(4, &[coin(4)], 9_000, 18_000));
+    let left = put(&mut pool, light(5, &[coin(5)], 9_000, 90_000));
+    assert_eq!((left.evicted, pool.floor(0)), (Vec::from([id(4)]), 3_000));
+    pool.remove([id(2)]);
+    // Parent and child weigh 18,000 and need 54,000, of which the parent pays 22,500.
+    let child = |fee| light(6, &[out(1, 0)], 9_000, fee);
+    let low = Refusal::FeeTooLow { needed: 31_500 };
+    assert_eq!(pool.check(&child(31_499), 0), Err(low));
+    assert_eq!(pool.check(&child(31_500), 0), Ok(()));
+}
+
+/// The floor is that of the best chunk given up, and not of the worst.
+#[test]
+fn the_best_chunk_given_up_sets_the_floor() {
+    let mut pool = Pool::new(3 * 1_700);
+    for n in 1..=3 {
+        put(&mut pool, light(n, &[coin(n)], 9_000, 9_000 * n));
+    }
+    let mut big = light(4, &[coin(4)], 9_000, 90_000);
+    big.bytes = vec![0; 3_500].into();
+    assert_eq!(put(&mut pool, big).evicted, [id(1), id(2), id(3)]);
+    assert_eq!(pool.floor(0), 4_000);
+}
+
+/// A later eviction of something cheaper does not lower the floor.
+#[test]
+fn an_eviction_never_lowers_the_floor() {
+    let mut pool = Pool::new(4 * 1_700);
+    put(&mut pool, light(1, &[coin(1)], 9_000, 9_000));
+    put(&mut pool, light(2, &[out(1, 0), coin(2)], 9_000, 171_000));
+    put(&mut pool, light(3, &[coin(3)], 9_000, 45_000));
+    // The second counts for 2,000.
+    assert_eq!(
+        put(&mut pool, light(4, &[coin(4)], 9_000, 90_000)).evicted,
+        [id(3)]
+    );
+    assert_eq!(pool.floor(0), 6_000);
+    // A block rules out the child, and the cheap parent stays alone.
+    let other = [coin(2)];
+    assert_eq!(pool.confirm([(id(70), &other[..])]), [id(2)]);
+    put(&mut pool, light(5, &[coin(5)], 9_000, 90_000));
+    put(&mut pool, light(6, &[coin(6)], 9_000, 90_000));
+    assert_eq!(
+        put(&mut pool, light(7, &[coin(7)], 9_000, 90_000)).evicted,
+        [id(1)]
+    );
+    assert_eq!(pool.floor(0), 6_000);
+}
+
+/// What a replacement takes out is not given up a second time to make room.
+#[test]
+fn a_replacement_that_needs_more_room() {
+    let mut pool = Pool::new(3 * 1_700);
+    for n in 1..=3 {
+        put(&mut pool, light(n, &[coin(n)], 9_000, 9_000 * n));
+    }
+    let mut new = light(4, &[coin(1)], 9_000, 90_000);
+    new.bytes = vec![0; 1_800].into();
+    let left = put(&mut pool, new);
+    assert_eq!(
+        (left.replaced, left.evicted),
+        (Vec::from([id(1)]), Vec::from([id(2)]))
+    );
+    assert_eq!((pool.len(), pool.memory()), (2, 3 * 1_700));
+}
+
+/// The order of arrival, where the numbers of the transactions say something else.
+#[test]
+fn parents_come_out_before_their_children() {
+    let mut pool = pool();
+    put(&mut pool, light(9, &[coin(9)], 9_000, 9_000));
+    put(&mut pool, light(3, &[out(9, 0)], 9_000, 9_000));
+    put(&mut pool, light(6, &[out(3, 0)], 9_000, 9_000));
+    assert_eq!(arrivals(pool), [id(9), id(3), id(6)]);
+}
+
+/// `needed` is the least fee that is not too low, whatever the transaction pays now.
+#[test]
+fn a_fee_that_is_too_low_names_the_least_one() {
+    let ask = |pool: &Pool, vout, fee| pool.check(&light(9, &[out(1, vout)], 9_000, fee), 0);
+    let low = |needed| Err(Refusal::FeeTooLow { needed });
+    // Three evictions leave a floor of 3, and a parent that pays 2.5.
+    let mut pool = Pool::new(4 * 1_700);
+    put(&mut pool, light(1, &[coin(1)], 9_000, 22_500));
+    put(&mut pool, light(2, &[coin(2)], 9_000, 90_000));
+    put(&mut pool, light(3, &[coin(3)], 9_000, 90_000));
+    put(&mut pool, light(4, &[coin(4)], 9_000, 18_000));
+    put(&mut pool, light(5, &[coin(5)], 9_000, 90_000));
+    pool.remove([id(2)]);
+    // 27,000 for itself, and the 4,500 that the parent lacks.
+    for fee in [0, 8_999, 20_000, 31_499] {
+        assert_eq!(ask(&pool, 0, fee), low(31_500));
+    }
+    assert_eq!(ask(&pool, 0, 31_500), Ok(()));
+
+    // The pair of parent and child pays 40,000 for 18,000. A second child joins them.
+    let mut pool = Pool::new(5 * 1_700);
+    put(&mut pool, light(1, &[coin(1)], 9_000, 15_000));
+    put(&mut pool, light(2, &[out(1, 0)], 9_000, 25_000));
+    put(&mut pool, light(3, &[coin(3)], 9_000, 90_000));
+    put(&mut pool, light(4, &[coin(4)], 9_000, 90_000));
+    put(&mut pool, light(5, &[coin(5)], 9_000, 19_900));
+    put(&mut pool, light(6, &[coin(6)], 9_000, 90_000));
+    pool.remove([id(3)]);
+    // 19,900 for 9,000 left: 2,212 and 1,000. The parent and the new one need 57,816 together.
+    assert_eq!(pool.floor(0), 3_212);
+    assert_eq!(ask(&pool, 1, 20_001), low(42_816));
+    assert_eq!(ask(&pool, 1, 42_815), low(42_816));
+    assert_eq!(ask(&pool, 1, 42_816), Ok(()));
+}
+
+/// A full pool refuses all that does not beat its worst chunk, so it must not ask for it.
+#[test]
+fn a_full_pool_wants_more_than_its_worst() {
+    // A payment with two outputs counts for 9,628, and each of these for 1,700.
+    let filled = |limit| {
+        let mut pool = Pool::new(limit);
+        for n in 0..10 {
+            put(&mut pool, light(n, &[coin(n)], 9_000, 90_000 + n));
+        }
+        pool
+    };
+    assert_eq!(filled(17_000 + 9_628).wanted(0), 1_000);
+    assert_eq!(filled(17_000 + 9_627).wanted(0), 10_001);
+    let mut pool = filled(17_000);
+    assert_eq!((pool.floor(0), pool.wanted(0)), (1_000, 10_001));
+    let new = |fee| light(99, &[coin(99)], 9_000, fee);
+    assert_eq!(pool.check(&new(90_000), 0), Err(Refusal::Full));
+    // The floor counts where it is higher.
+    assert_eq!(put(&mut pool, new(fee_at(10_001, 9_000))).evicted, [id(0)]);
+    assert_eq!((pool.floor(0), pool.wanted(0)), (11_000, 11_000));
+    assert_eq!(Pool::new(0).wanted(0), 1_000);
+}
+
+/// Section 6: a reorganization does not forget the raised rate and the ages, and the raised rate
+/// does not apply to what waited already.
+#[test]
+fn a_restart_keeps_the_floor_and_the_ages() {
+    let mut pool = Pool::new(3 * 1_700);
+    pool.add(light(1, &[coin(1)], 9_000, 45_000), 5).unwrap();
+    pool.add(light(2, &[out(1, 0)], 9_000, 9_000), 6).unwrap();
+    pool.add(light(3, &[coin(3)], 9_000, 90_000), 7).unwrap();
+    pool.add(light(4, &[coin(4)], 9_000, 90_000), 8).unwrap();
+    pool.add(light(5, &[coin(5)], 9_000, 90_000), 9).unwrap();
+    assert_eq!((pool.len(), pool.floor(9)), (3, 6_000));
+    let (mut new, old) = pool.restart();
+    assert!(new.is_empty() && new.memory() == 0);
+    assert_eq!((new.floor(9), new.floor(9 + 7_200)), (6_000, 4_500));
+    let times: Vec<_> = old.iter().map(|(p, since)| (p.txid, *since)).collect();
+    assert_eq!(times, [(id(3), 7), (id(4), 8), (id(5), 9)]);
+    // One of a lost block comes first, and pays less than the floor.
+    new.add_back(light(6, &[coin(6)], 9_000, 9_000), 20, 20)
+        .unwrap();
+    for (payment, since) in old {
+        new.add_back(payment, since, 20).unwrap();
+    }
+    assert_eq!(new.make_room(20), [id(6)], "the limit is the same");
+    assert_eq!(new.expire(8), [id(3)]);
+    assert_eq!(new.expire(9), [id(4)]);
+    // 3,000 less in 14,400 s is 2.3 less in the 11 s since the eviction.
+    assert_eq!(new.floor(20), 5_998);
 }
 
 /// Item T3, second half: the heaviest and cheapest descendants that someone else can attach to a
@@ -663,7 +838,7 @@ fn random_pools(mut rng: Rng) {
             compare(&pool, &waiting);
         }
         // Each came with a higher number than the ones before.
-        let order: Vec<_> = pool.into_payments().iter().map(|p| p.txid).collect();
+        let order: Vec<_> = arrivals(pool);
         assert_eq!(order, waiting.keys().copied().collect::<Vec<_>>());
     }
     println!("{replaced} replaced, {joined} joined clusters, {mined} mined, refused {refused:?}");
@@ -785,6 +960,187 @@ fn compare(pool: &Pool, waiting: &Waiting) {
     }
 }
 
+/// All chunks, the best first, found by growing sets from their parents.
+fn slow_chunks(waiting: &Waiting) -> Vec<(u64, u64, BTreeSet<Hash32>)> {
+    let sum = |set: &BTreeSet<Hash32>| {
+        let payments = || set.iter().map(|id| &waiting[id]);
+        let fee: u64 = payments().map(|p| p.fee).sum();
+        (fee, payments().map(|p| p.weight).sum::<u64>())
+    };
+    let mut chunks = Vec::new();
+    let mut left: BTreeSet<_> = waiting.keys().copied().collect();
+    while let Some(first) = left.first().copied() {
+        let mut members = cluster(waiting, first);
+        left.retain(|id| !members.contains(id));
+        while !members.is_empty() {
+            let mut sets = BTreeSet::from([BTreeSet::new()]);
+            let mut todo = vec![BTreeSet::new()];
+            while let Some(set) = todo.pop() {
+                for id in members.difference(&set) {
+                    let mut parents = parents(waiting, &waiting[id]);
+                    parents.retain(|parent| members.contains(parent));
+                    let mut more = set.clone();
+                    more.insert(*id);
+                    if parents.is_subset(&set) && sets.insert(more.clone()) {
+                        todo.push(more);
+                    }
+                }
+            }
+            sets.remove(&BTreeSet::new());
+            let best = sets.into_iter().reduce(|a, b| {
+                let order = cross(sum(&a), sum(&b));
+                let fewer = b.len().cmp(&a.len());
+                if order.then(fewer).is_ge() {
+                    a
+                } else {
+                    b
+                }
+            });
+            let best = best.unwrap();
+            members.retain(|id| !best.contains(id));
+            let (fee, weight) = sum(&best);
+            chunks.push((fee, weight, best));
+        }
+    }
+    chunks.sort_by(|a, b| cross((b.0, b.1), (a.0, a.1)));
+    chunks
+}
+
+/// Compares two rates, each a fee and a weight.
+fn cross(a: (u64, u64), b: (u64, u64)) -> std::cmp::Ordering {
+    (u128::from(a.0) * u128::from(b.1)).cmp(&(u128::from(b.0) * u128::from(a.1)))
+}
+
+fn counted(payment: &Payment) -> usize {
+    payment.bytes.len() + 300 * payment.spends.len() + 1_300
+}
+
+/// Random additions to pools that are full most of the time: which fee is too low and by how much,
+/// what is given up, and what that does to the floor.
+#[test]
+fn random_full_pools_agree_with_a_slow_model() {
+    std::thread::scope(|scope| {
+        for seed in 1..=4 {
+            scope.spawn(move || random_full_pools(Rng(0x2545_f491_4f6c_dd1d ^ seed)));
+        }
+    });
+}
+
+fn random_full_pools(mut rng: Rng) {
+    let (mut evicted, mut both, mut low, mut full, mut ties) = (0, 0, 0, 0, 0);
+    for _ in 0..200 {
+        let limit = 1_700 * (4 + rng.below(8) as usize);
+        let mut pool = Pool::new(limit);
+        let mut waiting = Waiting::new();
+        let mut now = 0;
+        // The rate after the last eviction, and its time.
+        let mut last = (1_000u64, 0);
+        for n in 0..40 {
+            let known: Vec<_> = waiting.keys().copied().collect();
+            let mut spends = BTreeMap::new();
+            for _ in 0..=rng.below(2) {
+                let coin = match rng.below(2) {
+                    0 if !known.is_empty() => OutPoint {
+                        txid: known[rng.below(known.len() as u64) as usize],
+                        vout: rng.below(3) as u32,
+                    },
+                    _ => coin(rng.below(12)),
+                };
+                spends.insert((coin.txid, coin.vout), coin);
+            }
+            let spends: Vec<_> = spends.into_values().collect();
+            let weight = 100 * (60 + rng.below(100));
+            // From just below the lowest rate, and in steps so fine that few are equal.
+            let mut new = light(n, &spends, weight, weight - 100 + rng.below(weight * 9));
+            new.bytes = vec![0; rng.below(2_500) as usize].into();
+
+            // Only whole halvings, whose rates need no straight line.
+            now += [0, 0, 0, FLOOR_HALF_LIFE][rng.below(4) as usize];
+            let raised = 1_000.max(last.0 >> ((now - last.1) / FLOOR_HALF_LIFE));
+            let direct = waiting
+                .values()
+                .filter(|p| p.spends.iter().any(|coin| new.spends.contains(coin)));
+            let gone = descendants(&waiting, direct.map(|p| p.txid).collect());
+            let mut after = waiting.clone();
+            after.retain(|id, _| !gone.contains(id));
+            after.insert(new.txid, new.clone());
+            if new.spends.iter().any(|c| gone.contains(&c.txid))
+                || cluster(&after, new.txid).len() > 8
+            {
+                assert!(pool.add(new, now).is_err());
+                continue;
+            }
+            // Whether `fee` reaches each of the rates.
+            let paid: u64 = gone.iter().map(|id| waiting[id].fee).sum();
+            let enough = |fee: u64| {
+                let mut after = after.clone();
+                after.get_mut(&new.txid).unwrap().fee = fee;
+                let own = cluster(&after, new.txid);
+                after.retain(|id, _| own.contains(id));
+                let chunks = slow_chunks(&after);
+                let chunk = chunks.iter().find(|c| c.2.contains(&new.txid)).unwrap();
+                fee >= weight
+                    && (gone.is_empty() || fee >= paid + weight)
+                    && cross((chunk.0, chunk.1), (raised, 1_000)).is_ge()
+            };
+            let got = pool.check(&new, now);
+            if !enough(new.fee) {
+                let Err(Refusal::FeeTooLow { needed }) = got else {
+                    panic!("{got:?}")
+                };
+                assert!(!enough(needed - 1) && enough(needed));
+                low += 1;
+                continue;
+            }
+            if !gone.is_empty() && got == Err(Refusal::WorseForMiners) {
+                // The other model covers this one.
+                continue;
+            }
+            let mut chunks = slow_chunks(&after);
+            let equal = |w: &[(u64, u64, _)]| cross((w[0].0, w[0].1), (w[1].0, w[1].1)).is_eq();
+            if chunks.windows(2).any(equal) {
+                ties += 1;
+                break;
+            }
+            let mut memory: usize = after.values().map(counted).sum();
+            let (mut out, mut top) = (BTreeSet::new(), None);
+            while memory > limit {
+                let worst = chunks.pop().unwrap();
+                memory -= worst.2.iter().map(|id| counted(&after[id])).sum::<usize>();
+                out.extend(worst.2);
+                top = Some((worst.0, worst.1));
+            }
+            if out.contains(&new.txid) {
+                assert_eq!(got, Err(Refusal::Full));
+                assert_eq!(pool.add(new, now), Err(Refusal::Full));
+                full += 1;
+                continue;
+            }
+            assert_eq!(got, Ok(()));
+            let left = pool.add(new, now).unwrap();
+            assert_eq!(left.replaced.into_iter().collect::<BTreeSet<_>>(), gone);
+            assert_eq!(left.evicted.into_iter().collect::<BTreeSet<_>>(), out);
+            if let Some((fee, weight)) = top {
+                last = (raised.max((fee * 1_000).div_ceil(weight) + 1_000), now);
+                evicted += 1;
+                both += usize::from(!gone.is_empty());
+            }
+            after.retain(|id, _| !out.contains(id));
+            waiting = after;
+            assert_eq!(
+                (pool.memory(), pool.floor(now)),
+                (memory, if top.is_some() { last.0 } else { raised })
+            );
+            let held: Vec<_> = pool.chunks().map(|c| (c.fee, c.weight)).collect();
+            assert_eq!(held, chunks.iter().map(|c| (c.0, c.1)).collect::<Vec<_>>());
+        }
+    }
+    println!(
+        "{evicted} evictions, {both} with a replacement, {low} too low, {full} full, {ties} ties"
+    );
+    assert!(evicted > 100 && both > 10 && low > 100 && full > 10 && ties < 10);
+}
+
 /// A user sees these, so the numbers in them must be the limits.
 #[test]
 fn refusals_name_the_limits() {
@@ -803,4 +1159,62 @@ fn fees_round_up() {
     assert_eq!(fee_at(1_001, 1_000), 1_001);
     assert_eq!(fee_at(1_001, 8_970), 8_979);
     assert_eq!(fee_at(u64::MAX, u64::MAX), u64::MAX);
+}
+
+/// Section 6: what comes back pays for what it replaces, like any other. Between leaving and coming
+/// back, its sender may have paid somebody else with the same coin.
+#[test]
+fn what_comes_back_does_not_replace_for_nothing() {
+    let mut pool = pool();
+    put(&mut pool, light(1, &[coin(1)], 9_000, 45_000));
+    let back = |fee| light(2, &[coin(1)], 9_000, fee);
+    let low = Refusal::FeeTooLow { needed: 54_000 };
+    assert_eq!(pool.add_back(back(53_999), 0, 0), Err(low));
+    // Enough in total, and less for its weight.
+    let heavy = light(2, &[coin(1)], 20_000, 65_000);
+    assert_eq!(pool.add_back(heavy, 0, 0), Err(Refusal::WorseForMiners));
+    assert_eq!(pool.add_back(back(54_000), 0, 0).unwrap().replaced, [id(1)]);
+}
+
+/// The rate to ask for falls with the floor.
+#[test]
+fn the_wanted_rate_falls_with_the_floor() {
+    let mut pool = Pool::new(2 * 1_700);
+    put(&mut pool, light(1, &[coin(1)], 9_000, 90_000));
+    put(&mut pool, light(2, &[coin(2)], 9_000, 108_000));
+    put(&mut pool, light(3, &[coin(3)], 9_000, 126_000));
+    // 10,000 given up. The worst that is left pays 12,000.
+    assert_eq!((pool.floor(0), pool.wanted(0)), (11_000, 12_001));
+    pool.confirm([(id(2), &[][..]), (id(3), &[][..])]);
+    assert_eq!(pool.wanted(0), 11_000);
+    assert_eq!(pool.wanted(FLOOR_HALF_LIFE), 5_500);
+}
+
+/// Section 6: in a full pool a cheap parent waits for the child that pays for it, and only then
+/// the worst chunks go.
+#[test]
+fn a_pair_comes_back_into_a_full_pool() {
+    let mut pool = Pool::new(6 * 1_700);
+    put(&mut pool, light(1, &[coin(1)], 9_000, 9_000));
+    for n in 2..=5 {
+        put(&mut pool, light(n, &[coin(n)], 9_000, 9_000 * n));
+    }
+    put(&mut pool, light(6, &[out(1, 0)], 9_000, 171_000));
+    let (mut pool, old) = pool.restart();
+    for n in 7..=8 {
+        let lost = light(n, &[coin(n)], 9_000, 54_000);
+        pool.add_back(lost, 0, 0).unwrap();
+    }
+    for (payment, since) in old {
+        let left = pool.add_back(payment, since, 0).unwrap();
+        assert_eq!(left, Left::default());
+    }
+    assert_eq!((pool.len(), pool.memory()), (8, 8 * 1_700));
+    // The pair pays 10, the two from the lost block 6, and the others 2 to 5.
+    assert_eq!(pool.make_room(0), [id(2), id(3)]);
+    assert_eq!((pool.len(), pool.memory()), (6, 6 * 1_700));
+    // The best of the two paid 3.
+    assert_eq!(pool.floor(0), 4_000);
+    assert!(pool.make_room(9).is_empty());
+    assert_eq!(pool.floor(0), 4_000);
 }

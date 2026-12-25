@@ -26,6 +26,9 @@ use std::path::PathBuf;
 /// Midnight on 2026-12-24. The chain's clock stands still, and block times follow the median.
 pub const NOW: u64 = 1_798_070_400;
 
+/// Enough for a payment of up to two inputs and three outputs at the lowest rate.
+pub const FEE: u64 = 20_000;
+
 pub struct TestNode<R = Rules<Spending>> {
     node: Node<DirFs, MemoryIndex, R>,
     dir: PathBuf,
