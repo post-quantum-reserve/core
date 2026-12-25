@@ -1448,6 +1448,75 @@ fn a_stored_snapshot_counts_with_the_clock_it_was_synced_with() {
     }
 }
 
+/// The same, read as the app reads it. Two kinds of stored snapshot read as
+/// never synced for a check, but they still prove their time.
+#[test]
+fn a_stored_snapshot_too_old_for_a_check_still_proves_its_time() {
+    let back = NOW - 2 * DAY;
+    let (app, _) = enrolled();
+    let tag = aegis_jni::codec::account_tag(app.enroll.as_ref().unwrap());
+    let json = |window: u32, unconfirmed: bool| {
+        let mut v = serde_json::json!({
+            "tip": 200, "mtp": NOW - 3600, "synced_at": NOW,
+            "highest_used": {"external": 1, "internal": null}, "used": [R0.1, R1.1],
+            "utxos": [], "confirmations": [], "txs": [], "spends": [],
+            "origin": {"account": tag, "window": {"external": window, "internal": window}},
+        });
+        if unconfirmed {
+            v["unconfirmed"] = serde_json::json!([]);
+        }
+        v.to_string()
+    };
+    for (what, raw) in [("by an older build", json(20, false)), ("for a narrower window", json(5, true))] {
+        let (mut app, mut m) = enrolled();
+        let c = app.chain(&raw, back).unwrap();
+        assert_eq!(c.chain.synced_at, 0, "{what}: no check may use it");
+        assert_eq!(app.observe_chain(&mut m, &c, back)["result"], "ok");
+        assert_eq!(app.latest_seen, NOW - 3600, "{what}");
+        for r in date_records(&mut app, &mut m, back, back - 3600) {
+            assert_eq!(r["error"], "ClockBehind", "{what}: {r}");
+        }
+    }
+}
+
+/// A clock moved ahead after the sync proves nothing: with blocks from the
+/// future it would shut the owner out until then.
+#[test]
+fn a_clock_moved_ahead_after_the_sync_proves_no_later_time() {
+    let (mut app, mut m) = enrolled();
+    let mut c = chain(NOW);
+    c.chain.mtp = NOW + 30 * DAY;
+    assert_eq!(app.observe_chain(&mut m, &c, NOW + 20 * DAY)["result"], "ok");
+    assert_eq!(app.latest_seen, NOW);
+}
+
+/// A payment that has to wait is the one a date in the past would let through.
+#[test]
+fn a_hold_cannot_start_before_the_latest_time_seen() {
+    let (mut app, mut m) = enrolled();
+    assert_eq!(app.add_payee(&mut m, "Bob", BOB, Method::Scanned, DAY, NOW, NOW - 3600, UNUSED)["result"], "ok");
+    assert_eq!(app.observe_chain(&mut m, &chain(NOW), NOW)["result"], "ok");
+    let (psbt, _) = wallet_psbt(BOB_SCRIPT, 50_000, 162);
+    let back = NOW - 2 * DAY;
+    let r = app.confirm(&mut m, &psbt, &chain(back), back, None);
+    assert_eq!(r["error"], "ClockBehind", "{r}");
+    assert!(app.state.approvals.is_empty());
+    assert_eq!(app.confirm(&mut m, &psbt, &chain(NOW), NOW, None)["result"], "held");
+}
+
+#[test]
+fn a_pending_change_cannot_be_replaced_by_a_backdated_one() {
+    let (mut app, mut m) = enrolled();
+    let then = NOW - 2 * DAY;
+    let rate = |v: u32| parse_setting(&format!(r#"{{"kind": "fee_rate_cap", "value": {v}}}"#)).unwrap();
+    assert_eq!(app.set_rule(&mut m, rate(80), then, then)["result"], "ok");
+    // The clock is right again, and the first change is not yet confirmed due.
+    assert_eq!(app.observe_chain(&mut m, &chain(then + 7200), then + 7200)["result"], "ok");
+    let r = app.set_rule(&mut m, rate(90), then, then);
+    assert_eq!(r["error"], "ClockBehind", "{r}");
+    assert!(app.state.pending[0].1 == rate(80));
+}
+
 #[test]
 fn the_latest_time_seen_outlives_a_change_of_account() {
     let (mut app, mut m) = enrolled();
@@ -1520,6 +1589,12 @@ fn the_latest_time_seen_is_written_once_and_read_strictly() {
     m.fail = true;
     assert_eq!(app.observe_chain(&mut m, &chain(NOW), NOW)["result"], "error");
     assert_eq!(app.latest_seen, 0);
+    m.fail = false;
+    // Nor does it lose the time recorded before it.
+    assert_eq!(app.observe_chain(&mut m, &chain(NOW - DAY), NOW - DAY)["result"], "ok");
+    m.fail = true;
+    assert_eq!(app.observe_chain(&mut m, &chain(NOW), NOW)["result"], "error");
+    assert_eq!(app.latest_seen, NOW - DAY - 3600);
     m.fail = false;
     assert_eq!(app.observe_chain(&mut m, &chain(NOW), NOW)["result"], "ok");
     let writes = m.writes.len();

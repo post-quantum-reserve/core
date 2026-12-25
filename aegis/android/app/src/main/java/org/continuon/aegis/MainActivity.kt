@@ -257,7 +257,10 @@ class MainActivity : Activity() {
     /** Why a record was not saved. A refusal over the date (§3.1) says what to
      * do about it, which is too long for a toast. */
     private fun notSaved(r: JSONObject, fallback: String = "Refused.") =
-        if (r.optString("error") == "ClockBehind") (shown ?: this).dialog("Check the date and the server", errorText(r))
+        if (r.optString("error") == "ClockBehind") (shown ?: this).dialog(
+            "Check the date and the server",
+            errorText(r) + "\n\nThe recorded time in this phone's time zone: " + Ui.date(r.getLong("latest_seen")) + ".",
+        )
         else toast(errorText(r, fallback))
 
     private fun fatal(msg: String): Unit = page {

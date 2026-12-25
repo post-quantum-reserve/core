@@ -229,6 +229,7 @@ fn state_err(e: StateError<SaveError>, n: Network) -> Value {
             "result": "error",
             "error": "ClockBehind",
             "message": describe::clock_behind(seen),
+            "latest_seen": seen,
         }),
         StateError::Store(SaveError::Sink(e)) => json!({"result": "error", "error": format!("Not saved: {e:?}")}),
         StateError::TooEarly { release_at } => {
@@ -808,10 +809,9 @@ impl App {
             return json!({"result": "ok"});
         }
         let seen = self.latest_seen;
-        // The phone clock of the sync counts, not only today's: the snapshot
-        // may be an older one that was not recorded, with the clock set back since.
-        let clock = now.max(chain.chain.synced_at);
-        self.latest_seen = seen.max(clock.min(chain.chain.mtp));
+        // The phone clock of the sync counts, not today's: the snapshot may be
+        // an older one that was not recorded, with the clock moved since.
+        self.latest_seen = seen.max(chain.clock.min(chain.chain.mtp));
         let r = self.observe(sink, chain, now, self.latest_seen > seen);
         if let Err(e) = r {
             self.latest_seen = seen;

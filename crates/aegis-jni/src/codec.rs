@@ -933,6 +933,10 @@ pub fn ledger_decode(b: &[u8]) -> R<Ledger> {
 #[derive(Clone, Debug)]
 pub struct ChainInput {
     pub chain: ChainState,
+    /// The phone clock at the sync, as stored. `chain.synced_at` reads as 0 in
+    /// a snapshot no check may use; this still says when it was made, for the
+    /// time it proves (§3.1).
+    pub clock: u64,
     /// Spends of the owner's coins the chain source saw: (outpoint, spending
     /// txid, confirmations). They void or settle approvals (§5.2, §5.3).
     pub spends: Vec<(OutPoint, Txid, u64)>,
@@ -1186,6 +1190,7 @@ fn chain_value(v: &Value) -> R<ChainInput> {
     let o = obj(v, "chain")?;
     let hu = obj(field(o, "highest_used")?, "highest_used")?;
     let c = ChainInput {
+        clock: u64_of(o, "synced_at")?,
         chain: ChainState {
             tip: u64_of(o, "tip")?,
             synced_at: u64_of(o, "synced_at")?,

@@ -91,6 +91,7 @@ impl core::marker::StructuralPartialEq for aegis_jni::codec::BriefLine
 pub struct aegis_jni::codec::ChainInput
 pub aegis_jni::codec::ChainInput::block: core::option::Option<([u8; 32], u64)>
 pub aegis_jni::codec::ChainInput::chain: aegis_check::rules::ChainState
+pub aegis_jni::codec::ChainInput::clock: u64
 pub aegis_jni::codec::ChainInput::highest_used: aegis_check::rules::PerChain<core::option::Option<u32>>
 pub aegis_jni::codec::ChainInput::spends: alloc::vec::Vec<(aegis_check::rules::OutPoint, aegis_check::rules::Txid, u64)>
 pub aegis_jni::codec::ChainInput::txs: alloc::vec::Vec<aegis_check::tx::Tx>
