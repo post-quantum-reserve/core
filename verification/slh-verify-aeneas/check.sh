@@ -24,6 +24,8 @@ echo "=== Translating slh-verify ==="
   cd "$here/../../crates/slh-verify"
   CARGO_TARGET_DIR="$tmp/target" charon cargo --preset=aeneas \
     --start-from slh_verify::verify \
+    --start-from slh_verify::hashes::verify_sha2_128s \
+    --start-from slh_verify::hashes::verify_shake_128s \
     --dest-file "$tmp/generated.llbc" -- --locked
 )
 aeneas -backend lean "$tmp/generated.llbc" -dest "$tmp/out"
