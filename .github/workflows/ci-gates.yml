@@ -299,6 +299,35 @@ jobs:
             echo "No core-types changes in PR diff; skipping."
           fi
 
+  g3f-random-blocks:
+    # Hand-picked test blocks kept missing whole kinds of mistake (#618). Lean makes random blocks
+    # and block trees and decides about each one, and the Rust rules and the node must agree.
+    name: "G3f: Random Blocks, Lean against Rust"
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    concurrency:
+      group: g3f-random-blocks-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Install elan
+        run: |
+          set -euo pipefail
+          curl https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -sSf | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+      - name: Compare the blocks of seed 1
+        run: scripts/random_blocks.sh 1
+
+      # New blocks in every run. The log names the seed, and the script repeats it anywhere.
+      - name: Compare the blocks of a new seed
+        run: scripts/random_blocks.sh "$GITHUB_RUN_ID"
+
   g2-lean4-axioms:
     name: "G2: Lean 4 Build & Standard Axioms"
     runs-on: ubuntu-latest

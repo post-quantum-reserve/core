@@ -6,8 +6,9 @@
   "rule": "Every comparison, window or cast in consensus or payment rules gets vectors at n-1, n and n+1 plus the zero or empty case, with expected values worked by hand or from the spec, so that flipping < and <= or max and min fails a test.",
   "checks": [
     ".github/workflows/ci-gates.yml",
-    ".config/mutants.toml"
+    ".config/mutants.toml",
+    "scripts/random_blocks.sh"
   ],
   "coverage": "one",
-  "gap": "Only crates/core-types runs boundary mutants (G3c filters cargo-mutants --in-diff to crates/core-types/**/*.rs). Other Rust code (crates/crypto-diff, where #135's ctx.len() as u8 bug was, aegis/payments/pilot, a future crates/node) and the Python and Lean checkers (aegis/, scripts/) have no mutation or boundary-vector gate, which is where #135, #239, #240 and #241 found this class."
+  "gap": "G3f compares random blocks, many of them right at a limit, between the compiled Lean rules and the Rust block, spending and node rules (#618), but only for those rules. Only crates/core-types runs boundary mutants (G3c filters cargo-mutants --in-diff to crates/core-types/**/*.rs). Other Rust code (crates/crypto-diff, where #135's ctx.len() as u8 bug was, aegis/payments/pilot, a future crates/node) and the Python and Lean checkers (aegis/, scripts/) have no mutation or boundary-vector gate, which is where #135, #239, #240 and #241 found this class."
 }

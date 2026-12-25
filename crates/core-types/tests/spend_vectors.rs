@@ -1,5 +1,6 @@
 //! Replays `vectors/spend_vectors.json`, which `lean/consensus-rules/ExportSpendVectors.lean`
-//! computes from `SpendSpec.lean`, against `core_types::spend`.
+//! computes from `SpendSpec.lean`, against `core_types::spend`. The ignored test replays random
+//! blocks from the same rules.
 //!
 //! The rows use the toy hash and toy signature of `SpendVectors.lean`, so they test the rules
 //! and never the primitives.
@@ -335,4 +336,120 @@ fn one_transaction() {
     assert_eq!(run(900, &spend), Ok(0));
     assert_eq!(run(899, &spend), invalid(SpendError::RelativeLock));
     assert_eq!(run(900, &coinbase), invalid(SpendError::ExtraCoinbase));
+}
+
+/// Hex parts joined by dots, where `<hex>*<n>` repeats a part `n` times.
+fn hex(text: &str) -> Vec<u8> {
+    let mut out = Vec::new();
+    for part in text.split('.') {
+        let (hex, times) = part.split_once('*').unwrap_or((part, "1"));
+        assert_eq!(hex.len() % 2, 0, "odd hex length");
+        let byte = |i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap();
+        let part: Vec<u8> = (0..hex.len()).step_by(2).map(byte).collect();
+        out.extend(part.repeat(times.parse().unwrap()));
+    }
+    out
+}
+
+/// The items of a list of the Lean file, where `-` is an empty one.
+fn items(text: &str) -> impl Iterator<Item = Vec<u8>> + '_ {
+    text.split(',').filter(|item| *item != "-").map(hex)
+}
+
+/// Coins as `coinBytes` of the Lean file writes them.
+fn random_coins(text: &str) -> Utxo {
+    let mut set = Utxo::new();
+    for item in items(text) {
+        let number = |from: usize| u64::from_le_bytes(item[from..from + 8].try_into().unwrap());
+        let prevout = OutPoint::decode(&item[..36]).unwrap();
+        let entry = UtxoEntry {
+            output: Spendable::decode(&item[36..76]).unwrap(),
+            create_height: number(76),
+            is_coinbase: item[84] == 1,
+        };
+        assert_eq!(item.len(), 85);
+        assert_eq!(
+            set.insert(prevout, entry),
+            None,
+            "an OutPoint is listed twice"
+        );
+    }
+    set
+}
+
+/// `weakHash` of the Lean file, which has four values.
+fn weak_hash(tag: u8, data: &[u8]) -> Hash32 {
+    [toy_hash(tag, data)[4] & 3; 32]
+}
+
+/// Checks one line of `random-blocks spend` and returns the error of an invalid block.
+fn check_random_block(line: &str) -> Option<SpendError> {
+    let fields: Vec<_> = line.split(' ').collect();
+    let ["spend", _, hash, height, verdict, coins, txs, next] = fields[..] else {
+        panic!("not a line of random-blocks");
+    };
+    let env = Env {
+        hash: if hash == "weak" { weak_hash } else { toy_hash },
+        verify: toy_verify,
+        genesis_id: [0x99; 32],
+    };
+    let txs: Vec<_> = items(txs)
+        .map(|tx| Transaction::decode(&tx).unwrap())
+        .collect();
+    let height = height.parse().unwrap();
+    let got = connect_block(&env, height, &random_coins(coins), &txs);
+    assert_eq!(got.is_ok(), verdict == "valid", "Rust says {got:?}");
+    if let Ok(coins) = &got {
+        assert_eq!(*coins, random_coins(next), "the coins after the block");
+    }
+    got.err()
+}
+
+/// Replays blocks of `lean/consensus-rules/RandomBlocks.lean` (#618).
+#[test]
+#[ignore = "needs blocks from Lean: scripts/random_blocks.sh"]
+fn random_blocks_match_lean() {
+    let path = std::env::var("RANDOM_SPENDS").expect("RANDOM_SPENDS names the file to replay");
+    let text = std::fs::read_to_string(path).unwrap();
+    let (seed, blocks) = text.split_once('\n').unwrap();
+    assert!(seed.starts_with("seed "), "{seed}");
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    for (line, block) in (2..).zip(blocks.lines()) {
+        let answer = std::panic::catch_unwind(|| check_random_block(block));
+        let answer = answer.unwrap_or_else(|_| {
+            panic!("Lean and Rust differ: {seed}, line {line}:\n{block}");
+        });
+        *seen.entry(format!("{answer:?}")).or_default() += 1;
+    }
+    println!("{seed}: {seen:?}");
+    // A generator that stopped breaking one of the rules would prove nothing about it. The only
+    // error left out cannot happen: a decoded spend has one witness for each input.
+    use SpendError::*;
+    for error in [
+        MissingCoinbase,
+        ExtraCoinbase,
+        GenesisHeight,
+        CoinbaseHeightMismatch,
+        CoinbaseAboveLimit,
+        DuplicateInput,
+        MissingInput,
+        TooManyBurns,
+        SupplyCapExceeded,
+        OutputsExceedInputs,
+        AbsoluteLock,
+        RelativeLock,
+        ImmatureCoinbase,
+        KeyMismatch,
+        InvalidSignature,
+        OutPointExists,
+    ] {
+        assert!(
+            seen.contains_key(&format!("{:?}", Some(error))),
+            "no block breaks {error:?}"
+        );
+    }
+    assert!(
+        seen["None"] * 5 > blocks.lines().count(),
+        "too few valid blocks"
+    );
 }

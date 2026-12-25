@@ -29,3 +29,7 @@ lean_exe «export-weight-vectors» where
 @[default_target]
 lean_exe «export-spend-vectors» where
   root := `ExportSpendVectors
+
+@[default_target]
+lean_exe «random-blocks» where
+  root := `RandomBlocks
