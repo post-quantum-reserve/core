@@ -25,7 +25,7 @@ Read [`RulesAeneas/RustSpec.lean`](./RulesAeneas/RustSpec.lean) for exactly what
 - `check.sh` first refuses what could make the job prove something else, because none of these files is locked:
   - Code that depends on who compiles it: a `.cargo` folder or toolchain file that would apply to the crate, and in `core-types` anything but the library (a program, a build script, a dependency, `package.metadata`), a source file outside `src`, `env!`, `option_env!`, `debug_assert!`, and every `cfg` except `#[cfg(test)]` and `#[cfg(kani)]`. It also refuses `unsafe` and `#[no_mangle]`, because a function named `bcmp` would replace the comparison of arrays in the finished program.
   - Words in a proof file that run code while it is built, such as `run_cmd`, `#eval`, `initialize` and `elab`. Such code could also change the tools or the build output. This is a list of words, not a sandbox, so reviewers should still ask why a proof needs a new `macro`.
-  - A locked file that imports an unlocked one other than `Generated.lean`, an imported name with other characters than letters, digits and `_`, and file names that `leanchecker` cannot tell apart.
+  - A locked file that imports an unlocked one other than `Generated.lean`, an imported name with other characters than letters, digits and `_`, and names of Lean files, here and under `lean/`, that do not belong to one module.
   - A symbolic link in `crates/core-types`, `lean/` or this folder, because the job is skipped when only the target of a link changes.
 
   [`test_rules_aeneas_check.py`](../../scripts/test_rules_aeneas_check.py) plants each of these and expects a refusal.

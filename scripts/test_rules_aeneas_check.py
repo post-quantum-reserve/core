@@ -208,12 +208,16 @@ class Check(unittest.TestCase):
                      "import Unused.1\n", "import Unused..X\n", "import Unused.'a\n",
                      "import Unusedλ\n", "import Unused.«A»\n", "prelude import Unused\n"]:
             self.refused_at_the_top(proofs, code, "may not run code")
-        for name in ["Unused™", "«Unused.A»", "«../Unused»", "Unused'"]:
+        # Lean prints a name that ends in _hyg or _inaccessible without its quotes.
+        for name in ["Unused™", "«Unused.A»", "«../Unused»", "Unused'", "Unused.«..».A._hyg",
+                     "Unused.«».A._hyg", "«../Unused»._hyg", "Unused.«..».A._inaccessible"]:
             self.refused_at_the_top(proofs, f"import {name}\n", "in the name of the import")
 
     def test_every_module_can_be_checked_again_by_its_name(self) -> None:
         self.write(f"{PACKAGE}/RulesAeneas/A/B.lean", "")
         self.refused(f"{PACKAGE}/RulesAeneas/A.B.lean", "", "use only letters")
+        # Lean calls this one A.B._hyg, which is also the name of A/B/_hyg.lean.
+        self.refused("lean/wire-codec/A.B/_hyg.lean", "", "use only letters")
 
     def test_a_locked_file_imports_only_locked_files(self) -> None:
         spec = f"{PACKAGE}/RulesAeneas/RustSpec.lean"

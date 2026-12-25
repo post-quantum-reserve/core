@@ -66,11 +66,14 @@ if extra:
 runs_code = re.compile(r"(?<!`)#eval|\[\s*(?:builtin_)?init\b|\b(?:Lean|IO|unsafe|extern|implemented_by"
                        r"|native_decide|(?:builtin_)?initialize|d?simproc\w*|elab|elab_rules|\w+_elab"
                        r"|run_(?:cmd|elab|meta|tac|conv))\b")
-folders = [here, *(root / "lean").iterdir()]
-# In a file named A.B.lean the dot is part of the name, and leanchecker would check A/B.lean instead.
-for path in (here / "RulesAeneas").rglob("*.lean"):
-    if not re.fullmatch(r"(\w+/)*\w+\.lean", str(path.relative_to(here)), re.ASCII):
-        refuse(f"use only letters, digits and _ in the name of {path}")
+folders = [here, *filter(Path.is_dir, (root / "lean").iterdir())]
+# A module name must belong to one file. leanchecker takes A.B.lean for A/B.lean, and Lean prints some
+# names without quotes, so A.B/_hyg.lean and A/B/_hyg.lean are both A.B._hyg. So allow no such dots.
+for folder in folders:
+    for path in folder.rglob("*.lean"):
+        name = path.relative_to(folder)
+        if ".lake" not in name.parts and not re.fullmatch(r"(\w+/)*\w+\.lean", str(name), re.ASCII):
+            refuse(f"use only letters, digits and _ in the name of {path}")
 
 # Generated.lean is not locked. It is compared with a new translation before anything is built.
 generated = here / "RulesAeneas" / "Generated.lean"
@@ -99,7 +102,7 @@ while todo:
     now, todo = sorted(todo), set()
     for path, names in imports(now):
         for name in names:
-            if not re.fullmatch(r"[\w.]+", name, re.ASCII):
+            if not re.fullmatch(r"\w+(\.\w+)*", name, re.ASCII):
                 refuse(f"{path}: use only letters, digits and _ in the name of the import {name}")
             for file in (f / (name.replace(".", "/") + ".lean") for f in folders):
                 if file.is_file():
