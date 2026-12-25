@@ -1714,6 +1714,44 @@ mod tests {
         assert!(gets(enough));
     }
 
+    /// G25: nothing counts if the store lacks the block, or cannot read it before or while it is
+    /// sent.
+    #[test]
+    fn a_failed_read_does_not_count() {
+        type Size = fn() -> Result<Option<u32>, StoreError>;
+        struct Failing(Size);
+        impl Blocks for Failing {
+            fn add(&self, _: &Hash32, _: &[u8]) -> Result<Outcome, StoreError> {
+                Err(StoreError::NeedsReopen)
+            }
+            fn size(&self, _: &Hash32) -> Result<Option<u32>, StoreError> {
+                (self.0)()
+            }
+            fn read_part(&self, _: &Hash32, _: u64, _: &mut [u8]) -> Result<(), StoreError> {
+                Err(StoreError::NeedsReopen)
+            }
+        }
+        let sizes: [(&str, Size); 3] = [
+            ("lacks", || Ok(None)),
+            ("before", || Err(StoreError::NeedsReopen)),
+            ("while", || Ok(Some(200))),
+        ];
+        for (name, size) in sizes {
+            let mut joined = with_one_block(name);
+            joined.storage.as_mut().unwrap().blocks = Arc::new(Failing(size));
+            let genesis = joined.chains().headers.tree().genesis().id;
+            let id = PeerId(1);
+            lock(&joined.served).connected(id, Ipv4Addr::new(20, 0, 0, 1).into());
+            for _ in 0..3 {
+                drop(joined.answer(id, &Wanted::Block(genesis)));
+            }
+            let mut most = joined.charge(id, served::SHARED_FROM - 1, None).unwrap();
+            most.sent = served::SHARED_FROM - 1;
+            drop(most);
+            assert!(joined.charge(id, 1, None).is_some(), "{name}");
+        }
+    }
+
     /// G25: a peer that has had enough gets no more blocks. Asking for anything else ends its
     /// connection.
     #[test]
