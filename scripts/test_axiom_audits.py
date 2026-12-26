@@ -121,7 +121,9 @@ class AxiomAuditTests(unittest.TestCase):
 
     def test_verification_packages(self) -> None:
         """These need Mathlib, so audit a stand-in."""
-        packages = sorted({path.parent for path in ROOT.glob("verification/*/lakefile.*")})
+        # Axioms.lean of rules-aeneas reads no proof. test_rules_aeneas_check.py plants one for its check.sh.
+        packages = sorted({path.parent for path in ROOT.glob("verification/*/lakefile.*")}
+                          - {ROOT / "verification/rules-aeneas"})
         self.assertTrue(packages)
         for package in packages:
             with self.subTest(package=package.name):

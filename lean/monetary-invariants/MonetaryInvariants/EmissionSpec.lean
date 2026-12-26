@@ -9,9 +9,10 @@ Scope:
 
 * All arithmetic is unbounded `Nat`. `IntermediateWidthStmt` gives the widths a
   `u128` implementation needs for every `u64` height. It does not prove that
-  `crates/core-types/src/emission.rs` computes these functions. CI compares the
-  two on the §5 anchors, and the Rust tests apply the `QuotientCheckStmt`
-  inequality at further heights. Both are samples.
+  `crates/core-types/src/emission.rs` computes these functions:
+  `verification/rules-aeneas` does, for the Lean translation of that file. CI
+  also compares the two on the §5 anchors, and the Rust tests apply the
+  `QuotientCheckStmt` inequality at further heights. Both are samples.
 * Coinbase rules (`coinbase ≤ subsidy + fees`) belong to `SpendSpec` (#114).
 
 This file imports nothing, so another package can state rules over

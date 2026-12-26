@@ -1,4 +1,4 @@
-import RulesAeneas.Statements
+import RulesAeneas.RustSpec
 
 /-!
 Arithmetic about the limbs of a `U256`, shared by the proofs about `u256.rs`.

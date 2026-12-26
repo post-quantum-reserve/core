@@ -1,4 +1,4 @@
-import RulesAeneas.Statements
+import RulesAeneas.RustSpec
 
 /-! Rust bytes as the bytes of the locked specifications. -/
 

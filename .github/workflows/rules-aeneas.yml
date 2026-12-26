@@ -1,0 +1,101 @@
+name: Rule code proofs
+# Translates the Rust rule code to Lean again and checks the proofs that it matches the locked specs
+# (verification/rules-aeneas/README.md). It reports on every pull request and merge queue entry, so
+# that it can be a required check. When no input of the proofs changed it finishes in seconds.
+# Otherwise it takes about 20 minutes, because Mathlib and Aeneas are compiled here, never downloaded
+# or cached.
+on:
+  pull_request:
+    branches: [main]
+  merge_group:
+    types: [checks_requested]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rules-aeneas-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  prove:
+    name: Rule Code Proofs
+    # On ubuntu-24.04, AppArmor does not let bubblewrap make the sandbox for the proofs.
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      # macOS and Windows take some names for the same file: names that differ only in case, a.rs. and a.rs, or
+      # the short name EMISSI~1.RS. Users there could then build another file than the one that is proved here,
+      # or one that nothing uses on Linux, such as Build.rs. This always runs and covers the whole repository,
+      # because crates/Core-Types/src/emission.rs can replace the file in crates/core-types too.
+      - name: Refuse names that are another file on macOS or Windows
+        id: names
+        run: |
+          set -euo pipefail
+          git ls-files -z > "$RUNNER_TEMP/names"
+          python3 -I - "$RUNNER_TEMP/names" <<'PY'
+          import re, sys
+          from pathlib import Path
+
+          # Cargo and Git look for these, so there they work in any spelling.
+          special = {n.lower(): n for n in (".cargo", ".gitattributes", "build.rs", "Cargo.toml", "Cargo.lock",
+                                            "rust-toolchain", "rust-toolchain.toml")}
+          seen = {}
+          for path in Path(sys.argv[1]).read_text("utf-8", "replace").split("\0")[:-1]:
+              for end in re.finditer(r"/|$", path):
+                  part = path[:end.start()]
+                  name = part.rpartition("/")[2]
+                  if not re.fullmatch(r"[\w.@+-]*[\w@+-]", name, re.ASCII):
+                      sys.exit(f"error: {part!r} has a character other than letters, digits and _ . @ + -, or a dot at the end")
+                  if name != (meant := special.get(name.lower(), name)):
+                      sys.exit(f"error: on macOS and Windows, {part} works like {meant}")
+                  if (other := seen.setdefault(part.lower(), part)) != part:
+                      sys.exit(f"error: on macOS and Windows, {part} and {other} are the same")
+          PY
+
+      - name: Skip when no input of the proofs changed
+        id: inputs
+        run: |
+          set -euo pipefail
+          # HEAD is the pull request merged into main, or the one commit of a queue entry. Its first
+          # parent is what it lands on. If the comparison itself fails, the proofs run.
+          if [ "$GITHUB_EVENT_NAME" != workflow_dispatch ] && git diff --quiet --ignore-submodules=none HEAD^1 HEAD -- \
+            crates/core-types lean verification Cargo.toml Cargo.lock crates/Cargo.toml \
+            ':(glob)**/.cargo' ':(glob)**/.cargo/**' ':(glob)**/rust-toolchain*' \
+            ':(glob)**/.gitattributes' .github/workflows/rules-aeneas.yml \
+            scripts/release-toolchain.env scripts/repro_build.sh scripts/test_rules_aeneas_check.py
+          then
+            echo "::notice::No input of the rule code proofs changed, so they were not run again."
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install the pinned tools
+        if: steps.inputs.outputs.changed != 'false'
+        run: |
+          set -euo pipefail
+          command -v bwrap || { sudo apt-get update -q && sudo apt-get install -y -q bubblewrap; }
+          bwrap --unshare-all --ro-bind / / true
+          bash verification/rules-aeneas/install.sh "$RUNNER_TEMP/tools"
+
+      - name: Translate, compare and build the proofs
+        if: steps.inputs.outputs.changed != 'false'
+        run: |
+          set -euo pipefail
+          # Compile from source only: drop any checked-in build output.
+          find lean verification \( -name .lake -o -name '*.olean' \) -prune -exec rm -rf {} +
+          PATH="$RUNNER_TEMP/tools/bin:$PATH" bash verification/rules-aeneas/check.sh
+
+      # The docs job of ci-gates.yml runs these too, but without Lean. They are not locked, so they
+      # run last: nothing that they do can change what was checked above.
+      - name: Test check.sh with the real tools
+        if: steps.inputs.outputs.changed != 'false'
+        run: PATH="$RUNNER_TEMP/tools/bin:$PATH" python3 -I scripts/test_rules_aeneas_check.py -v
