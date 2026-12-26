@@ -7,6 +7,9 @@ import org.json.JSONObject
 // The parts of the payment summary (phone-verifier.md §6) that the owner reads
 // both before Confirm and again before the release of a held payment (§5.6).
 
+/** An amount that only the wallet's own data states. */
+private fun claimed(input: JSONObject) = !input.isNull("sats") && !input.getBoolean("verified")
+
 /** The network, every output, the fee and the total. */
 internal fun Ui.paid(s: JSONObject) {
     val net = s.getString("network")
@@ -41,6 +44,11 @@ internal fun Ui.paid(s: JSONObject) {
     val fee = if (s.isNull("fee")) "unknown" else "${s.getLong("fee")} sats" +
         (if (s.isNull("fee_rate")) "" else " (${s.getString("fee_rate")} sat/vB)")
     text("Fee: $fee")
+    val ins = s.getJSONArray("inputs")
+    // §5.1#2: a Taproot signature commits to every input amount.
+    if ((0 until ins.length()).any { claimed(ins.getJSONObject(it)) }) {
+        text("The fee uses input amounts that your wallet claims and this phone could not check. If one is false, the network refuses the signed payment.", color = Ui.AMBER)
+    }
     text("Total leaving the wallet: " + if (s.isNull("debit")) "unknown" else Ui.sats(s.getLong("debit")), bold = true)
 }
 
@@ -58,7 +66,7 @@ internal fun Ui.details(s: JSONObject) {
     val ins = s.getJSONArray("inputs")
     for (i in 0 until ins.length()) {
         val n = ins.getJSONObject(i)
-        text("${n.getString("outpoint")} · " + if (n.isNull("sats")) "amount unknown" else "${n.getLong("sats")} sats", mono = true, size = 11f)
+        text("${n.getString("outpoint")} · " + if (n.isNull("sats")) "amount unknown" else "${n.getLong("sats")} sats" + if (claimed(n)) " (not checked)" else "", mono = true, size = 11f)
     }
     text("txid ${s.getString("txid")}", mono = true, size = 11f)
 }

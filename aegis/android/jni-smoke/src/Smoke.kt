@@ -1,6 +1,10 @@
 import org.continuon.aegis.Native
+import org.continuon.aegis.PickedFile
 import org.continuon.aegis.satsText
 import org.json.JSONObject
+import java.io.ByteArrayInputStream
+import java.io.File
+import java.io.InputStream
 
 fun hex(b: ByteArray) = b.joinToString("") { "%02x".format(it.toInt() and 0xff) }
 fun unhex(s: String) = ByteArray(s.length / 2) { s.substring(2 * it, 2 * it + 2).toInt(16).toByte() }
@@ -18,6 +22,43 @@ class Mem(var allow: Boolean, val boom: Boolean = false) : Native.Sink {
 /** BIP 84's test account. */
 const val MAINNET = "wpkh([73c5da0a/84h/0h/0h]zpub6rFR7y4Q2AijBEqTUquhVz398htDFrtymD9xYYfG1m4wAcvPhXNfE3EfH1r1ADqtfSdVCToUG868RvUUkgDKf31mGDtKsAYz2oz2AGutZYs)"
 
+/** A picked file is read up to a limit, and a PSBT over 4 MiB is refused in each form (F-29 of #686). */
+fun fileSmoke(psbt: ByteArray) {
+    val endless = object : InputStream() {
+        var given = 0L
+        override fun read(): Int { given++; return 0 }
+        override fun read(b: ByteArray, off: Int, len: Int): Int { given += len; return len }
+    }
+    check(PickedFile.read(endless) == null && endless.given == 8L * 1024 * 1024 + 3, "an endless file is refused after 8 MiB (${endless.given} bytes read)")
+    // A stream may give fewer bytes than asked.
+    val slow = object : InputStream() {
+        val from = ByteArrayInputStream(psbt)
+        override fun read() = from.read()
+        override fun read(b: ByteArray, off: Int, len: Int) = from.read(b, off, minOf(len, 7))
+    }
+    check(PickedFile.read(slow).contentEquals(psbt), "a file is read whole")
+    check(PickedFile.read(ByteArrayInputStream(psbt), psbt.size) != null && PickedFile.read(ByteArrayInputStream(psbt), psbt.size - 1) == null, "the limit counts every byte")
+    val base64 = java.util.Base64.getEncoder().encodeToString(psbt)
+    for (b in listOf(psbt, base64.toByteArray(), "$base64\n".toByteArray(), hex(psbt).toByteArray())) {
+        check(PickedFile.psbt(b).contentEquals(psbt), "a PSBT file of ${b.size} bytes")
+    }
+    check(PickedFile.psbt("hello".toByteArray()) == null, "another file is not a PSBT")
+    val magic = "70736274ff"
+    val most = unhex(magic) + ByteArray(4 * 1024 * 1024 - 5)
+    check(PickedFile.psbt(most).contentEquals(most) && PickedFile.psbt(most + 0) == null, "a binary PSBT of 4 MiB is the largest")
+}
+
+/** Each window needs guardWindow for itself, so the app makes one only in the
+ * two classes that call it (F-14 of #686). */
+fun windowSmoke() {
+    val makes = Regex("""\b(Activity|\w*Dialog|PopupWindow|PopupMenu|Presentation|Spinner)\(|\.addView\([^)]*WindowManager|\bToast\.""")
+    val files = File(System.getProperty("aegis.app")).walk().filter { it.extension == "kt" }.toList()
+    check(files.size > 20, "the app's ${files.size} files")
+    val windows = files.flatMap { f -> f.readLines().filter { makes.containsMatchIn(it) && !it.contains("GuardedDialog(this,") }.map { f to it.trim() } }
+    check(windows.map { it.first.name }.sorted() == listOf("GuardedDialog.kt", "MainActivity.kt"), "windows: ${windows.map { it.second }}")
+    for ((f, line) in windows) check(f.readText().contains(if (line.contains("AlertDialog")) "guardWindow(checkNotNull(window))" else "guardWindow(window)"), "${f.name} guards its window")
+}
+
 fun main() {
     // The same on every phone: German groups digits with points, Arabic has its own.
     val locale = java.util.Locale.getDefault()
@@ -29,6 +70,8 @@ fun main() {
     java.util.Locale.setDefault(locale)
     check(JSONObject(Native.selfTest()).getBoolean("ok"), "selfTest")
     val psbt = unhex("70736274ff0100750200000001268171371edff285e937adeea4b37b78000c0566cbb3ad64641713ca42171bf60000000000feffffff02d3dff505000000001976a914d0c59903c5bac2868760e90fd521a4665aa7652088ac00e1f5050000000017a9143545e6e33b832c47050f24d3eeb93c9c03948bc787b32e1300000100fda5010100000000010289a3c71eab4d20e0371bbba4cc698fa295c9463afa2e397f8533ccb62f9567e50100000017160014be18d152a9b012039daf3da7de4f53349eecb985ffffffff86f8aa43a71dff1448893a530a7237ef6b4608bbb2dd2d0171e63aec6a4890b40100000017160014fe3e9ef1a745e974d902c4355943abcb34bd5353ffffffff0200c2eb0b000000001976a91485cff1097fd9e008bb34af709c62197b38978a4888ac72fef84e2c00000017a914339725ba21efd62ac753a9bcd067d6c7a6a39d05870247304402202712be22e0270f394f568311dc7ca9a68970b8025fdd3b240229f07f8a5f3a240220018b38d7dcd314e734c9276bd6fb40f673325bc4baa144c800d2f2f02db2765c012103d2e15674941bad4a996372cb87e1856d3652606d98562fe39c5e9e7e413f210502483045022100d12b852d85dcd961d2f5f4ab660654df6eedcc794c0c33ce5cc309ffb5fce58d022067338a8e0e1725c197fb1a88af59f51e44e4255b20167c8684031c05d1f2592a01210223b72beef0965d10be0778efecd61fcac6f79a4ea169393380734464f84f2ab300000000000000")
+    fileSmoke(psbt)
+    windowSmoke()
     // UR round trip through the Rust encoder and scanner.
     val enc = Native.urEncoderNew(psbt, 60)
     val sc = Native.scannerNew()

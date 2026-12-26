@@ -22,7 +22,6 @@ import android.view.TextureView
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
-import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.TextView
@@ -67,11 +66,7 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         shown = this
-        // Keep the summary and the signing QR out of screenshots and the
-        // recent-apps thumbnail.
-        window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
-        // Hides what other apps draw over this one, its dialogs included.
-        if (Build.VERSION.SDK_INT >= 31) window.setHideOverlayWindows(true)
+        guardWindow(window)
         if (Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
@@ -223,11 +218,10 @@ class MainActivity : Activity() {
         v.postDelayed({ decor.removeView(v) }, 4_000L + 50 * s.length)
     }
 
-    /** Every dialog goes through here, so that none lacks [GuardedDialog]'s guard. */
+    /** Every dialog goes through here, so that none lacks [GuardedDialog]'s guards. */
     private fun dialog(title: String, message: String, yes: String = "OK", no: String? = null, refuse: () -> Unit = {}, ok: () -> Unit = {}) {
-        val d = GuardedDialog(this)
+        val d = GuardedDialog(this, message)
         d.setTitle(title)
-        d.setMessage(message)
         d.setButton(DialogInterface.BUTTON_POSITIVE, yes) { _, _ -> ok() }
         if (no != null) d.setButton(DialogInterface.BUTTON_NEGATIVE, no) { _, _ -> refuse() }
         d.show()
@@ -656,24 +650,27 @@ class MainActivity : Activity() {
         if (result != RESULT_OK) return
         if (code == REQ_SAVE_CARD) return saveCard(uri)
         if (code == REQ_SAVE_REPORT) return saveReport(uri)
-        val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return
-        when (code) {
-            REQ_OPEN_PSBT -> {
-                // A binary PSBT file, or its Base64 text.
-                val psbt = if (bytes.size >= 5 && String(bytes, 0, 5, Charsets.ISO_8859_1) == "psbt\u00ff") bytes else {
-                    val s = Native.scannerNew()
-                    val r = JSONObject(Native.scannerReceive(s, String(bytes).trim()))
-                    Native.scannerFree(s)
-                    if (r.optString("state") == "complete" && r.optString("kind") == "psbt") unhex(r.getString("hex")) else null
+        val at = epoch
+        // Not on the screen's own thread: the file may be large or far away.
+        Thread {
+            val got = runCatching { checkNotNull(contentResolver.openInputStream(uri)).use { PickedFile.read(it) } }
+            val bytes = got.getOrNull()
+            val psbt = if (code == REQ_OPEN_PSBT && bytes != null) PickedFile.psbt(bytes) else null
+            runOnUiThread {
+                when {
+                    // The owner has gone on to another screen meanwhile.
+                    isDestroyed || epoch != at -> {}
+                    got.isFailure -> toast("Cannot read that file.")
+                    bytes == null -> toast("That file is too large.")
+                    code == REQ_OPEN_PSBT -> if (psbt == null) toast("Not a PSBT file.") else synced(FRESH, false) { go { summary(psbt, "") } }
+                    code == REQ_OPEN_CHAIN && regtestImport() -> {
+                        val err = Aegis.importChain(String(bytes))
+                        toast(err ?: "Chain state imported.")
+                        show { chain() }
+                    }
                 }
-                if (psbt == null) toast("Not a PSBT file.") else synced(FRESH, false) { go { summary(psbt, "") } }
             }
-            REQ_OPEN_CHAIN -> if (regtestImport()) {
-                val err = Aegis.importChain(String(bytes))
-                toast(err ?: "Chain state imported.")
-                show { chain() }
-            }
-        }
+        }.start()
     }
 
     // ------------------------------------------------------------ Summary (§6)

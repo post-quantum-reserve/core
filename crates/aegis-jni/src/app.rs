@@ -31,7 +31,7 @@ use aegis_qr::descriptor::{kind_of, read_account, read_line, supported, Branches
 use aegis_qr::ur::UrEncoder;
 use aegis_qr::MAX_MESSAGE_LEN;
 use aegis_check::rules::{
-    input_funding, is_shared_change, script_kind, Account, Bytes, Chain, Decision, Finding, Intended, PerChain, Psbt, Rules, ScriptKind, Txid, DAY,
+    input_funding, is_shared_change, script_kind, Account, Bytes, Chain, Decision, Finding, FundingSource, Intended, PerChain, Psbt, Rules, ScriptKind, Txid, DAY,
 };
 use aegis_check::signed::{check_signed_with_history, unsigned_tx, Approved, SignedFinding, SignedNonce};
 use aegis_check::state::{
@@ -486,6 +486,9 @@ fn summary_json(s: &Summary, relay_error: Option<String>) -> Value {
         "inputs": s.inputs.iter().map(|i| json!({
             "outpoint": format!("{}:{}", i.txid_display, i.outpoint.vout),
             "sats": i.sats,
+            // False: the wallet's claim, which no previous transaction backs
+            // (§5.1#2 allows that for Taproot inputs alone).
+            "verified": i.source == Some(FundingSource::Verified),
         })).collect::<Vec<_>>(),
         "fee": s.fee,
         "vsize": s.vsize,
