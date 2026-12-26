@@ -656,7 +656,7 @@ class MainActivity : Activity() {
             val got = runCatching { checkNotNull(contentResolver.openInputStream(uri)).use { PickedFile.read(it) } }
             val bytes = got.getOrNull()
             val psbt = if (code == REQ_OPEN_PSBT && bytes != null) PickedFile.psbt(bytes) else null
-            runOnUiThread {
+            mainExecutor.execute {
                 when {
                     // The owner has gone on to another screen meanwhile.
                     isDestroyed || epoch != at -> {}
