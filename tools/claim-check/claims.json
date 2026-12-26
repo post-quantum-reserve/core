@@ -1,0 +1,563 @@
+[
+  {
+    "id": "supply-cap",
+    "aliases": [
+      "21 million cap",
+      "21m cap",
+      "21 million maximum",
+      "hard cap",
+      "maximum supply",
+      "max supply",
+      "cap"
+    ],
+    "rule": [
+      {
+        "path": "CONSTITUTION.md",
+        "text": "Monetary supply follows a deterministic, immutable emission schedule with a hard cap fixed at genesis."
+      },
+      {
+        "path": "rfcs/specs/wave2-tier1-consensus.md",
+        "text": "`MAX_SUPPLY_CAP = C = 2_100_000_000_000_000` atoms (`21,000,000 × 10⁸`)"
+      }
+    ],
+    "theorems": [
+      "supply_strict_cap",
+      "supply_telescopes",
+      "valid_chain_supply"
+    ],
+    "evidence_row": "Testnet v0 emission schedule",
+    "tests": [
+      "core-types/emission_vectors"
+    ]
+  },
+  {
+    "id": "emission-schedule",
+    "aliases": [
+      "emission",
+      "issuance",
+      "issuance schedule",
+      "block reward",
+      "subsidy",
+      "halving"
+    ],
+    "rule": [
+      {
+        "path": "rfcs/specs/wave2-tier1-consensus.md",
+        "text": "`scheduledSupplyAfter(h) = ⌊(C · h) / (h + K)⌋`"
+      },
+      {
+        "path": "rfcs/specs/wave2-tier1-consensus.md",
+        "text": "for `h ≥ 1`, `subsidyAtHeight(h) = scheduledSupplyAfter(h) − scheduledSupplyAfter(h − 1)`"
+      }
+    ],
+    "theorems": [
+      "quotient_check",
+      "supply_telescopes",
+      "dyadic_milestones",
+      "final_plateau"
+    ],
+    "evidence_row": "Testnet v0 emission schedule",
+    "tests": [
+      "core-types/emission_vectors"
+    ]
+  },
+  {
+    "id": "no-premine",
+    "aliases": [
+      "premine",
+      "zero premine",
+      "fair launch",
+      "founder allocation"
+    ],
+    "rule": [
+      {
+        "path": "CONSTITUTION.md",
+        "text": "Zero genesis allocation and zero streamed/protocol-level L1 coin allocation to founders, VCs, insiders, foundations, or pre-mainnet contributors"
+      }
+    ],
+    "theorems": [
+      "genesis_zero",
+      "valid_genesis_exact"
+    ],
+    "tests": [
+      "core-types/emission_vectors",
+      "core-types/valid_block_vectors"
+    ]
+  },
+  {
+    "id": "no-inflation",
+    "aliases": [
+      "value conservation",
+      "inflation",
+      "no hidden inflation"
+    ],
+    "rule": [
+      {
+        "path": "rfcs/specs/wave2-tier1-consensus.md",
+        "text": "`Σ_Coinbase amount ≤ subsidyAtHeight(h_spend) + Σ_Spend fee_atoms`"
+      }
+    ],
+    "theorems": [
+      "spend_block_conserves",
+      "spend_spend_conserves",
+      "spend_chain_supply"
+    ],
+    "tests": [
+      "core-types/spend_vectors"
+    ]
+  },
+  {
+    "id": "no-double-spend",
+    "aliases": [
+      "double spend",
+      "double spending"
+    ],
+    "rule": [
+      {
+        "path": "rfcs/specs/wave2-tier1-consensus.md",
+        "text": "with intra-tx and intra-block `OutPoint` uniqueness"
+      }
+    ],
+    "theorems": [
+      "spend_no_double_spend",
+      "spend_input_provenance"
+    ],
+    "tests": [
+      "core-types/spend_vectors"
+    ]
+  },
+  {
+    "id": "spending-authority",
+    "aliases": [
+      "spend authorization",
+      "who can spend",
+      "key binding"
+    ],
+    "rule": [
+      {
+        "path": "CONSTITUTION.md",
+        "text": "A transaction must satisfy the original spending conditions of every output it spends."
+      }
+    ],
+    "theorems": [
+      "spend_key_binding",
+      "spend_message_exact",
+      "spend_wrong_key_rejects",
+      "spend_cross_scheme_rejects"
+    ],
+    "tests": [
+      "core-types/spend_vectors"
+    ]
+  },
+  {
+    "id": "quantum-safe",
+    "aliases": [
+      "quantum resistant",
+      "post quantum",
+      "quantum computers",
+      "quantum proof"
+    ],
+    "rule": [
+      {
+        "path": "CONSTITUTION.md",
+        "text": "Zero elliptic curves or discrete-log assumptions vulnerable to Shor's algorithm."
+      },
+      {
+        "path": "ARCHITECTURE.md",
+        "text": "No elliptic curves or lattices on L1"
+      }
+    ],
+    "limits": [
+      {
+        "path": "ARCHITECTURE.md",
+        "text": "Post-quantum security resting on the smallest possible assumption set: hash functions only."
+      },
+      {
+        "path": "ARCHITECTURE.md",
+        "text": "Grover's sequential quadratic speedup revisited before Mainnet (#132)"
+      }
+    ]
+  },
+  {
+    "id": "signatures",
+    "aliases": [
+      "signature scheme",
+      "post quantum signatures",
+      "hash based signatures",
+      "slh dsa"
+    ],
+    "rule": [
+      {
+        "path": "rfcs/specs/wave2-tier1-consensus.md",
+        "text": "pure FIPS 205 `SLH-DSA.Verify(wit_i.pubkey, M = SHA3-256(SighashPreimage_228B), wit_i.signature, ctx = b\"\") == true`"
+      }
+    ],
+    "evidence_row": "`SLH-DSA-SHA2-128s` / `SLH-DSA-SHAKE-128s`",
+    "tests": [
+      "crypto-diff/slh_dsa"
+    ],
+    "limits": [
+      {
+        "path": "lean/formalization.yaml",
+        "text": "No claim that SLH-DSA signatures cannot be forged."
+      }
+    ]
+  },
+  {
+    "id": "proof-of-work",
+    "aliases": [
+      "pow",
+      "mining algorithm",
+      "blake3"
+    ],
+    "rule": [
+      {
+        "path": "rfcs/specs/wave2-tier1-consensus.md",
+        "text": "`pow_hash(header) = SHA3-256(0x07 ‖ BLAKE3(header_144B) ‖ header[0..32] ‖ context)`"
+      }
+    ],
+    "theorems": [
+      "codec_pow_binds",
+      "chain_pow_iff"
+    ],
+    "evidence_row": "`BLAKE3` (`RFC-002` inner PoW hash)",
+    "tests": [
+      "crypto-diff/blake3_official",
+      "core-types/chain_vectors"
+    ]
+  },
+  {
+    "id": "difficulty",
+    "aliases": [
+      "difficulty adjustment",
+      "asert",
+      "daa"
+    ],
+    "rule": [
+      {
+        "path": "rfcs/specs/wave2-tier1-consensus.md",
+        "text": "Constants: target spacing `T = 120 s`, half-life `H = 172,800 s` (2 days)"
+      }
+    ],
+    "theorems": [
+      "asert_half_life",
+      "asert_range",
+      "asert_schedule_fixed_point",
+      "asert_expected_nbits_canonical"
+    ],
+    "evidence_row": "Timestamps, `n_bits` and ASERT-2d",
+    "tests": [
+      "core-types/asert_vectors",
+      "crypto-diff/asert_oracle"
+    ]
+  },
+  {
+    "id": "timestamps",
+    "aliases": [
+      "timestamp rules",
+      "median time past",
+      "mtp"
+    ],
+    "rule": [
+      {
+        "path": "rfcs/specs/wave2-tier1-consensus.md",
+        "text": "`block.timestamp ≥ parent.timestamp`"
+      },
+      {
+        "path": "rfcs/specs/wave2-tier1-consensus.md",
+        "text": "`block.timestamp > mtp11(chain[0..=h−1])`"
+      }
+    ],
+    "theorems": [
+      "timestamps_monotone",
+      "no_seven_equal_timestamps",
+      "template_timestamp_valid"
+    ],
+    "evidence_row": "Timestamps, `n_bits` and ASERT-2d",
+    "tests": [
+      "core-types/timestamp_vectors"
+    ]
+  },
+  {
+    "id": "block-size",
+    "aliases": [
+      "block weight",
+      "block limit",
+      "maximum block size",
+      "max block size"
+    ],
+    "rule": [
+      {
+        "path": "rfcs/specs/wave2-tier1-consensus.md",
+        "text": "`wire_bytes(block) ≤ block_weight(block) ≤ 2,097,152`"
+      }
+    ],
+    "theorems": [
+      "valid_block_limits",
+      "weight_weight_valid_iff"
+    ],
+    "tests": [
+      "core-types/weight_vectors"
+    ]
+  },
+  {
+    "id": "fork-choice",
+    "aliases": [
+      "most work chain",
+      "longest chain",
+      "heaviest chain",
+      "best chain"
+    ],
+    "rule": [
+      {
+        "path": "docs/valid-block-coverage.md",
+        "text": "The valid chain with the most work wins"
+      }
+    ],
+    "theorems": [
+      "valid_best_chain",
+      "chain_fork_choice_agreement"
+    ],
+    "tests": [
+      "core-types/chain_vectors"
+    ]
+  },
+  {
+    "id": "reorganization",
+    "aliases": [
+      "reorg",
+      "reorgs",
+      "chain reorganization"
+    ],
+    "theorems": [
+      "valid_reorg"
+    ],
+    "tests": [
+      "node/reorganization"
+    ]
+  },
+  {
+    "id": "block-validity",
+    "aliases": [
+      "valid block",
+      "block rules",
+      "consensus rules"
+    ],
+    "rule": [
+      {
+        "path": "docs/valid-block-coverage.md",
+        "text": "`BlockExactStmt` and `GenesisExactStmt` prove that nothing else can reject a block."
+      }
+    ],
+    "theorems": [
+      "valid_block_exact",
+      "valid_genesis_exact",
+      "valid_chain_steps"
+    ],
+    "tests": [
+      "core-types/valid_block_vectors"
+    ]
+  },
+  {
+    "id": "wire-encoding",
+    "aliases": [
+      "canonical encoding",
+      "serialization",
+      "wire codec",
+      "encoding"
+    ],
+    "rule": [
+      {
+        "path": "ARCHITECTURE.md",
+        "text": "compositional bijective wire encodings (#87) proved round-trip + canonical"
+      }
+    ],
+    "theorems": [
+      "codec_bijection",
+      "codec_lawful"
+    ],
+    "tests": [
+      "core-types/codec_vectors"
+    ]
+  },
+  {
+    "id": "merkle-tree",
+    "aliases": [
+      "merkle",
+      "merkle proofs",
+      "merkle root"
+    ],
+    "rule": [
+      {
+        "path": "rfcs/specs/wave2-tier1-consensus.md",
+        "text": "Merkle leaf | `0x00 ‖ leaf_32B`"
+      },
+      {
+        "path": "rfcs/specs/wave2-tier1-consensus.md",
+        "text": "Merkle internal node | `0x01 ‖ L_32B ‖ R_32B`"
+      },
+      {
+        "path": "rfcs/specs/wave2-tier1-consensus.md",
+        "text": "Merkle padding sentinel | `[0x02]`"
+      }
+    ],
+    "theorems": [
+      "domain_merkle_binding_stmt",
+      "domain_merkle_soundness_stmt",
+      "domain_merkle_completeness_stmt"
+    ],
+    "evidence_row": "Domain-separated, depth-checked Merkle",
+    "tests": [
+      "core-types/domain_merkle_vectors"
+    ]
+  },
+  {
+    "id": "hash-functions",
+    "aliases": [
+      "sha3",
+      "sha 256",
+      "shake256"
+    ],
+    "evidence_row": "`SHA3-256`, `SHAKE256`, and `SHA-256`",
+    "rule": [
+      {
+        "path": "rfcs/specs/wave2-tier1-consensus.md",
+        "text": "Every protocol `SHA3-256` input is non-empty and starts with a unique tag byte."
+      }
+    ],
+    "tests": [
+      "crypto-diff/differential"
+    ]
+  },
+  {
+    "id": "rust-code-proof",
+    "aliases": [
+      "rust proof",
+      "node is proved",
+      "is the node proved",
+      "formally verified node",
+      "verified code"
+    ],
+    "rule": [
+      {
+        "path": "ARCHITECTURE.md",
+        "text": "The proof must cover every input. It is due by the candidate freeze"
+      }
+    ],
+    "code_proof": [
+      {
+        "path": "verification/rules-aeneas/README.md",
+        "text": "The proofs then show that, for every input, each translated function returns (no panic, no overflow, no endless loop, apart from running out of memory) and gives the value the rules define"
+      },
+      {
+        "path": "verification/rules-aeneas/README.md",
+        "text": "`U256::div_rem` in `u256.rs` | Division of natural numbers."
+      },
+      {
+        "path": "verification/rules-aeneas/README.md",
+        "text": "in `codec.rs` | `headerCodec` in `CodecSpec.lean`: accepts the same bytes, reads the same fields, leaves the same bytes unread"
+      },
+      {
+        "path": "verification/rules-aeneas/README.md",
+        "text": "`domain_merkle_root` in `merkle.rs` | `root` in `DomainMerkleSpec.lean`"
+      },
+      {
+        "path": "verification/rules-aeneas/README.md",
+        "text": "`expand` and `compress` in `asert.rs`, which the header reader uses | `expand`, `canonicalNBits` and `compress` in `CodecSpec.lean`"
+      }
+    ],
+    "run": [
+      "bash verification/rules-aeneas/install.sh /tmp/rules-tools",
+      "PATH=/tmp/rules-tools/bin:$PATH bash verification/rules-aeneas/check.sh"
+    ],
+    "limits": [
+      {
+        "path": "ARCHITECTURE.md",
+        "text": "Until every row is proved, say which functions are."
+      },
+      {
+        "path": "ARCHITECTURE.md",
+        "text": "They never say \"the node is proved\"."
+      },
+      {
+        "path": "verification/rules-aeneas/README.md",
+        "text": "It does not admit this code to consensus use (`ARCHITECTURE.md` §8(a))."
+      }
+    ]
+  },
+  {
+    "id": "no-admin-keys",
+    "aliases": [
+      "admin keys",
+      "governance",
+      "frozen after launch",
+      "ossification",
+      "immutable rules",
+      "smart contracts"
+    ],
+    "rule": [
+      {
+        "path": "CONSTITUTION.md",
+        "text": "Once mainnet launches, Layer 1 has **zero admin keys, zero on-chain governance, and zero general-purpose smart contracts**."
+      }
+    ],
+    "limits": [
+      {
+        "path": "README.md",
+        "text": "**Pre-launch. No coin exists yet.**"
+      }
+    ]
+  },
+  {
+    "id": "launch-status",
+    "aliases": [
+      "launched",
+      "is it live",
+      "token sale",
+      "airdrop",
+      "mainnet",
+      "presale"
+    ],
+    "rule": [
+      {
+        "path": "README.md",
+        "text": "**Pre-launch. No coin exists yet.** There is no token, sale, airdrop or presale, and there never will be one."
+      },
+      {
+        "path": "docs/running-a-node.md",
+        "text": "So the program runs only the local test network and rehearsals of a launch, and coins there have no value."
+      }
+    ]
+  },
+  {
+    "id": "throughput",
+    "aliases": [
+      "transactions per second",
+      "tps"
+    ],
+    "evidence_row": "Throughput",
+    "rule": [
+      {
+        "path": "README.md",
+        "text": "The base layer is for settlement, not payments at scale."
+      }
+    ]
+  },
+  {
+    "id": "verification-speed",
+    "aliases": [
+      "pow verification speed"
+    ],
+    "evidence_row": "PoW verification"
+  },
+  {
+    "id": "attack-simulations",
+    "aliases": [
+      "51 percent attack",
+      "rental attack",
+      "orphan rate",
+      "partition recovery"
+    ],
+    "evidence_row": "Orbit/LEO orphan rate"
+  }
+]
