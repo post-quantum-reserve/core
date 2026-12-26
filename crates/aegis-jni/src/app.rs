@@ -757,7 +757,7 @@ impl App {
 
     /// Bring the timer up to date, before anything that reads or writes. While
     /// the app is open the phone has not restarted, so a lower reading than the
-    /// last is an error and counts for nothing.
+    /// last is wrong. It is ignored, and nobody is told: waits only get longer.
     pub fn tick(&mut self, uptime: u64) {
         if let Some(t) = self.state.timer.as_mut().filter(|t| uptime >= t.uptime) {
             t.advance(uptime);
