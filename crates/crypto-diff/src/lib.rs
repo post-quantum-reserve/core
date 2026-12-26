@@ -7,8 +7,8 @@
 //! reaching the wire.
 //!
 //! Implementations under test:
-//! - SHA3-256 / SHAKE256: `libcrux-sha3` (formally verified, Cryspen/CE Labs)
-//!   against RustCrypto `sha3`.
+//! - SHA3-256 / SHAKE256: `libcrux-sha3` (Cryspen/CE Labs, whose README
+//!   marks 0.0.13 "pre-verification") against RustCrypto `sha3`.
 //! - SHA-256: `libcrux-sha2` against RustCrypto `sha2` and the clean-room
 //!   `pq_bench::sha256::sha256`.
 //! - BLAKE3: official `blake3` crate against `blake3_clean::hash`, written
