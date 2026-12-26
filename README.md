@@ -24,7 +24,7 @@ Post-Quantum Reserve (PQR) is designed for long-term saving. The design uses has
 | **Signatures** | Hash-based `SLH-DSA-128s` across two hash families (SHA-2 and Keccak). No elliptic curves anywhere in consensus. |
 | **Blocks** | One block every 2 minutes, 2 MiB weight limit, ≈2 transactions/s `[estimate]`. The base layer is for settlement, not payments at scale. |
 | **Mining** | `SHA3-256` over `BLAKE3` of the block header ([`RFC-002`](./rfcs/002-proof-of-work.md)). |
-| **Verification** | Lean proves the [Testnet v0 schedule](./rfcs/specs/wave2-tier1-consensus.md): nothing at genesis, and supply always below the cap. Tests compare the Rust code with that model, and a [separate proof](./verification/emission-aeneas/README.md) covers its translation to Lean. The rest of the Rust rule code is not proved in full. No node exists yet. See the [proof inventory](./lean/formalization.yaml). |
+| **Verification** | Lean proves the [Testnet v0 schedule](./rfcs/specs/wave2-tier1-consensus.md): nothing at genesis, and supply always below the cap. Tests compare the Rust code with that model, and a [separate proof](./verification/emission-aeneas/README.md) covers its translation to Lean. The rest of the Rust rule code is not proved in full. No node is ready for real use yet: [`pqr-node`](./docs/running-a-node.md) is for tests only. See the [proof inventory](./lean/formalization.yaml). |
 | **After launch** | Frozen base layer: no admin keys, no governance, no upgrades by vote. |
 
 ## What It Is Not
