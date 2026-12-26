@@ -14,7 +14,7 @@ use aegis_check::time::Clocks;
 use serde_json::Value;
 
 use super::{
-    account, arr32, bytes, cap_kind, chain, decision, finding, list, opt, outpoint, psbt,
+    account, arr32, bytes, cap_kind, chain, decision, finding, list, opt, outpoint, paid, psbt,
     repo_file, s, txout, u, u32_,
 };
 
@@ -131,7 +131,7 @@ pub fn record(a: &Value) -> ApprovalRecord {
         txid: arr32(&a["txid"]),
         confirmed_at: u(&a["confirmed_at"]),
         debit: u(&a["debit"]),
-        paid: list(&a["paid"], |q| (s(&q[0]), u(&q[1]))),
+        paid: list(&a["paid"], paid),
         reserved: list(&a["reserved"], bytes),
         inputs: list(&a["inputs"], outpoint),
         status: status(&a["status"]),
@@ -344,7 +344,7 @@ pub fn replay_state_traces<S: TraceStore>(store: &mut S) -> usize {
         psbts: list(&doc["psbts"], psbt),
     };
     let traces = array(&doc["state_traces"]);
-    assert_eq!(traces.len(), 39, "traces in the export");
+    assert_eq!(traces.len(), 41, "traces in the export");
     let mut writes = 0;
     let mut seen = BTreeSet::new();
     for trace in traces {

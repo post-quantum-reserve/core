@@ -410,6 +410,13 @@ impl<R: HeaderRules> Service<R> {
         of_headers.or_else(|| lock(&joined.failure).clone())
     }
 
+    /// Whether every thread that the whole node needs still runs. If an error in the program has ended
+    /// one, the node looks alive and does not go on, so it has to start again.
+    pub fn is_running(&self) -> bool {
+        let is_adding = self.adder.as_ref().is_none_or(|a| !a.is_finished());
+        is_adding && self.network.is_running()
+    }
+
     /// Whether the node has every block of the best chain that anybody can give it.
     pub fn is_synced(&self) -> bool {
         let chains = self.network.handler().chains();
@@ -1804,6 +1811,47 @@ mod tests {
         assert_eq!(is_first(), (true, true));
         joined.act(&network, Action::MayEndFirstSync);
         assert_eq!(is_first(), (false, false));
+    }
+
+    /// Without one of its threads a node looks alive and does not go on.
+    #[test]
+    fn a_node_without_one_of_its_threads_is_not_running() {
+        let service = |adder: fn(), clock| {
+            let joined = Arc::into_inner(joined()).unwrap();
+            let config = Config {
+                genesis_id: [0; 32],
+                services: 0,
+                agent: String::new(),
+                wants_transactions: false,
+            };
+            let network = Network::new(config, joined, |_, _| [0; 32], clock).unwrap();
+            Service {
+                network: Arc::new(network),
+                adder: Some(thread::spawn(adder)),
+            }
+        };
+        let ends = |service: &Service<_>| {
+            (0..300).any(|_| {
+                thread::sleep(Duration::from_millis(10));
+                !service.is_running()
+            })
+        };
+        let works = || thread::sleep(Duration::from_secs(5));
+        let fails = || panic!("a bug in the store");
+        assert!(ends(&service(fails, Clock::Manual(Arc::default()))));
+        // Here the thread that keeps the time ends.
+        let timeless = service(works, Clock::system());
+        assert!(timeless.is_running());
+        timeless.network.lose_threads();
+        assert!(ends(&timeless));
+        // With such a clock only the one that accepts connections is left.
+        let deaf = service(works, Clock::Manual(Arc::default()));
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = deaf.listen(listener).unwrap();
+        assert!(deaf.is_running());
+        deaf.network.lose_threads();
+        let _wake = std::net::TcpStream::connect(address).unwrap();
+        assert!(ends(&deaf));
     }
 
     /// G25 counts what was sent of each kind of answer, and nothing else.

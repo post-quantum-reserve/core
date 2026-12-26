@@ -24,9 +24,10 @@ use aegis_check::bip32::{p2wpkh_script, Enrollment, Xpub};
 use aegis_check::intake::without_account_xpub;
 use aegis_check::psbt::{decode, non_witness_utxos, DecodeResult};
 use aegis_check::relay::rebuild_bytes;
-use aegis_qr::account::{bare_key_script, base58check_encode, AccountProgress, AccountScanner, AccountScript, EnrolledAccount};
+use aegis_qr::account::{base58check_encode, AccountProgress, AccountScanner, EnrolledAccount};
 use aegis_qr::bbqr::{is_bbqr, BbqrDecoder, BbqrError};
 use aegis_qr::bip21::{is_bip21, parse_bip21};
+use aegis_qr::descriptor::{kind_of, read_account, read_line, supported, Branches, DescriptorError};
 use aegis_qr::ur::UrEncoder;
 use aegis_qr::MAX_MESSAGE_LEN;
 use aegis_check::rules::{
@@ -34,10 +35,11 @@ use aegis_check::rules::{
 };
 use aegis_check::signed::{check_signed_with_history, unsigned_tx, Approved, SignedFinding, SignedNonce};
 use aegis_check::state::{
-    ApprovalRecord, Confirmed, Error as StateError, External, Method, Setting, State, Status, Store,
-    LOOSEN_DELAY,
+    ApprovalRecord, Confirmed, Error as StateError, External, Method, PayeeEntry, Setting, State, Status,
+    Store, LOOSEN_DELAY,
 };
 use aegis_check::summary::{summarize, Role, Summary};
+use aegis_check::timer::Timer;
 use aegis_check::time::Clocks;
 use aegis_check::tx::{parse_tx, sha256d, Tx};
 use aegis_report::{build_psbt_report, build_signed_report, ChainTip, ReportError, ReportMeta, ReportScope};
@@ -47,7 +49,7 @@ use std::borrow::Cow;
 use serde_json::{json, Value};
 
 use crate::codec::{
-    self, config_decode, config_encode, hex, ledger_backup, ledger_decode, ledger_encode, ledger_latest_seen, ledger_public_keys, ledger_signed_nonces, network_name,
+    self, config_decode, config_encode, hex, ledger_backup, ledger_decode, ledger_encode, ledger_latest_seen, ledger_public_keys, ledger_signed_nonces, ledger_timer, network_name,
     txid_display, txid_parse, BackupMethod, BackupRecord, BriefLine, ChainInput, Config, EnrollRecord, Extra, R,
 };
 use crate::describe;
@@ -206,7 +208,7 @@ impl<S: Sink> Store for Commit<'_, S> {
             .filter(|e| s.approval(&e.txid).is_some())
             .cloned()
             .collect();
-        let ledger = ledger_encode(&s.approvals, &s.spent, &s.given_out, &extras, self.backup.as_ref(), self.public_keys, self.signed_nonces, self.latest_seen);
+        let ledger = ledger_encode(&s.approvals, &s.spent, &s.given_out, &extras, self.backup.as_ref(), self.public_keys, self.signed_nonces, self.latest_seen, s.timer.as_ref());
         if unchanged {
             self.sink.write(self.saved_bytes, false, &ledger)?;
         } else {
@@ -258,167 +260,30 @@ fn state_err(e: StateError<SaveError>, n: Network) -> Value {
 
 // ---------------------------------------------------------------- Enrollment (§4.1)
 
-/// Parse `wpkh([fp/84'/c'/a']KEY)` or `tr([fp/86'/c'/a']KEY)`, optionally with
-/// a `/<0;1>/*` (or `/0/*`) suffix and a `#checksum`. The key must be an
-/// account-level extended key whose depth matches the path, on `network`.
+/// Read the descriptor of the account already enrolled. It says what it said
+/// when it was saved, so this refuses nothing that an earlier version of the
+/// app accepted: its owner would lose every record with it. A new account goes
+/// through [`new_account`].
 pub fn parse_descriptor(d: &str, network: Network) -> R<Enrollment> {
-    let e = read_descriptor(d)?;
-    let purpose = match e.kind {
-        ScriptKind::P2wpkh => 84,
-        ScriptKind::P2tr => 86,
-        _ => return Err("Only wpkh(...) and tr(...) descriptors are supported.".into()),
-    };
-    let coin = if network == Network::Mainnet { 0 } else { 1 };
-    let path = &e.account_path;
-    if path.len() != 3 || path[0] != purpose + H || path[1] != coin + H {
-        return Err(format!(
-            "Expected the path {purpose}'/{coin}'/account' for this script type and network."
-        ));
+    let (e, branches) = read_line(d.trim()).map_err(|e| e.to_string())?;
+    if branches == Branches::Change {
+        return Err(DescriptorError::ChangeOnly.to_string());
     }
-    if e.xpub.is_mainnet() != Some(network == Network::Mainnet) {
-        return Err("The extended key is for another network.".into());
-    }
-    if e.xpub.depth != 3 || e.xpub.child_number != path[2] {
-        return Err("The extended key is not the account key at that path.".into());
-    }
+    supported(&e, network).map_err(|e| e.to_string())?;
     Ok(e)
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Tail {
-    Bare,
-    Multipath,
-    Receive,
-    Change,
-}
-
-fn read_descriptor_tail(d: &str) -> R<(Enrollment, Tail)> {
-    if d.contains(['\n', '\r']) {
-        return Err("A descriptor must be one line.".into());
-    }
-    // BIP 380: a `#checksum` is optional, but one that is present must match.
-    let d = match d.rsplit_once('#') {
-        Some((body, sum)) => {
-            if aegis_qr::account::bip380_descriptor_checksum(body).as_ref().map(|c| &c[..]) != Some(sum.as_bytes()) {
-                return Err("The descriptor checksum does not match; it may be mistyped or corrupted.".into());
-            }
-            body
-        }
-        None => d,
-    };
-    let (kind, inner, close) = if let Some(script) = bare_key_script(d) {
-        // A bare key expression, as SeedSigner and Krux show an account.
-        (script_kind_of(script), d, "")
-    } else if let Some(r) = d.strip_prefix("wpkh(") {
-        (ScriptKind::P2wpkh, r, ")")
-    } else if let Some(r) = d.strip_prefix("tr(") {
-        (ScriptKind::P2tr, r, ")")
-    } else if let Some(r) = d.strip_prefix("sh(wpkh(") {
-        (ScriptKind::P2sh, r, "))")
-    } else if let Some(r) = d.strip_prefix("pkh(") {
-        (ScriptKind::P2pkh, r, ")")
-    } else {
-        return Err("Only wpkh(...) and tr(...) descriptors are supported.".into());
-    };
-    let inner = inner
-        .strip_suffix(close)
-        .ok_or("The descriptor is missing its closing bracket.")?;
-    let inner = inner
-        .strip_prefix('[')
-        .ok_or("The descriptor needs its key origin: [fingerprint/path].")?;
-    let (origin, key) = inner.split_once(']').ok_or("Unclosed key origin.")?;
-    let (key, tail) = if let Some(k) = key.strip_suffix("/<0;1>/*") {
-        (k, Tail::Multipath)
-    } else if let Some(k) = key.strip_suffix("/0/*") {
-        (k, Tail::Receive)
-    } else if let Some(k) = key.strip_suffix("/1/*") {
-        (k, Tail::Change)
-    } else {
-        (key, Tail::Bare)
-    };
-    let mut parts = origin.split('/');
-    let fp = codec::unhex(parts.next().unwrap_or(""))?;
-    let fingerprint: [u8; 4] = fp
-        .try_into()
-        .map_err(|_| "The fingerprint must be 4 bytes.".to_string())?;
-    let mut path = Vec::new();
-    for p in parts {
-        let (n, hard) = match p.strip_suffix('\'').or_else(|| p.strip_suffix('h')) {
-            Some(n) => (n, true),
-            None => (p, false),
-        };
-        // `parse` alone would also take a plus sign.
-        let digits = n.bytes().all(|b| b.is_ascii_digit());
-        let n: u32 = n.parse().ok().filter(|_| digits).ok_or_else(|| format!("Bad path step {p}."))?;
-        if n >= H || !hard {
-            return Err("The account path must be hardened.".into());
-        }
-        path.push(n + H);
-    }
-    let xpub = Xpub::parse(key).map_err(|e| format!("Bad extended key: {e:?}"))?;
-    if path.len() != usize::from(xpub.depth) || path.last().copied().unwrap_or(0) != xpub.child_number {
-        return Err("The extended key is not the account key at that path.".into());
-    }
-    Ok((
-        Enrollment {
-            kind,
-            xpub,
-            fingerprint,
-            account_path: path,
-        },
-        tail,
-    ))
-}
-
-/// Read a single-key account descriptor of any script type and network, as
-/// [`parse_descriptor`] and as a restored signer may show it (§4.5). Its
-/// script type, path and network are not judged here.
-fn read_descriptor(d: &str) -> R<Enrollment> {
-    let (e, tail) = read_descriptor_tail(d.trim())?;
-    if tail == Tail::Change {
-        return Err("A change-only descriptor does not name the receive branch.".into());
-    }
-    Ok(e)
-}
-
-/// Read descriptor text from a backup check QR or BBQr `U` series: either one
-/// line, or separate `/0/*` and `/1/*` lines naming the same account.
-fn read_backup_text(text: &str) -> R<Vec<Enrollment>> {
-    let stripped = text
-        .strip_suffix("\r\n")
-        .or_else(|| text.strip_suffix('\n'))
-        .unwrap_or(text);
-    // Blank lines around one descriptor don't make it a two-line export.
-    let two = stripped.split_once('\n').filter(|_| text.trim().contains('\n'));
-    let e = if let Some((first, second)) = two {
-        let first = first.strip_suffix('\r').unwrap_or(first);
-        let (a, ta) = read_descriptor_tail(first)?;
-        let (b, tb) = read_descriptor_tail(second)?;
-        if !matches!((ta, tb), (Tail::Receive, Tail::Change) | (Tail::Change, Tail::Receive)) {
-            return Err("Two-line export must have one /0/* line and one /1/* line.".into());
-        }
-        if a != b {
-            return Err("Receive and change lines do not name the same account.".into());
-        }
-        a
-    } else {
-        read_descriptor(text)?
-    };
-    // Wallets write a master fingerprint they do not know as zeros. As in a
-    // UR, that is a missing one, not a different one.
-    if e.fingerprint == [0, 0, 0, 0] {
-        return Err("No master fingerprint.".into());
-    }
-    Ok(vec![e])
-}
-
-fn script_kind_of(s: AccountScript) -> ScriptKind {
-    match s {
-        AccountScript::P2wpkh => ScriptKind::P2wpkh,
-        AccountScript::P2tr => ScriptKind::P2tr,
-        AccountScript::P2shP2wpkh => ScriptKind::P2sh,
-        AccountScript::P2pkh => ScriptKind::P2pkh,
-    }
+/// Read the account to enroll from typed or pasted text (§4.1), with the one
+/// line to save for it: the text itself, or the descriptor that a bare key or
+/// two lines stand for. That line is read back here as a restart will read it,
+/// so nothing is saved that would not open again.
+fn new_account(text: &str, network: Network) -> R<(Enrollment, String)> {
+    let e = read_account(text).map_err(|e| e.to_string())?;
+    supported(&e, network).map_err(|e| e.to_string())?;
+    let typed = Some(text.trim().to_string()).filter(|t| !t.starts_with('['));
+    let opens = |line: &String| parse_descriptor(line, network).as_ref() == Ok(&e);
+    let line = typed.into_iter().chain(enrollable(&e)).find(opens);
+    line.map(|l| (e, l)).ok_or_else(|| "This account cannot be saved.".into())
 }
 
 /// The account as one descriptor line for the Account screen, or `None` for a
@@ -449,6 +314,8 @@ enum AccountFrame {
     Incomplete { received: usize, expected: Option<usize> },
     /// Not an account this app reads, with a reason that repeats nothing scanned.
     Unread(Option<String>),
+    /// An account description, but not a complete or clear one (§4.1).
+    Refused(DescriptorError),
     Accounts(Vec<Enrollment>),
 }
 
@@ -460,6 +327,7 @@ impl AccountFrame {
                 json!({"state": "incomplete", "received": received, "expected": expected})
             }
             AccountFrame::Unread(Some(e)) => json!({"state": "error", "error": format!("{UNREAD} ({e}).")}),
+            AccountFrame::Refused(e) => json!({"state": "error", "error": format!("{UNREAD}. {e}")}),
             _ => json!({"state": "error", "error": format!("{UNREAD}.")}),
         }
     }
@@ -474,7 +342,7 @@ fn restored_accounts(a: &EnrolledAccount) -> R<Vec<Enrollment>> {
         .iter()
         .map(|d| {
             Ok(Enrollment {
-                kind: script_kind_of(d.script),
+                kind: kind_of(d.script),
                 xpub: Xpub::parse(&d.xpub).map_err(|e| format!("Bad extended key: {e:?}"))?,
                 fingerprint: d.master_fingerprint,
                 account_path: d.account_path.clone(),
@@ -655,20 +523,18 @@ fn brief(s: &Summary) -> Vec<BriefLine> {
 /// spends a coin of `p` is left out: only one of the two can confirm.
 /// Information only: no decision reads it.
 fn with_earlier(mut v: Value, st: &State, p: &Psbt, now: u64) -> Value {
-    let pays = |name: &str| {
-        p.outputs.iter().any(|o| {
-            st.payees.iter().any(|e| e.name == name && e.addresses.iter().any(|a| a.script == o.txout.script))
-        })
-    };
+    let pays = |e: &&PayeeEntry| p.outputs.iter().any(|o| e.addresses.iter().any(|a| a.script == o.txout.script));
+    let payees: Vec<_> = st.payees.iter().filter(pays).collect();
     v["earlier"] = st
         .approvals
         .iter()
         .filter(|a| {
             a.txid != p.txid
-                && (!a.status.settled() || a.status == Status::Mined && now < a.confirmed_at.max(a.release_at).saturating_add(DAY))
+                && (!a.status.settled() || a.status == Status::Mined && (now < a.confirmed_at.max(a.release_at).saturating_add(DAY) || !st.waited_a_day(&a.txid)))
                 && !a.inputs.iter().any(|i| p.inputs.iter().any(|j| j.prevout == *i))
         })
-        .flat_map(|a| a.paid.iter().filter(|(name, _)| pays(name)).map(move |(name, sats)| (a, name, sats)))
+        .flat_map(|a| payees.iter().map(move |e| (a, e.name.as_str(), a.paid_to(e))))
+        .filter(|(_, _, sats)| *sats > 0)
         .map(|(a, name, sats)| json!({"name": name, "sats": sats, "confirmed_at": a.confirmed_at}))
         .collect();
     v
@@ -728,6 +594,7 @@ impl App {
         state.approvals = approvals;
         state.spent = spent;
         state.given_out = given_out;
+        state.timer = ledger.map(ledger_timer).transpose()?.flatten();
         Ok(App {
             enroll: saved.enroll.clone(),
             enrollment,
@@ -742,6 +609,36 @@ impl App {
             saved,
             saved_bytes,
         })
+    }
+
+    /// [`App::open`] with the phone's running timer: `uptime` is the seconds
+    /// since the phone started, sleep included. The app always opens this way.
+    /// Without it, as in tests of the clocks alone, no wait reads the timer.
+    pub fn open_at(config: Option<&[u8]>, ledger: Option<&[u8]>, uptime: u64) -> R<App> {
+        let mut app = App::open(config, ledger)?;
+        app.state.timer.get_or_insert_with(|| Timer::new(uptime)).advance(uptime);
+        Ok(app)
+    }
+
+    /// Bring the timer up to date, before anything that reads or writes. While
+    /// the app is open the phone has not restarted, so a lower reading than the
+    /// last is wrong. It is ignored, and nobody is told: waits only get longer.
+    pub fn tick(&mut self, uptime: u64) {
+        if let Some(t) = self.state.timer.as_mut().filter(|t| uptime >= t.uptime) {
+            t.advance(uptime);
+        }
+    }
+
+    /// Save the timer's count, so that a restart loses little of a wait. Every
+    /// other write saves it too. Writes nothing while nothing needs the count.
+    pub fn save_timer<S: Sink>(&mut self, sink: &mut S) -> Value {
+        let needed = self.state.timer.is_some() && (self.state.waiting() || self.state.counting());
+        if needed {
+            if let Err(e) = self.rewrite(sink, self.extras.clone()) {
+                return json!({"result": "error", "error": format!("Not saved: {e:?}")});
+            }
+        }
+        json!({"result": "ok", "saved": needed})
     }
 
     fn network(&self) -> Network {
@@ -793,7 +690,7 @@ impl App {
         out
     }
 
-    /// Save the initial enrollment.
+    /// Save without a change to the state, as after the enrollment.
     fn rewrite<S: Sink>(&mut self, sink: &mut S, extras: Vec<Extra>) -> R<()> {
         self.with_store(sink, 0, extras, |st, c| c.commit(st)).map_err(|e| match e {
             SaveError::Sink(e) => e,
@@ -938,20 +835,16 @@ impl App {
 
     /// `_now` is unused: enrollment dates nothing and settles nothing.
     pub fn enroll<S: Sink>(&mut self, sink: &mut S, descriptor: &str, network: Network, _now: u64) -> Value {
-        let e = match parse_descriptor(descriptor, network) {
-            Ok(e) => e,
+        let (e, line) = match new_account(descriptor, network) {
+            Ok(x) => x,
             Err(e) => return json!({"result": "error", "error": e}),
         };
         if !self.state.approvals.is_empty() || !self.state.payees.is_empty() {
             return json!({"result": "error", "error": "Remove every payee and approval before enrolling another account."});
         }
         let before = (self.enroll.clone(), self.enrollment.clone(), self.backup);
-        // A bare key is kept as the descriptor it stands for, so that the
-        // Account screen names its script type.
-        let typed = descriptor.trim();
-        let line = enrollable(&e).filter(|_| typed.starts_with('['));
         self.enroll = Some(EnrollRecord {
-            descriptor: line.unwrap_or_else(|| typed.to_string()),
+            descriptor: line,
             network,
         });
         self.enrollment = Some(e);
@@ -991,7 +884,7 @@ impl App {
                 Ok(AccountProgress::Incomplete { received, expected }) => {
                     return AccountFrame::Incomplete { received, expected };
                 }
-                Ok(AccountProgress::Complete(a)) => restored_accounts(&a),
+                Ok(AccountProgress::Complete(a)) => restored_accounts(&a).map_err(|_| None),
                 Err(e) => return AccountFrame::Unread(Some(format!("{e:?}"))),
             }
         } else if is_bbqr(trimmed) {
@@ -1006,8 +899,8 @@ impl App {
                         return AccountFrame::Incomplete { received, expected };
                     }
                     Some((_, bytes)) => core::str::from_utf8(bytes)
-                        .map_err(|_| "Not UTF-8.".into())
-                        .and_then(read_backup_text),
+                        .map_err(|_| None)
+                        .and_then(|t| read_account(t).map(|e| vec![e]).map_err(Some)),
                 },
                 Err(e) => {
                     if e == BbqrError::Mismatch {
@@ -1017,13 +910,14 @@ impl App {
                 }
             }
         } else {
-            read_backup_text(frame)
+            read_account(frame).map(|e| vec![e]).map_err(Some)
         };
         self.backup_reset();
         match read {
             Ok(a) => AccountFrame::Accounts(a),
-            // The readers' own errors can quote the text, so they are dropped.
-            Err(_) => AccountFrame::Unread(None),
+            // `Script`: not a descriptor at all.
+            Err(None | Some(DescriptorError::Script)) => AccountFrame::Unread(None),
+            Err(Some(e)) => AccountFrame::Refused(e),
         }
     }
 
@@ -1066,6 +960,8 @@ impl App {
         };
         let restored = match self.account_frame(frame) {
             AccountFrame::Accounts(a) => a,
+            // What the signer shows is not the owner's to correct here.
+            AccountFrame::Refused(_) => return error(format!("{UNREAD}.")),
             other => return other.answer(),
         };
         let n = self.network();
@@ -1144,9 +1040,10 @@ impl App {
         }
         // Show the state Confirm will act on: Confirm records the chain's
         // spends first, which can void approvals and free cap headroom.
+        let clocks = Clocks::new(now, chain.chain.mtp);
         let mut st = self.state.clone();
         if !chain.spends.is_empty()
-            && st.observe_spends(&mut Preview, &chain.spends, Clocks::new(now, chain.chain.mtp)).is_err()
+            && st.observe_spends(&mut Preview, &chain.spends, clocks).is_err()
         {
             return hold("The chain's spends cannot be applied.");
         }
@@ -1181,7 +1078,10 @@ impl App {
         if let Some(why) = st.already_on_chain(&chain.spends, &p.txid, typed.as_ref()) {
             return hold(why);
         }
-        let s = summarize(&ctx, &p, self.network());
+        let mut s = summarize(&ctx, &p, self.network());
+        s.release_time = s.release_time.map(|end| {
+            u64::try_from(end).map_or(end, |end| st.settled(clocks).wait_end(&p, end, clocks).into())
+        });
         let relay_error = (s.decision == Decision::Matched)
             .then(|| signing_qr(&ctx, psbt, &chain.txs).err())
             .flatten();
@@ -1283,7 +1183,7 @@ impl App {
         picked
             .map(|a| {
                 let x = self.extras.iter().find(|e| e.txid == a.txid);
-                let paid = a.paid.iter().fold(0u64, |t, (_, sats)| t.saturating_add(*sats));
+                let paid = a.paid.iter().fold(0u64, |t, q| t.saturating_add(q.amount));
                 json!({
                     "txid": txid_display(&a.txid),
                     "status": codec::status_name(a.status),
@@ -1371,24 +1271,20 @@ impl App {
             Ok(x) => x,
             Err(e) => return error(&e),
         };
-        let enrolled = |s: &Bytes| {
-            let payee = self.state.payees.iter().find(|e| e.name == intended.payee);
-            payee.is_some_and(|e| e.addresses.iter().any(|a| a.script == *s))
-        };
-        let Some(script) = intended.script.clone().filter(enrolled) else {
+        let payee = self.state.payees.iter().find(|e| e.name == intended.payee);
+        let enrolled = |e: &&PayeeEntry| e.addresses.iter().any(|a| Some(&a.script) == intended.script.as_ref());
+        let (Some(payee), Some(script)) = (payee.filter(enrolled), intended.script.clone()) else {
             return error("This address is not in your payee book.");
         };
-        let same = (intended.payee.clone(), intended.amount);
         let this = [BriefLine {
             name: intended.payee.clone(),
             sats: intended.amount,
             address: address(self.network(), &script).map(|a| grouped(&a)).unwrap_or_default(),
         }];
-        // `paid` is a total per name. The address can also have been paid under
-        // another name, or together with the payee's other addresses.
-        let pays = |b: &BriefLine| (b.sats, &b.address) == (this[0].sats, &this[0].address);
+        // This much to the payee in total, or to this address beside its others.
         let mut already = self.in_force(|a| {
-            a.paid.contains(&same) || self.extras.iter().any(|x| x.txid == a.txid && x.brief.iter().any(pays))
+            a.paid_to(payee) == intended.amount
+                || a.paid.iter().any(|q| (&q.script, q.amount) == (&script, intended.amount))
         });
         if !already.is_empty() && !again {
             // It is this payment only if it pays this address this amount and
@@ -1549,12 +1445,17 @@ impl App {
         if v["decision"] == "WAIT" {
             if let (Ok(p), Ok(ext)) = (decoded(&extra.psbt), self.external(chain, now, a.intended.clone())) {
                 v["release_at"] = match self.state.clone().release(&mut Preview, ext, &p) {
-                    Err(StateError::TooEarly { release_at }) => json!(release_at),
+                    Err(StateError::TooEarly { release_at }) => json!(self.wait_end(&p, release_at, Clocks::new(now, chain.chain.mtp))),
                     _ => Value::Null,
                 };
             }
         }
         v
+    }
+
+    /// [`State::wait_end`] under the rules in force.
+    fn wait_end(&self, p: &Psbt, end: u64, clocks: Clocks) -> u64 {
+        self.state.settled(clocks).wait_end(p, end, clocks)
     }
 
     /// Release requires a live hold even if the UI began unlocking earlier.
@@ -1759,9 +1660,10 @@ impl App {
             // committing or reserving them again.
             Action::Confirm { .. } | Action::Redisplay => st.confirm(c, ext, &p),
         });
+        let shown = |end| self.wait_end(&p, end, Clocks::new(now, chain.chain.mtp));
         match result {
             Ok(Confirmed::Held { txid, release_at }) => json!({
-                "result": "held", "txid": txid_display(&txid), "release_at": release_at,
+                "result": "held", "txid": txid_display(&txid), "release_at": shown(release_at),
             }),
             Ok(Confirmed::Show(q)) => match prepared {
                 Some(bytes) if q.txid == p.txid => json!({
@@ -1775,6 +1677,7 @@ impl App {
                         let fs = fs.clone();
                         explain_shared_change(state_err(e, n), &ctx, &p, &fs, n)
                     }
+                    StateError::TooEarly { release_at } => state_err(StateError::TooEarly { release_at: shown(*release_at) }, n),
                     _ => state_err(e, n),
                 };
                 if v["result"] == "refused" {
@@ -2054,7 +1957,8 @@ impl App {
     /// show as settled only once both clocks pass them, as at a check.
     pub fn view(&self, now: u64, mtp: u64) -> Value {
         let n = self.network();
-        let st = self.state.settled(Clocks::new(now, mtp));
+        let clocks = Clocks::new(now, mtp);
+        let st = self.state.settled(clocks);
         json!({
             "enroll": self.enroll.as_ref().map(|e| json!({
                 "descriptor": e.descriptor,
@@ -2073,9 +1977,12 @@ impl App {
                 v["advice"] = json!(describe::backup_advice(b.passed));
                 v
             }),
+            // Whether the timer's count is to be saved now and then: soon while
+            // a wait of a day or so runs, else while a payment counts this month.
+            "timer": if st.waiting() { json!("wait") } else if st.counting() { json!("month") } else { Value::Null },
             "rules": codec::rules_json(&st.rules),
             "window": {"external": st.window.external, "internal": st.window.internal},
-            "pending": st.pending.iter().map(|(at, s)| json!({"at": at, "setting": codec::setting_json(s)})).collect::<Vec<_>>(),
+            "pending": st.pending_from(clocks).into_iter().map(|(at, s)| json!({"at": at, "setting": codec::setting_json(s)})).collect::<Vec<_>>(),
             "payees": st.payees.iter().map(|e| json!({
                 "name": e.name,
                 "cooling_off": e.cooling_off,
@@ -2085,17 +1992,22 @@ impl App {
                     "script": hex(&a.script),
                     "usable": script_kind(&a.script).standard(),
                     "added_at": a.added_at,
-                    "cooling_until": a.added_at.saturating_add(e.cooling_off.max(aegis_check::rules::DAY)),
+                    "cooling_until": st.cooling_until(e, a, clocks),
                     "method": match a.method { Method::Scanned => "scanned", Method::TypedAndConfirmed => "typed" },
                 })).collect::<Vec<_>>(),
             })).collect::<Vec<_>>(),
             "approvals": st.approvals.iter().map(|a| {
                 let x = self.extras.iter().find(|e| e.txid == a.txid);
+                let held = x.filter(|_| a.status == Status::Held).and_then(|x| decoded(&x.psbt).ok());
+                // For the reminders, in seconds that the phone clock cannot move.
+                let timer = held.as_ref().and_then(|p| st.hold_timer(p));
                 json!({
                     "txid": txid_display(&a.txid),
                     "status": codec::status_name(a.status),
                     "confirmed_at": a.confirmed_at,
-                    "release_at": a.release_at,
+                    "release_at": held.as_ref().map_or(a.release_at, |p| st.wait_end(p, a.release_at, clocks)),
+                    "waited": timer.map(|t| t.0),
+                    "left": timer.map(|t| t.1),
                     "debit": a.debit,
                     "exposed": x.is_some_and(|e| e.relay.is_some()),
                     "cancel_only": x.is_some_and(|e| e.cancel_only),

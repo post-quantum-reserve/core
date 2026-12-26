@@ -242,13 +242,18 @@ def unchecked_projects(android: Path = ANDROID, projects=PROJECTS) -> list[str]:
     file. A build with no metadata file verifies nothing, even in strict mode
     (all seen with Gradle 8.14.3).
 
-    A linked directory is an error too: the search does not follow links, so a
-    build behind one would go unseen.
+    Any link is an error too, `android` itself included: the search does not
+    follow links, so a build behind one would go unseen. That covers a link with
+    no target yet, which os.walk lists as a file.
+
+    Limit: Gradle 8 also runs a build whose settings file has another name when
+    a command gives it with -c. This search does not see such a build.
     """
-    links = [Path(d) / n for d, dirs, _ in os.walk(android) for n in dirs if (Path(d) / n).is_symlink()]
+    links = [p for p in [android, *(Path(d) / n for d, dirs, files in os.walk(android) for n in dirs + files)]
+             if p.is_symlink()]
     found = {Path(d) for d, _, files in os.walk(android)
              if Path(d).name == "buildSrc" or any(f.startswith("settings.gradle") for f in files)}
-    return ([f"{p}: a linked directory, which this checker does not follow" for p in sorted(links)]
+    return ([f"{p}: a link, which this checker does not follow" for p in sorted(links)]
             + [f"{p}: a Gradle project this checker does not cover; add it to PROJECTS"
                for p in sorted(found - set(projects))]
             + [f"{p}: listed in PROJECTS but has no settings.gradle file" for p in sorted(set(projects) - found)])

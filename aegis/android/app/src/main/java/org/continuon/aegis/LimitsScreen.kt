@@ -80,7 +80,7 @@ internal fun Ui.waiting(view: JSONObject, shown: (JSONObject) -> Boolean = { tru
     val some = (0 until pending.length()).map { pending.getJSONObject(it) }.filter { shown(it.getJSONObject("setting")) }
     if (some.isEmpty()) return
     text("Waiting to take effect", bold = true)
-    for (p in some) text("${change(p.getJSONObject("setting"))} at ${Ui.time(p.getLong("at"))}", size = 13f)
+    for (p in some) text("${change(p.getJSONObject("setting"))} ${Ui.time(p.getLong("at"))} at the earliest", size = 13f)
     text("To drop a waiting change, save the value now in force again.", size = 13f)
 }
 

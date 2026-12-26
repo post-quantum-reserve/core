@@ -28,7 +28,7 @@ An entry is a debt, not an excuse: add one only for a break that is reported in 
 
 ## What it does not cover
 
-- The screens, notifications, reminders and reports. For promise 6 it compares only the summary's data, before a screen draws it.
+- The screens, notifications, reminders, alarms and reports. The machine makes the hourly save itself, in some histories and not in others. For promise 6 it compares only the summary's data, before a screen draws it.
 - `MainActivity.kt`. The machine repeats the order of its calls (sync, check, unlock, act) by hand.
 - Taproot accounts: the account here is a P2WPKH one, on regtest.
 - The Trezor path, promise 11, a real phone, a real Keystore and the fingerprint prompt.

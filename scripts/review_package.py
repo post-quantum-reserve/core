@@ -92,7 +92,7 @@ def build(number, base, head, diff_base=None):
 
     patch = git(*diff, "--full-index", "--text", "--").decode()
     footer = f"END PR {number} {head} ({len(files)} paths)"
-    result = f"""# Review package for post-quantum-reserve/core PR #{number}
+    result = f"""# Review package for continuon-org/core PR #{number}
 
 Head {head}
 Base main {base}{"" if diff_base == base else f"""

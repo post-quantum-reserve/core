@@ -18,6 +18,7 @@ A new or changed rule in wave 2 needs a row here. [`test_valid_block_coverage.py
 | 2.2 | `block_id` | `blockId` | CodecSpec |
 | 2.2 | `pow_hash`, from both hash functions | `powHash`, `powOuterOf`, `powContextOf` | CodecSpec |
 | 2.3 | The tag and contents of every hashed byte string | `HashInput.bytes` | CodecSpec |
+| 2.4 | The scheme byte is `0x01` or `0x02` | `schemeCodec` | CodecSpec |
 | 3.1 | Genesis nonce and `prev_hash` are zero, its ID is the pinned one, both roots match | `validGenesis` | ValidBlockSpec |
 | 3.1 | Genesis needs no proof of work | `validGenesis` | ValidBlockSpec |
 | 3.1 | Genesis holds one coinbase, of height 0 | `genesisBody` | ValidBlockSpec |
@@ -64,10 +65,10 @@ These parts of wave 2 decide nothing about whether a block is valid.
 | 1 | Which hash functions are used | A choice of primitive. `SHA3-256` is `Env.hash` and `BLAKE3` is `Network.blake3`, and `powHash` is the only definition that uses `BLAKE3` |
 | 1 | The HBM plane and reserved hash tags | Outside consensus |
 | 2.2 | Peer inventory and light-client linkage | Uses of `block_id`, not rules |
-| 3.2 | The timestamp a miner puts in a template | Miner advice. `TemplateTimestampValidStmt` proves that it passes |
+| 2.4 | The editions of the outside standards, and the parameter set behind each scheme byte | Choices of primitives. `Env.verify` receives the scheme |
+| 3.4 | The timestamp a miner puts in a template | Miner advice. `TemplateTimestampValidStmt` proves that it passes |
 | 3.4 | Which invalid results a node may remember | Node behaviour. Both kinds are invalid here |
 | 3.4 | Blocks more than 900 seconds ahead of the local clock | They wait, and become valid later |
-| 4.4 | The parameter set behind each scheme byte | A choice of primitive. `Env.verify` receives the scheme |
 | 4.5 | The final `extra_sig_weight` values | Open (#65, #85). `Network.extraSigWeight` is a parameter, and the theorems hold for any value |
 | 4.5 | The weight of a genesis block | Not checked, because it cannot fail: one coinbase without outputs makes a block of at most 257 bytes |
 | 5 | Milestones, plateaus and how Rust widens integers | Consequences of the formula, proved in `EmissionProofs.lean`, and advice on the code |

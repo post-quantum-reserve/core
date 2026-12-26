@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Deterministic repository lint and policy checks for post-quantum-reserve/core (stdlib only)."""
+"""Deterministic repository lint and policy checks for continuon-org/core (stdlib only)."""
 
 from __future__ import annotations
 
@@ -1158,10 +1158,10 @@ def _is_contained_dir(files_root: Path, rel_path_str: str) -> bool:
     return candidate.resolve().is_relative_to(files_root)
 
 
-DISCOVERY_REPO_ORIGIN_PREFIX = "https://github.com/post-quantum-reserve/core/"
-DISCOVERY_RAW_MAIN_PREFIX = "https://raw.githubusercontent.com/post-quantum-reserve/core/main/"
-DISCOVERY_BLOB_MAIN_PREFIX = "https://github.com/post-quantum-reserve/core/blob/main/"
-DISCOVERY_TREE_MAIN_PREFIX = "https://github.com/post-quantum-reserve/core/tree/main/"
+DISCOVERY_REPO_ORIGIN_PREFIX = "https://github.com/continuon-org/core/"
+DISCOVERY_RAW_MAIN_PREFIX = "https://raw.githubusercontent.com/continuon-org/core/main/"
+DISCOVERY_BLOB_MAIN_PREFIX = "https://github.com/continuon-org/core/blob/main/"
+DISCOVERY_TREE_MAIN_PREFIX = "https://github.com/continuon-org/core/tree/main/"
 
 
 def has_g2_axioms_exe(lake_text: str) -> bool:
