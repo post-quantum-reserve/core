@@ -162,7 +162,7 @@ These are working defaults that Claude chose. Each can change in a release, befo
 
 ## 9. What is left
 
-No program runs the connections yet, so the methods of `node-rpc` still use a mempool of their own.
+Nothing in this draft. [`pqr-node`](./running-a-node.md) uses one list for its peers and for the programs on the same computer.
 
 ## 10. Tests
 

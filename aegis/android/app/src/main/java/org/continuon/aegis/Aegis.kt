@@ -41,7 +41,7 @@ object Aegis {
         handle = 0L
         return try {
             val l = vault.load()
-            handle = Native.appOpen(l.config, l.ledger)
+            handle = Native.appOpen(l.config, l.ledger, uptime())
             openError = if (handle == 0L) "Stored state refused: " + Native.lastError() else null
             handle != 0L
         } catch (e: Exception) {
@@ -100,6 +100,10 @@ object Aegis {
     }
 
     fun signer(): Signature = vault.configSigner()
+
+    /** Save how long the waits have run. Every other save does so too. */
+    @Synchronized
+    fun saveTimer(): JSONObject = ledger { h, s -> Native.appSaveTimer(h, s) }
 
     @Synchronized
     fun view(): JSONObject {
@@ -218,10 +222,12 @@ object Aegis {
      * Whether the app may act: nothing is frozen, and [handle] holds what the
      * sealed file holds. If that is not certain, because a save failed or an
      * interrupted one has only now been finished, the state is read again from
-     * the file first. Everything that acts on [handle] asks this before it does.
+     * the file first. Everything that acts on [handle] asks this before it does,
+     * so this also brings the waits up to date.
      */
     @Synchronized
-    fun ready(): Boolean = ::vault.isInitialized && (handle != 0L || reload()) && vault.ready() && (vault.inStep || reload())
+    fun ready(): Boolean = ::vault.isInitialized && (handle != 0L || reload()) && vault.ready() && (vault.inStep || reload()) &&
+        Native.appTick(handle, uptime())
 
     /** [handle], as recent as it can be, also while frozen: a sync needs only
      * the account, and a recovery that failed halfway needs a new sync. */

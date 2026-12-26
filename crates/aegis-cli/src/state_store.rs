@@ -271,6 +271,7 @@ pub fn seed_state_from_context(ctx: &Context) -> State {
         approvals,
         spent: Vec::new(),
         given_out: Vec::new(),
+        timer: None,
     }
 }
 
@@ -859,6 +860,7 @@ pub(crate) fn decode_state_json_with_network(
             approvals,
             spent,
             given_out,
+            timer: None,
         },
         network,
     ))

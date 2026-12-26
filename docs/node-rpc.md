@@ -55,7 +55,7 @@ Gives the network, the genesis ID, and the constants that this node's rules real
 
 Gives `genesis_id`, `height`, `tip` (a block ID), the tip's `timestamp` and `n_bits`, `chain_work`, and `pending_transactions`, the number of transactions that wait for a block.
 
-### `getblocktemplate {locking_digest}`
+### `getblocktemplate {locking_digest, coinbase_weight}`
 
 Gives the next block, ready except for its proof of work, with one coinbase output to `locking_digest`:
 
@@ -70,6 +70,12 @@ Gives the next block, ready except for its proof of work, with one coinbase outp
 A miner tries nonces until the header's `pow_hash` ([Wave 2 §2.2](../rfcs/specs/wave2-tier1-consensus.md#22-identity-and-pow)), read with the highest byte first, is not above `target`. The header is the first 144 bytes of the block. Then it sends the block to `submitblock`. It should ask for a new template every few seconds, because the time, the transactions or the parent may have changed.
 
 **Every template has passed the full check of a block, except proof of work, before a miner sees it** (item T1). The node takes the waiting transactions that [pay most](./mempool.md#3-the-order). Each was checked with the same rules when it came. If the check of the whole block still refuses, one of the two is wrong. The node then gives out a block without transactions at once, because mining must go on. At the next call it [finds the transaction to blame](./mempool.md#6-checks), drops it and gives out a block with those before it.
+
+A program that pays several miners at once, such as [`pqr-pool`](./mining-pool.md), puts its own coinbase into the template. It passes the weight of that coinbase as `coinbase_weight`, so that the node leaves room for it: 512 for each output, and the bytes around them. The value is optional and at most 524,488, which is enough for 1,024 outputs. Afterwards both roots in the header must be computed again, and the result passes `checktemplate` before anybody mines on it.
+
+### `checktemplate {block}`
+
+Gives `valid`: whether the block could follow the tip, by every rule except proof of work. It does not look at the clock, so `submitblock` can still answer `too_early`. It stores nothing. `false` does not say why. A block whose parent is not the tip any more is `false` too.
 
 ### `submitblock {block}`
 
@@ -127,7 +133,7 @@ Only `pqr-node` has this method. It says how the node stands with [other nodes](
 | `listening` | The address that accepts connections, or `null` |
 | `connections` | How many connections there are |
 | `first_sync_done` | Whether the node has looked for the best chain and caught up with it |
-| `synced` | Whether it has every block that anybody has shown it |
+| `synced` | Whether it has caught up with the chains that others have shown it. It stays `true` until more than 16 blocks are missing |
 | `best_header_height` | The height of the best chain by its headers. Its blocks may still be missing |
 | `last_failure` | The last failure of this computer, such as a full disk, or `null` |
 
