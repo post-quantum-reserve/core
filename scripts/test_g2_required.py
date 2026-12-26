@@ -50,7 +50,7 @@ class G2RequiredTests(unittest.TestCase):
         needs = re.search(r"(?m)^    needs: \[(.*)\]$", self.gate)
         self.assertIsNotNone(needs)
         self.assertEqual(set(needs[1].split(", ")), parts - {"g2-required"})
-        self.assertIn("\n    if: ${{ always() }}\n", self.gate)
+        self.assertIn("\n    if: ${{ !cancelled() }}\n", self.gate)
         # The name that main's ruleset requires.
         self.assertIn('    name: "G2: Lean 4 Build & Standard Axioms"\n', self.gate)
         for name in parts:
@@ -61,7 +61,7 @@ class G2RequiredTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("bash") and shutil.which("jq"), "needs bash and jq")
     def test_the_gate_passes_only_if_every_part_succeeded(self) -> None:
-        script = textwrap.dedent(self.gate.split("        run: |\n", 1)[1])
+        script = step(self.gate, "Require every part of G2")
 
         def run(results: dict[str, str]) -> int:
             needs = {name: {"result": result, "outputs": {}} for name, result in results.items()}
@@ -105,7 +105,7 @@ class G2StepTests(unittest.TestCase):
 
     def test_a_failing_checker_fails_its_step(self) -> None:
         for job, name, command in [
-                ("g2-lake-check", "Check default-target coverage, run lake check --paranoid",
+                ("g2-lake-check", "Check default-target coverage, run lake check --paranoid, compare vectors",
                  ["python3", "-I", "scripts/lean_check.py", "lean/a", "--paranoid"]),
                 ("spec-manifest", "Generate or verify the manifest of this commit",
                  ["python3", "-I", "scripts/spec_manifest.py", "check", "--commit", "HEAD"])]:
@@ -127,6 +127,21 @@ class G2StepTests(unittest.TestCase):
         self.assertEqual(list(self.dir.glob("lean/*/*.olean")), [])
         self.assertEqual(list(self.dir.glob("lean/*/.lake/*")), [])
         self.assertNotEqual(self.calls(script, 1)[0], 0)
+
+    def test_no_step_but_the_sandboxed_build_calls_lake_or_lean(self) -> None:
+        """Until #641 a second job built every package without a sandbox and compared the vectors
+        there. The scripts of "G2 tests" still build without one, so only they rely on that job."""
+        g2 = "".join(text for text in self.jobs.values() if '    name: "G2' in text)
+        commands = [line.strip() for line in g2.splitlines()
+                    if re.search(r"\b(lake (build|exe|env|query|check)|lean (--|-o))", line)
+                    and not re.search(r"^ *#|name: |echo ", line)]
+        self.assertEqual(commands, ['--chdir "$PWD/$PKG" lake build'])
+
+    def test_the_unlocked_audits_are_tested_before_any_build(self) -> None:
+        """The proofs' code runs when "G2 tests" builds them, and could repair a gutted
+        verification/*/Axioms.lean before its test (Gemini review of #690)."""
+        ran = re.findall(r"python3 (.*)", self.jobs["g2-audit-tests"])
+        self.assertEqual(ran[0], "-I scripts/test_axiom_audits.py -v AxiomAuditTests.test_verification_packages")
 
     def test_no_unlocked_file_in_scripts_runs(self) -> None:
         """`python3 -I` leaves scripts/ off the path. A script that put it back ran a pull request's

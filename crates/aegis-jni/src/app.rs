@@ -24,19 +24,22 @@ use aegis_check::bip32::{p2wpkh_script, Enrollment, Xpub};
 use aegis_check::intake::without_account_xpub;
 use aegis_check::psbt::{decode, non_witness_utxos, DecodeResult};
 use aegis_check::relay::rebuild_bytes;
-use aegis_qr::account::{bare_key_script, base58check_encode, AccountProgress, AccountScanner, AccountScript, EnrolledAccount};
+use aegis_qr::account::{base58check_encode, AccountProgress, AccountScanner, EnrolledAccount};
 use aegis_qr::bbqr::{is_bbqr, BbqrDecoder, BbqrError};
 use aegis_qr::bip21::{is_bip21, parse_bip21};
+use aegis_qr::descriptor::{kind_of, read_account, read_line, supported, Branches, DescriptorError};
 use aegis_qr::ur::UrEncoder;
 use aegis_qr::MAX_MESSAGE_LEN;
 use aegis_check::rules::{
-    input_funding, is_shared_change, script_kind, Account, Bytes, Chain, Decision, Finding, Intended, PerChain, Psbt, Rules, ScriptKind, Txid, DAY,
+    input_funding, is_shared_change, script_kind, Account, Bytes, Chain, Decision, Finding, FundingSource, Intended, PerChain, Psbt, Rules, ScriptKind, Txid, DAY,
 };
 use aegis_check::signed::{check_signed_with_history, unsigned_tx, Approved, SignedFinding, SignedNonce};
 use aegis_check::state::{
-    ApprovalRecord, Confirmed, Error as StateError, External, Method, Setting, State, Status, Store,
+    ApprovalRecord, Confirmed, Error as StateError, External, Method, PayeeEntry, Setting, State, Status,
+    Store, LOOSEN_DELAY,
 };
 use aegis_check::summary::{summarize, Role, Summary};
+use aegis_check::timer::Timer;
 use aegis_check::time::Clocks;
 use aegis_check::tx::{parse_tx, sha256d, Tx};
 use aegis_report::{build_psbt_report, build_signed_report, ChainTip, ReportError, ReportMeta, ReportScope};
@@ -46,7 +49,7 @@ use std::borrow::Cow;
 use serde_json::{json, Value};
 
 use crate::codec::{
-    self, config_decode, config_encode, hex, ledger_backup, ledger_decode, ledger_encode, ledger_public_keys, ledger_signed_nonces, network_name,
+    self, config_decode, config_encode, hex, ledger_backup, ledger_decode, ledger_encode, ledger_latest_seen, ledger_public_keys, ledger_signed_nonces, ledger_timer, network_name,
     txid_display, txid_parse, BackupMethod, BackupRecord, BriefLine, ChainInput, Config, EnrollRecord, Extra, R,
 };
 use crate::describe;
@@ -96,13 +99,21 @@ pub struct App {
     pub extras: Vec<Extra>,
     /// The last completed backup check of the enrolled account (§4.5).
     pub backup: Option<BackupRecord>,
-    /// Addresses, by script, whose public key is known to be public (§4.6),
+    /// Addresses, by script, whose public key is proven to be public (§4.6),
     /// oldest first and kept for good, also when another account is enrolled.
+    /// Receive, change and moves avoid them for good too, so nothing may enter
+    /// on a server's word alone: see [`keys_to_record`].
     /// Of the checks, only that of a move reads it.
     pub public_keys: Vec<Bytes>,
     /// The nonce of every signature that passed the check (§5.4 step 6),
     /// oldest first and kept for good, also when another account is enrolled.
     pub signed_nonces: Vec<SignedNonce>,
+    /// The latest time an imported chain snapshot has proved to this phone
+    /// (§3.1), kept for good, also over Start over and another account. No
+    /// record may be dated before it. It is the earlier of the snapshot's
+    /// median time past and the phone clock of its sync, so that a server's
+    /// blocks from the future alone cannot push it past the present.
+    pub latest_seen: u64,
     /// The account QR being scanned, for enrollment or the backup check, as
     /// far as it has been read.
     backup_scan: AccountScanner,
@@ -122,6 +133,9 @@ struct Commit<'a, S: Sink> {
     backup: Option<BackupRecord>,
     public_keys: &'a [Bytes],
     signed_nonces: &'a [SignedNonce],
+    latest_seen: u64,
+    /// The state before this change: what is not in it is a new record.
+    before: &'a State,
     saved: &'a Config,
     saved_bytes: &'a [u8],
     /// The rules' clock of this write, `min(now, mtp)`; 0 for a write made
@@ -134,9 +148,36 @@ struct Commit<'a, S: Sink> {
     ok: bool,
 }
 
+/// Why a [`Commit`] wrote nothing.
+#[derive(Debug)]
+enum SaveError {
+    /// A new record is dated before [`App::latest_seen`], given here.
+    Backdated(u64),
+    Sink(String),
+}
+
+impl From<String> for SaveError {
+    fn from(e: String) -> Self {
+        SaveError::Sink(e)
+    }
+}
+
+/// Whether `next` holds an approval, a payee address or a pending loosening
+/// that `before` does not and that is dated before `seen`. It reads the dates
+/// about to be stored, so no way of making a record can skip it.
+fn backdated(before: &State, next: &State, seen: u64) -> bool {
+    let known = |script: &Bytes| before.payees.iter().flat_map(|e| &e.addresses).any(|a| a.script == *script);
+    next.approvals.iter().any(|a| a.confirmed_at < seen && before.approval(&a.txid).is_none())
+        || next.payees.iter().flat_map(|e| &e.addresses).any(|a| a.added_at < seen && !known(&a.script))
+        || next.pending.iter().any(|p| p.0 < seen.saturating_add(LOOSEN_DELAY) && !before.pending.contains(p))
+}
+
 impl<S: Sink> Store for Commit<'_, S> {
-    type Error = String;
-    fn commit(&mut self, s: &State) -> Result<(), String> {
+    type Error = SaveError;
+    fn commit(&mut self, s: &State) -> Result<(), SaveError> {
+        if backdated(self.before, s, self.latest_seen) {
+            return Err(SaveError::Backdated(self.latest_seen));
+        }
         let cfg = Config::of(self.enroll, s);
         // Not an owner write: the saved config with some of its pending
         // loosenings settled, in order of their due times. Each was
@@ -167,7 +208,7 @@ impl<S: Sink> Store for Commit<'_, S> {
             .filter(|e| s.approval(&e.txid).is_some())
             .cloned()
             .collect();
-        let ledger = ledger_encode(&s.approvals, &s.spent, &s.given_out, &extras, self.backup.as_ref(), self.public_keys, self.signed_nonces);
+        let ledger = ledger_encode(&s.approvals, &s.spent, &s.given_out, &extras, self.backup.as_ref(), self.public_keys, self.signed_nonces, self.latest_seen, s.timer.as_ref());
         if unchanged {
             self.sink.write(self.saved_bytes, false, &ledger)?;
         } else {
@@ -180,7 +221,7 @@ impl<S: Sink> Store for Commit<'_, S> {
     }
 }
 
-fn state_err<E: core::fmt::Debug>(e: StateError<E>, n: Network) -> Value {
+fn state_err(e: StateError<SaveError>, n: Network) -> Value {
     match e {
         StateError::NotApprovable(d, fs) => json!({
             "result": "refused",
@@ -188,7 +229,13 @@ fn state_err<E: core::fmt::Debug>(e: StateError<E>, n: Network) -> Value {
             "tampering": fs.iter().any(Finding::is_tampering),
             "findings": fs.iter().map(|f| describe::finding(f, n)).collect::<Vec<_>>(),
         }),
-        StateError::Store(e) => json!({"result": "error", "error": format!("Not saved: {e:?}")}),
+        StateError::Store(SaveError::Backdated(seen)) => json!({
+            "result": "error",
+            "error": "ClockBehind",
+            "message": describe::clock_behind(seen),
+            "latest_seen": seen,
+        }),
+        StateError::Store(SaveError::Sink(e)) => json!({"result": "error", "error": format!("Not saved: {e:?}")}),
         StateError::TooEarly { release_at } => {
             json!({"result": "too_early", "release_at": release_at})
         }
@@ -213,167 +260,30 @@ fn state_err<E: core::fmt::Debug>(e: StateError<E>, n: Network) -> Value {
 
 // ---------------------------------------------------------------- Enrollment (§4.1)
 
-/// Parse `wpkh([fp/84'/c'/a']KEY)` or `tr([fp/86'/c'/a']KEY)`, optionally with
-/// a `/<0;1>/*` (or `/0/*`) suffix and a `#checksum`. The key must be an
-/// account-level extended key whose depth matches the path, on `network`.
+/// Read the descriptor of the account already enrolled. It says what it said
+/// when it was saved, so this refuses nothing that an earlier version of the
+/// app accepted: its owner would lose every record with it. A new account goes
+/// through [`new_account`].
 pub fn parse_descriptor(d: &str, network: Network) -> R<Enrollment> {
-    let e = read_descriptor(d)?;
-    let purpose = match e.kind {
-        ScriptKind::P2wpkh => 84,
-        ScriptKind::P2tr => 86,
-        _ => return Err("Only wpkh(...) and tr(...) descriptors are supported.".into()),
-    };
-    let coin = if network == Network::Mainnet { 0 } else { 1 };
-    let path = &e.account_path;
-    if path.len() != 3 || path[0] != purpose + H || path[1] != coin + H {
-        return Err(format!(
-            "Expected the path {purpose}'/{coin}'/account' for this script type and network."
-        ));
+    let (e, branches) = read_line(d.trim()).map_err(|e| e.to_string())?;
+    if branches == Branches::Change {
+        return Err(DescriptorError::ChangeOnly.to_string());
     }
-    if e.xpub.is_mainnet() != Some(network == Network::Mainnet) {
-        return Err("The extended key is for another network.".into());
-    }
-    if e.xpub.depth != 3 || e.xpub.child_number != path[2] {
-        return Err("The extended key is not the account key at that path.".into());
-    }
+    supported(&e, network).map_err(|e| e.to_string())?;
     Ok(e)
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Tail {
-    Bare,
-    Multipath,
-    Receive,
-    Change,
-}
-
-fn read_descriptor_tail(d: &str) -> R<(Enrollment, Tail)> {
-    if d.contains(['\n', '\r']) {
-        return Err("A descriptor must be one line.".into());
-    }
-    // BIP 380: a `#checksum` is optional, but one that is present must match.
-    let d = match d.rsplit_once('#') {
-        Some((body, sum)) => {
-            if aegis_qr::account::bip380_descriptor_checksum(body).as_ref().map(|c| &c[..]) != Some(sum.as_bytes()) {
-                return Err("The descriptor checksum does not match; it may be mistyped or corrupted.".into());
-            }
-            body
-        }
-        None => d,
-    };
-    let (kind, inner, close) = if let Some(script) = bare_key_script(d) {
-        // A bare key expression, as SeedSigner and Krux show an account.
-        (script_kind_of(script), d, "")
-    } else if let Some(r) = d.strip_prefix("wpkh(") {
-        (ScriptKind::P2wpkh, r, ")")
-    } else if let Some(r) = d.strip_prefix("tr(") {
-        (ScriptKind::P2tr, r, ")")
-    } else if let Some(r) = d.strip_prefix("sh(wpkh(") {
-        (ScriptKind::P2sh, r, "))")
-    } else if let Some(r) = d.strip_prefix("pkh(") {
-        (ScriptKind::P2pkh, r, ")")
-    } else {
-        return Err("Only wpkh(...) and tr(...) descriptors are supported.".into());
-    };
-    let inner = inner
-        .strip_suffix(close)
-        .ok_or("The descriptor is missing its closing bracket.")?;
-    let inner = inner
-        .strip_prefix('[')
-        .ok_or("The descriptor needs its key origin: [fingerprint/path].")?;
-    let (origin, key) = inner.split_once(']').ok_or("Unclosed key origin.")?;
-    let (key, tail) = if let Some(k) = key.strip_suffix("/<0;1>/*") {
-        (k, Tail::Multipath)
-    } else if let Some(k) = key.strip_suffix("/0/*") {
-        (k, Tail::Receive)
-    } else if let Some(k) = key.strip_suffix("/1/*") {
-        (k, Tail::Change)
-    } else {
-        (key, Tail::Bare)
-    };
-    let mut parts = origin.split('/');
-    let fp = codec::unhex(parts.next().unwrap_or(""))?;
-    let fingerprint: [u8; 4] = fp
-        .try_into()
-        .map_err(|_| "The fingerprint must be 4 bytes.".to_string())?;
-    let mut path = Vec::new();
-    for p in parts {
-        let (n, hard) = match p.strip_suffix('\'').or_else(|| p.strip_suffix('h')) {
-            Some(n) => (n, true),
-            None => (p, false),
-        };
-        // `parse` alone would also take a plus sign.
-        let digits = n.bytes().all(|b| b.is_ascii_digit());
-        let n: u32 = n.parse().ok().filter(|_| digits).ok_or_else(|| format!("Bad path step {p}."))?;
-        if n >= H || !hard {
-            return Err("The account path must be hardened.".into());
-        }
-        path.push(n + H);
-    }
-    let xpub = Xpub::parse(key).map_err(|e| format!("Bad extended key: {e:?}"))?;
-    if path.len() != usize::from(xpub.depth) || path.last().copied().unwrap_or(0) != xpub.child_number {
-        return Err("The extended key is not the account key at that path.".into());
-    }
-    Ok((
-        Enrollment {
-            kind,
-            xpub,
-            fingerprint,
-            account_path: path,
-        },
-        tail,
-    ))
-}
-
-/// Read a single-key account descriptor of any script type and network, as
-/// [`parse_descriptor`] and as a restored signer may show it (§4.5). Its
-/// script type, path and network are not judged here.
-fn read_descriptor(d: &str) -> R<Enrollment> {
-    let (e, tail) = read_descriptor_tail(d.trim())?;
-    if tail == Tail::Change {
-        return Err("A change-only descriptor does not name the receive branch.".into());
-    }
-    Ok(e)
-}
-
-/// Read descriptor text from a backup check QR or BBQr `U` series: either one
-/// line, or separate `/0/*` and `/1/*` lines naming the same account.
-fn read_backup_text(text: &str) -> R<Vec<Enrollment>> {
-    let stripped = text
-        .strip_suffix("\r\n")
-        .or_else(|| text.strip_suffix('\n'))
-        .unwrap_or(text);
-    // Blank lines around one descriptor don't make it a two-line export.
-    let two = stripped.split_once('\n').filter(|_| text.trim().contains('\n'));
-    let e = if let Some((first, second)) = two {
-        let first = first.strip_suffix('\r').unwrap_or(first);
-        let (a, ta) = read_descriptor_tail(first)?;
-        let (b, tb) = read_descriptor_tail(second)?;
-        if !matches!((ta, tb), (Tail::Receive, Tail::Change) | (Tail::Change, Tail::Receive)) {
-            return Err("Two-line export must have one /0/* line and one /1/* line.".into());
-        }
-        if a != b {
-            return Err("Receive and change lines do not name the same account.".into());
-        }
-        a
-    } else {
-        read_descriptor(text)?
-    };
-    // Wallets write a master fingerprint they do not know as zeros. As in a
-    // UR, that is a missing one, not a different one.
-    if e.fingerprint == [0, 0, 0, 0] {
-        return Err("No master fingerprint.".into());
-    }
-    Ok(vec![e])
-}
-
-fn script_kind_of(s: AccountScript) -> ScriptKind {
-    match s {
-        AccountScript::P2wpkh => ScriptKind::P2wpkh,
-        AccountScript::P2tr => ScriptKind::P2tr,
-        AccountScript::P2shP2wpkh => ScriptKind::P2sh,
-        AccountScript::P2pkh => ScriptKind::P2pkh,
-    }
+/// Read the account to enroll from typed or pasted text (§4.1), with the one
+/// line to save for it: the text itself, or the descriptor that a bare key or
+/// two lines stand for. That line is read back here as a restart will read it,
+/// so nothing is saved that would not open again.
+fn new_account(text: &str, network: Network) -> R<(Enrollment, String)> {
+    let e = read_account(text).map_err(|e| e.to_string())?;
+    supported(&e, network).map_err(|e| e.to_string())?;
+    let typed = Some(text.trim().to_string()).filter(|t| !t.starts_with('['));
+    let opens = |line: &String| parse_descriptor(line, network).as_ref() == Ok(&e);
+    let line = typed.into_iter().chain(enrollable(&e)).find(opens);
+    line.map(|l| (e, l)).ok_or_else(|| "This account cannot be saved.".into())
 }
 
 /// The account as one descriptor line for the Account screen, or `None` for a
@@ -404,6 +314,8 @@ enum AccountFrame {
     Incomplete { received: usize, expected: Option<usize> },
     /// Not an account this app reads, with a reason that repeats nothing scanned.
     Unread(Option<String>),
+    /// An account description, but not a complete or clear one (§4.1).
+    Refused(DescriptorError),
     Accounts(Vec<Enrollment>),
 }
 
@@ -415,6 +327,7 @@ impl AccountFrame {
                 json!({"state": "incomplete", "received": received, "expected": expected})
             }
             AccountFrame::Unread(Some(e)) => json!({"state": "error", "error": format!("{UNREAD} ({e}).")}),
+            AccountFrame::Refused(e) => json!({"state": "error", "error": format!("{UNREAD}. {e}")}),
             _ => json!({"state": "error", "error": format!("{UNREAD}.")}),
         }
     }
@@ -429,7 +342,7 @@ fn restored_accounts(a: &EnrolledAccount) -> R<Vec<Enrollment>> {
         .iter()
         .map(|d| {
             Ok(Enrollment {
-                kind: script_kind_of(d.script),
+                kind: kind_of(d.script),
                 xpub: Xpub::parse(&d.xpub).map_err(|e| format!("Bad extended key: {e:?}"))?,
                 fingerprint: d.master_fingerprint,
                 account_path: d.account_path.clone(),
@@ -533,7 +446,7 @@ fn explain_shared_change(mut v: Value, ctx: &aegis_check::rules::Context, p: &Ps
     unused.chain.used.retain(|s| !taken(s));
     let own = summarize(&unused, p, n);
     v["shared_change"] = json!(true);
-    v["tampering"] = json!(own.findings.iter().any(Finding::is_tampering));
+    v["tampering"] = json!(fs.iter().any(|f| f.is_tampering() && !is_shared_change(ctx, p, f)));
     v["findings"] = core::iter::once(describe::CHANGE_USED_BY_ANOTHER.to_string())
         .chain(own.findings.iter().map(|f| describe::finding(f, n)))
         .collect();
@@ -573,6 +486,9 @@ fn summary_json(s: &Summary, relay_error: Option<String>) -> Value {
         "inputs": s.inputs.iter().map(|i| json!({
             "outpoint": format!("{}:{}", i.txid_display, i.outpoint.vout),
             "sats": i.sats,
+            // False: the wallet's claim, which no previous transaction backs
+            // (§5.1#2 allows that for Taproot inputs alone).
+            "verified": i.source == Some(FundingSource::Verified),
         })).collect::<Vec<_>>(),
         "fee": s.fee,
         "vsize": s.vsize,
@@ -610,20 +526,18 @@ fn brief(s: &Summary) -> Vec<BriefLine> {
 /// spends a coin of `p` is left out: only one of the two can confirm.
 /// Information only: no decision reads it.
 fn with_earlier(mut v: Value, st: &State, p: &Psbt, now: u64) -> Value {
-    let pays = |name: &str| {
-        p.outputs.iter().any(|o| {
-            st.payees.iter().any(|e| e.name == name && e.addresses.iter().any(|a| a.script == o.txout.script))
-        })
-    };
+    let pays = |e: &&PayeeEntry| p.outputs.iter().any(|o| e.addresses.iter().any(|a| a.script == o.txout.script));
+    let payees: Vec<_> = st.payees.iter().filter(pays).collect();
     v["earlier"] = st
         .approvals
         .iter()
         .filter(|a| {
             a.txid != p.txid
-                && (!a.status.settled() || a.status == Status::Mined && now < a.confirmed_at.max(a.release_at).saturating_add(DAY))
+                && (!a.status.settled() || a.status == Status::Mined && (now < a.confirmed_at.max(a.release_at).saturating_add(DAY) || !st.waited_a_day(&a.txid)))
                 && !a.inputs.iter().any(|i| p.inputs.iter().any(|j| j.prevout == *i))
         })
-        .flat_map(|a| a.paid.iter().filter(|(name, _)| pays(name)).map(move |(name, sats)| (a, name, sats)))
+        .flat_map(|a| payees.iter().map(move |e| (a, e.name.as_str(), a.paid_to(e))))
+        .filter(|(_, _, sats)| *sats > 0)
         .map(|(a, name, sats)| json!({"name": name, "sats": sats, "confirmed_at": a.confirmed_at}))
         .collect();
     v
@@ -670,6 +584,7 @@ impl App {
         let backup = ledger.map(ledger_backup).transpose()?.flatten();
         let public_keys = ledger.map(ledger_public_keys).transpose()?.unwrap_or_default();
         let signed_nonces = ledger.map(ledger_signed_nonces).transpose()?.unwrap_or_default();
+        let latest_seen = ledger.map(ledger_latest_seen).transpose()?.unwrap_or_default();
         let enrollment = saved
             .enroll
             .as_ref()
@@ -682,6 +597,7 @@ impl App {
         state.approvals = approvals;
         state.spent = spent;
         state.given_out = given_out;
+        state.timer = ledger.map(ledger_timer).transpose()?.flatten();
         Ok(App {
             enroll: saved.enroll.clone(),
             enrollment,
@@ -690,11 +606,42 @@ impl App {
             backup,
             public_keys,
             signed_nonces,
+            latest_seen,
             backup_scan: AccountScanner::new(),
             backup_text: BbqrDecoder::for_text(),
             saved,
             saved_bytes,
         })
+    }
+
+    /// [`App::open`] with the phone's running timer: `uptime` is the seconds
+    /// since the phone started, sleep included. The app always opens this way.
+    /// Without it, as in tests of the clocks alone, no wait reads the timer.
+    pub fn open_at(config: Option<&[u8]>, ledger: Option<&[u8]>, uptime: u64) -> R<App> {
+        let mut app = App::open(config, ledger)?;
+        app.state.timer.get_or_insert_with(|| Timer::new(uptime)).advance(uptime);
+        Ok(app)
+    }
+
+    /// Bring the timer up to date, before anything that reads or writes. While
+    /// the app is open the phone has not restarted, so a lower reading than the
+    /// last is wrong. It is ignored, and nobody is told: waits only get longer.
+    pub fn tick(&mut self, uptime: u64) {
+        if let Some(t) = self.state.timer.as_mut().filter(|t| uptime >= t.uptime) {
+            t.advance(uptime);
+        }
+    }
+
+    /// Save the timer's count, so that a restart loses little of a wait. Every
+    /// other write saves it too. Writes nothing while nothing needs the count.
+    pub fn save_timer<S: Sink>(&mut self, sink: &mut S) -> Value {
+        let needed = self.state.timer.is_some() && (self.state.waiting() || self.state.counting());
+        if needed {
+            if let Err(e) = self.rewrite(sink, self.extras.clone()) {
+                return json!({"result": "error", "error": format!("Not saved: {e:?}")});
+            }
+        }
+        json!({"result": "ok", "saved": needed})
     }
 
     fn network(&self) -> Network {
@@ -721,6 +668,8 @@ impl App {
             backup: self.backup,
             public_keys: &self.public_keys,
             signed_nonces: &self.signed_nonces,
+            latest_seen: self.latest_seen,
+            before: &self.state,
             saved: &self.saved,
             saved_bytes: &self.saved_bytes,
             rule_now,
@@ -744,43 +693,55 @@ impl App {
         out
     }
 
-    /// Save the initial enrollment.
+    /// Save without a change to the state, as after the enrollment.
     fn rewrite<S: Sink>(&mut self, sink: &mut S, extras: Vec<Extra>) -> R<()> {
-        self.with_store(sink, 0, extras, |st, c| c.commit(st))
+        self.with_store(sink, 0, extras, |st, c| c.commit(st)).map_err(|e| match e {
+            SaveError::Sink(e) => e,
+            // This write changes no state, so it holds no new record.
+            SaveError::Backdated(_) => "ClockBehind".into(),
+        })
     }
 
     /// Record an imported chain snapshot's spends at once, so the ledger
     /// (rollback-protected by the Vault) keeps them even if an older sealed
-    /// chain copy is put back later. Nothing to record before enrollment.
+    /// chain copy is put back later. Also record the time the snapshot proves
+    /// ([`App::latest_seen`]). Nothing to record before enrollment.
     pub fn observe_chain<S: Sink>(&mut self, sink: &mut S, chain: &ChainInput, now: u64) -> Value {
         if self.enrollment.is_none() {
             return json!({"result": "ok"});
         }
-        match self.observe(sink, chain, now) {
-            Ok(()) => json!({"result": "ok"}),
-            Err(e) => e,
+        let seen = self.latest_seen;
+        // The phone clock of the sync counts, not today's: the snapshot may be
+        // an older one that was not recorded, with the clock moved since.
+        self.latest_seen = seen.max(chain.clock.min(chain.chain.mtp));
+        let r = self.observe(sink, chain, now, self.latest_seen > seen);
+        if let Err(e) = r {
+            self.latest_seen = seen;
+            return e;
         }
+        json!({"result": "ok"})
     }
 
     /// Record the chain's spends of approved inputs (§5.5) before acting on
     /// approvals, so a payment replaced or mined on chain cannot be shown again.
-    /// Record the keys it shows to be public (§4.6) as well.
-    fn observe<S: Sink>(&mut self, sink: &mut S, chain: &ChainInput, now: u64) -> Result<(), Value> {
+    /// Record the keys it proves to be public (§4.6) as well.
+    /// `later`: there is a new [`App::latest_seen`] to write as well.
+    fn observe<S: Sink>(&mut self, sink: &mut S, chain: &ChainInput, now: u64, later: bool) -> Result<(), Value> {
         let n = self.network();
         let had = self.public_keys.len();
         let known: BTreeSet<Bytes> = self.public_keys.iter().cloned().collect();
         let seen = self.snapshot(chain).iter().flat_map(keys_to_record).filter(|s| !known.contains(s)).collect::<Vec<_>>();
         self.public_keys.extend(seen);
         let keys = self.public_keys.len() > had;
-        if chain.spends.is_empty() && !keys {
+        if chain.spends.is_empty() && !keys && !later {
             return Ok(());
         }
         let extras = self.extras.clone();
         let (clocks, clock) = (Clocks::new(now, chain.chain.mtp), now.min(chain.chain.mtp));
-        // One write for both, also when no spend is new to the state.
+        // One write for all, also when no spend is new to the state.
         let r = self.with_store(sink, clock, extras, |st, c| {
             st.observe_spends(c, &chain.spends, clocks)?;
-            if keys && !c.ok {
+            if (keys || later) && !c.ok {
                 c.commit(st).map_err(StateError::Store)?;
             }
             Ok(())
@@ -852,6 +813,9 @@ impl App {
             .as_ref()
             .ok_or("Enroll an account first.")?;
         let account: Account = e.account(chain.highest_used, self.state.settled(Clocks::new(now, chain.chain.mtp)).window);
+        if let Some(name) = self.state.own_payee(&account) {
+            return Err(describe::own_payee(name));
+        }
         Ok(External {
             now,
             account,
@@ -866,8 +830,7 @@ impl App {
             .as_ref()
             .ok_or("Enroll an account first.")?;
         // Every index from zero up to the chain's highest used index plus the
-        // window, as at a check: a payee script is refused if it is any of the
-        // owner's own addresses the phone can derive (§4.2).
+        // window, as at a check.
         Ok(e.account(highest_used, self.state.settled(clocks).window))
     }
 
@@ -875,20 +838,16 @@ impl App {
 
     /// `_now` is unused: enrollment dates nothing and settles nothing.
     pub fn enroll<S: Sink>(&mut self, sink: &mut S, descriptor: &str, network: Network, _now: u64) -> Value {
-        let e = match parse_descriptor(descriptor, network) {
-            Ok(e) => e,
+        let (e, line) = match new_account(descriptor, network) {
+            Ok(x) => x,
             Err(e) => return json!({"result": "error", "error": e}),
         };
         if !self.state.approvals.is_empty() || !self.state.payees.is_empty() {
             return json!({"result": "error", "error": "Remove every payee and approval before enrolling another account."});
         }
         let before = (self.enroll.clone(), self.enrollment.clone(), self.backup);
-        // A bare key is kept as the descriptor it stands for, so that the
-        // Account screen names its script type.
-        let typed = descriptor.trim();
-        let line = enrollable(&e).filter(|_| typed.starts_with('['));
         self.enroll = Some(EnrollRecord {
-            descriptor: line.unwrap_or_else(|| typed.to_string()),
+            descriptor: line,
             network,
         });
         self.enrollment = Some(e);
@@ -928,7 +887,7 @@ impl App {
                 Ok(AccountProgress::Incomplete { received, expected }) => {
                     return AccountFrame::Incomplete { received, expected };
                 }
-                Ok(AccountProgress::Complete(a)) => restored_accounts(&a),
+                Ok(AccountProgress::Complete(a)) => restored_accounts(&a).map_err(|_| None),
                 Err(e) => return AccountFrame::Unread(Some(format!("{e:?}"))),
             }
         } else if is_bbqr(trimmed) {
@@ -943,8 +902,8 @@ impl App {
                         return AccountFrame::Incomplete { received, expected };
                     }
                     Some((_, bytes)) => core::str::from_utf8(bytes)
-                        .map_err(|_| "Not UTF-8.".into())
-                        .and_then(read_backup_text),
+                        .map_err(|_| None)
+                        .and_then(|t| read_account(t).map(|e| vec![e]).map_err(Some)),
                 },
                 Err(e) => {
                     if e == BbqrError::Mismatch {
@@ -954,13 +913,14 @@ impl App {
                 }
             }
         } else {
-            read_backup_text(frame)
+            read_account(frame).map(|e| vec![e]).map_err(Some)
         };
         self.backup_reset();
         match read {
             Ok(a) => AccountFrame::Accounts(a),
-            // The readers' own errors can quote the text, so they are dropped.
-            Err(_) => AccountFrame::Unread(None),
+            // `Script`: not a descriptor at all.
+            Err(None | Some(DescriptorError::Script)) => AccountFrame::Unread(None),
+            Err(Some(e)) => AccountFrame::Refused(e),
         }
     }
 
@@ -1003,6 +963,8 @@ impl App {
         };
         let restored = match self.account_frame(frame) {
             AccountFrame::Accounts(a) => a,
+            // What the signer shows is not the owner's to correct here.
+            AccountFrame::Refused(_) => return error(format!("{UNREAD}.")),
             other => return other.answer(),
         };
         let n = self.network();
@@ -1081,9 +1043,10 @@ impl App {
         }
         // Show the state Confirm will act on: Confirm records the chain's
         // spends first, which can void approvals and free cap headroom.
+        let clocks = Clocks::new(now, chain.chain.mtp);
         let mut st = self.state.clone();
         if !chain.spends.is_empty()
-            && st.observe_spends(&mut Preview, &chain.spends, Clocks::new(now, chain.chain.mtp)).is_err()
+            && st.observe_spends(&mut Preview, &chain.spends, clocks).is_err()
         {
             return hold("The chain's spends cannot be applied.");
         }
@@ -1118,7 +1081,10 @@ impl App {
         if let Some(why) = st.already_on_chain(&chain.spends, &p.txid, typed.as_ref()) {
             return hold(why);
         }
-        let s = summarize(&ctx, &p, self.network());
+        let mut s = summarize(&ctx, &p, self.network());
+        s.release_time = s.release_time.map(|end| {
+            u64::try_from(end).map_or(end, |end| st.settled(clocks).wait_end(&p, end, clocks).into())
+        });
         let relay_error = (s.decision == Decision::Matched)
             .then(|| signing_qr(&ctx, psbt, &chain.txs).err())
             .flatten();
@@ -1220,7 +1186,7 @@ impl App {
         picked
             .map(|a| {
                 let x = self.extras.iter().find(|e| e.txid == a.txid);
-                let paid = a.paid.iter().fold(0u64, |t, (_, sats)| t.saturating_add(*sats));
+                let paid = a.paid.iter().fold(0u64, |t, q| t.saturating_add(q.amount));
                 json!({
                     "txid": txid_display(&a.txid),
                     "status": codec::status_name(a.status),
@@ -1308,24 +1274,20 @@ impl App {
             Ok(x) => x,
             Err(e) => return error(&e),
         };
-        let enrolled = |s: &Bytes| {
-            let payee = self.state.payees.iter().find(|e| e.name == intended.payee);
-            payee.is_some_and(|e| e.addresses.iter().any(|a| a.script == *s))
-        };
-        let Some(script) = intended.script.clone().filter(enrolled) else {
+        let payee = self.state.payees.iter().find(|e| e.name == intended.payee);
+        let enrolled = |e: &&PayeeEntry| e.addresses.iter().any(|a| Some(&a.script) == intended.script.as_ref());
+        let (Some(payee), Some(script)) = (payee.filter(enrolled), intended.script.clone()) else {
             return error("This address is not in your payee book.");
         };
-        let same = (intended.payee.clone(), intended.amount);
         let this = [BriefLine {
             name: intended.payee.clone(),
             sats: intended.amount,
             address: address(self.network(), &script).map(|a| grouped(&a)).unwrap_or_default(),
         }];
-        // `paid` is a total per name. The address can also have been paid under
-        // another name, or together with the payee's other addresses.
-        let pays = |b: &BriefLine| (b.sats, &b.address) == (this[0].sats, &this[0].address);
+        // This much to the payee in total, or to this address beside its others.
         let mut already = self.in_force(|a| {
-            a.paid.contains(&same) || self.extras.iter().any(|x| x.txid == a.txid && x.brief.iter().any(pays))
+            a.paid_to(payee) == intended.amount
+                || a.paid.iter().any(|q| (&q.script, q.amount) == (&script, intended.amount))
         });
         if !already.is_empty() && !again {
             // It is this payment only if it pays this address this amount and
@@ -1452,7 +1414,7 @@ impl App {
         intended: Option<Intended>,
         action: Action<'_>,
     ) -> Value {
-        if let Err(v) = self.observe(sink, chain, now) {
+        if let Err(v) = self.observe(sink, chain, now, false) {
             return v;
         }
         self.submit(sink, psbt, chain, now, intended, action)
@@ -1486,12 +1448,17 @@ impl App {
         if v["decision"] == "WAIT" {
             if let (Ok(p), Ok(ext)) = (decoded(&extra.psbt), self.external(chain, now, a.intended.clone())) {
                 v["release_at"] = match self.state.clone().release(&mut Preview, ext, &p) {
-                    Err(StateError::TooEarly { release_at }) => json!(release_at),
+                    Err(StateError::TooEarly { release_at }) => json!(self.wait_end(&p, release_at, Clocks::new(now, chain.chain.mtp))),
                     _ => Value::Null,
                 };
             }
         }
         v
+    }
+
+    /// [`State::wait_end`] under the rules in force.
+    fn wait_end(&self, p: &Psbt, end: u64, clocks: Clocks) -> u64 {
+        self.state.settled(clocks).wait_end(p, end, clocks)
     }
 
     /// Release requires a live hold even if the UI began unlocking earlier.
@@ -1557,7 +1524,7 @@ impl App {
         let Ok(txid) = txid_parse(id) else {
             return hold("Invalid payment ID.");
         };
-        if let Err(v) = self.observe(sink, chain, now) {
+        if let Err(v) = self.observe(sink, chain, now, false) {
             return v;
         }
         let expected = if action == Action::Release {
@@ -1696,9 +1663,10 @@ impl App {
             // committing or reserving them again.
             Action::Confirm { .. } | Action::Redisplay => st.confirm(c, ext, &p),
         });
+        let shown = |end| self.wait_end(&p, end, Clocks::new(now, chain.chain.mtp));
         match result {
             Ok(Confirmed::Held { txid, release_at }) => json!({
-                "result": "held", "txid": txid_display(&txid), "release_at": release_at,
+                "result": "held", "txid": txid_display(&txid), "release_at": shown(release_at),
             }),
             Ok(Confirmed::Show(q)) => match prepared {
                 Some(bytes) if q.txid == p.txid => json!({
@@ -1710,8 +1678,9 @@ impl App {
                 let mut v = match &e {
                     StateError::NotApprovable(_, fs) => {
                         let fs = fs.clone();
-                        explain_shared_change(state_err::<String>(e, n), &ctx, &p, &fs, n)
+                        explain_shared_change(state_err(e, n), &ctx, &p, &fs, n)
                     }
+                    StateError::TooEarly { release_at } => state_err(StateError::TooEarly { release_at: shown(*release_at) }, n),
                     _ => state_err(e, n),
                 };
                 if v["result"] == "refused" {
@@ -1758,6 +1727,8 @@ impl App {
     /// The signer's return (§5.4), against the stored approval of `txid`.
     /// A MATCH also records the keys its witnesses carry as public (§4.6): the
     /// phone knows the transaction from here on, even if no server lists it.
+    /// Without that record and the one of its nonces, saved, there is no MATCH
+    /// and no transaction in the answer: `"saved": false`.
     ///
     /// Nonces are also compared with those of earlier checks on this phone and
     /// with the account's earlier signatures in `chain` (§5.4 step 6),
@@ -1816,6 +1787,15 @@ impl App {
             self.signed_nonces.truncate(had.1);
         }
         let mut r = describe::signed_report(&c.findings);
+        r["saved"] = json!(saved);
+        if c.decision == Decision::Matched && !saved {
+            // Passed on without this record, a later repeat of its nonces could
+            // go unnoticed. The signer's result can be scanned again.
+            r["decision"] = json!("HOLD");
+            r["findings"] = json!([describe::SIGNATURE_NOT_RECORDED]);
+            r["advice"] = json!(describe::SIGNATURE_NOT_RECORDED_ADVICE);
+            return r;
+        }
         r["decision"] = json!(describe::decision_name(c.decision));
         if c.decision != Decision::Matched {
             r["report"] = json!(chain.and_then(|chain| self.signed_refusal(&txid, chain, now, &c.findings)));
@@ -1823,11 +1803,8 @@ impl App {
         r["tx"] = json!(c.tx.as_ref().map(|t| hex(t)));
         r["history_note"] = json!(describe::earlier(c.earlier, old));
         r["history_gap"] = json!(old || c.earlier.is_none_or(|e| e.unverified > 0));
-        // Not a reason to withhold a payment that checks out.
-        r["saved"] = json!(saved);
         // The app offers to send only what it built (§3.5).
         r["built"] = json!(self.extras.iter().any(|e| e.txid == txid && e.built));
-        r["unsaved_note"] = json!((!saved).then_some(describe::KEYS_NOT_RECORDED));
         r
     }
 
@@ -1863,6 +1840,11 @@ impl App {
                 "{name} is already enrolled with a cooling-off of {hours} hours, which a new address uses too. \
                  Enter {hours} hours, or use another name for a longer one."
             )});
+        }
+        // Beyond the window in force too: a later payment or a wider window
+        // would reach the address (§4.2).
+        if self.enrollment.as_ref().is_some_and(|e| e.owns(&script, highest_used)) {
+            return state_err(StateError::OwnScript, n);
         }
         let clocks = Clocks::new(now, mtp);
         let r = self.with_store(sink, now.min(mtp), extras, |st, c| {
@@ -1978,7 +1960,8 @@ impl App {
     /// show as settled only once both clocks pass them, as at a check.
     pub fn view(&self, now: u64, mtp: u64) -> Value {
         let n = self.network();
-        let st = self.state.settled(Clocks::new(now, mtp));
+        let clocks = Clocks::new(now, mtp);
+        let st = self.state.settled(clocks);
         json!({
             "enroll": self.enroll.as_ref().map(|e| json!({
                 "descriptor": e.descriptor,
@@ -1997,9 +1980,12 @@ impl App {
                 v["advice"] = json!(describe::backup_advice(b.passed));
                 v
             }),
+            // Whether the timer's count is to be saved now and then: soon while
+            // a wait of a day or so runs, else while a payment counts this month.
+            "timer": if st.waiting() { json!("wait") } else if st.counting() { json!("month") } else { Value::Null },
             "rules": codec::rules_json(&st.rules),
             "window": {"external": st.window.external, "internal": st.window.internal},
-            "pending": st.pending.iter().map(|(at, s)| json!({"at": at, "setting": codec::setting_json(s)})).collect::<Vec<_>>(),
+            "pending": st.pending_from(clocks).into_iter().map(|(at, s)| json!({"at": at, "setting": codec::setting_json(s)})).collect::<Vec<_>>(),
             "payees": st.payees.iter().map(|e| json!({
                 "name": e.name,
                 "cooling_off": e.cooling_off,
@@ -2009,17 +1995,22 @@ impl App {
                     "script": hex(&a.script),
                     "usable": script_kind(&a.script).standard(),
                     "added_at": a.added_at,
-                    "cooling_until": a.added_at.saturating_add(e.cooling_off.max(aegis_check::rules::DAY)),
+                    "cooling_until": st.cooling_until(e, a, clocks),
                     "method": match a.method { Method::Scanned => "scanned", Method::TypedAndConfirmed => "typed" },
                 })).collect::<Vec<_>>(),
             })).collect::<Vec<_>>(),
             "approvals": st.approvals.iter().map(|a| {
                 let x = self.extras.iter().find(|e| e.txid == a.txid);
+                let held = x.filter(|_| a.status == Status::Held).and_then(|x| decoded(&x.psbt).ok());
+                // For the reminders, in seconds that the phone clock cannot move.
+                let timer = held.as_ref().and_then(|p| st.hold_timer(p));
                 json!({
                     "txid": txid_display(&a.txid),
                     "status": codec::status_name(a.status),
                     "confirmed_at": a.confirmed_at,
-                    "release_at": a.release_at,
+                    "release_at": held.as_ref().map_or(a.release_at, |p| st.wait_end(p, a.release_at, clocks)),
+                    "waited": timer.map(|t| t.0),
+                    "left": timer.map(|t| t.1),
                     "debit": a.debit,
                     "exposed": x.is_some_and(|e| e.relay.is_some()),
                     "cancel_only": x.is_some_and(|e| e.cancel_only),

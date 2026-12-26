@@ -8,7 +8,7 @@ computed by the definitions in `WeightSpec.lean`.
 A block is written as runs of identical transactions, so that `W-2` stays short.
 -/
 
-import ConsensusRules
+import ConsensusRules.WeightSpec
 
 open ConsensusRules.Weight
 

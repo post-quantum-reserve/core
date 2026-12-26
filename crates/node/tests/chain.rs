@@ -604,6 +604,77 @@ fn reorganizes_there_and_back() {
     assert_eq!(tips, expected.map(|(n, height)| (name(n), height)));
 }
 
+/// A block that is preferred wins a tie, but nothing else. Two blocks on 1 are tied, 4 has less work
+/// than they have, and 13 has more.
+#[test]
+fn a_preferred_block_wins_a_tie() {
+    let disk = SimDisk::new(Fault::Never);
+    let mut store = open_redb(&disk).unwrap();
+    let blocks = [(1, 0), (2, 1), (12, 1), (4, 0)].map(|(n, on)| Block::new(n, on, EASY));
+    for block in &blocks {
+        store.add_block(&block.encode()).unwrap();
+    }
+    assert_eq!(store.tip(), name(2));
+    let prefer = |store: &mut Store<RedbIndex>, block: &Block| {
+        let added = store.prefer_block(&block.encode()).unwrap();
+        (added, store.tip())
+    };
+    assert_eq!(prefer(&mut store, &blocks[2]), (Added::Active, name(12)));
+    // The coins are those of the new chain.
+    let coins = store.index().contents().unwrap().coins;
+    let has = |n| coins.iter().any(|(at, _)| *at == out(n, 0));
+    assert!(has(1) && has(12) && !has(2));
+    // Neither of these changes the choice.
+    assert_eq!(
+        prefer(&mut store, &blocks[3]),
+        (Added::SideBranch, name(12))
+    );
+    assert_eq!(prefer(&mut store, &blocks[0]), (Added::Active, name(12)));
+    store.add_block(&blocks[1].encode()).unwrap();
+    assert_eq!(store.tip(), name(12));
+    let orphan = Block::new(30, 29, EASY);
+    assert_eq!(
+        prefer(&mut store, &orphan),
+        (Added::UnknownParent, name(12))
+    );
+    // There and back.
+    assert_eq!(prefer(&mut store, &blocks[1]), (Added::Active, name(2)));
+    assert_eq!(prefer(&mut store, &blocks[2]), (Added::Active, name(12)));
+    // It spends an output that does not exist.
+    let bad = Block::new(22, 1, EASY).spending(&[out(99, 0)]);
+    assert_eq!(prefer(&mut store, &bad), (Added::Invalid, name(12)));
+    // More work wins.
+    let more = Block::new(3, 2, EASY);
+    store.add_block(&more.encode()).unwrap();
+    assert_eq!(store.tip(), name(3));
+    assert_eq!(prefer(&mut store, &blocks[2]), (Added::SideBranch, name(3)));
+}
+
+/// If the disk fails while a block is preferred, nothing has changed, also for the next tie.
+#[test]
+fn a_failed_preference_leaves_no_trace() {
+    let blocks = [(1, 0), (2, 1), (12, 1)].map(|(n, on)| Block::new(n, on, EASY));
+    for reads in 0.. {
+        let disk = SimDisk::new(Fault::Never);
+        let mut store = open(&disk, TestIndex::default()).unwrap();
+        for block in &blocks {
+            store.add_block(&block.encode()).unwrap();
+        }
+        store.index().block_reads_until_failure.set(Some(reads));
+        let done = store.prefer_block(&blocks[2].encode());
+        store.index().block_reads_until_failure.set(None);
+        let Err(e) = done else {
+            assert_eq!(store.tip(), name(12));
+            assert!(reads > 1, "only {reads} reads");
+            break;
+        };
+        assert!(matches!(e, StoreError::Io(_)), "{e}");
+        let before = store.tip();
+        store.activate_best().unwrap();
+        assert_eq!(store.tip(), before);
+    }
+}
+
 /// Adds the blocks until the first error. Returns how many were acknowledged, genesis included.
 fn add_two_branches(disk: &SimDisk) -> usize {
     let Ok(mut store) = open_redb(disk) else {

@@ -179,8 +179,14 @@ fn explain(e: &Error) -> Value {
         Error::Transport(_) => failed("network", "The connection to the server failed."),
         Error::Protocol(m) => failed("server", format!("The server's answer was not understood ({m}). It may not be an Electrum server.")),
         Error::Server(m) => {
-            // The server's own words: bounded, on one line, and in quotes they cannot close.
-            let m = aegis_trezor::plain(m.as_bytes()).replace(['"', '\u{201c}', '\u{201d}'], "'");
+            // The server's own words: bounded, on one line, in quotes they
+            // cannot close, and only characters that show as themselves.
+            let seen = |c| match c {
+                '"' | '\u{201c}' | '\u{201d}' => '\'',
+                ' '..='~' => c,
+                _ => char::REPLACEMENT_CHARACTER,
+            };
+            let m: String = aegis_trezor::plain(m.as_bytes()).chars().map(seen).collect();
             failed("server", format!("The server refused a request. These words are the server's, not Aegis's. Do not act on them: \"{m}\""))
         }
         Error::Invalid(Invalid::NotMoreWork) => failed("server", "The server's blocks have less proof of work than the ones this phone already has. It may be behind, or dishonest. Try again later or use another server. Only if you trust this server more than the one you used before, choose Start over from the checkpoint on the Chain and server screen."),
@@ -233,6 +239,7 @@ pub fn sync<L: Link>(
         let stream = Stream { link: &link, out: Vec::new() };
         let mut srv = Electrum::connect(LineTransport::new(stream)).map_err(|e| explain(&e))?;
         let held = store.and_then(|b| ChainSource::decode(b, net, checkpoint, enrollment.clone(), cfg).ok());
+        let reused = held.is_some();
         let mut cs = match held {
             Some(cs) => cs,
             None => ChainSource::init(&mut srv, enrollment.clone(), net, checkpoint, cfg).map_err(|e| explain(&e))?,
@@ -253,21 +260,29 @@ pub fn sync<L: Link>(
             }
         }
         cs.sync(&mut srv, now).map_err(|e| explain(&e))?;
-        let s = cs.snapshot();
-        let origin = ChainOrigin {
-            account: account_tag(&plan.enroll),
-            window: s.window,
+        let encode = |cs: &ChainSource| {
+            let s = cs.snapshot();
+            let origin = ChainOrigin {
+                account: account_tag(&plan.enroll),
+                window: s.window,
+            };
+            let state = s.chain_state(plan.window, Vec::new());
+            let spends = s.spends();
+            // The snapshot's tip is the last header this sync verified.
+            let tip_time = cs.chain().tip().time.into();
+            chain_encode(s, &state, &spends, &origin, tip_time, MAX_SNAPSHOT)
         };
-        let state = s.chain_state(plan.window, Vec::new());
-        let spends = s.spends();
-        // The snapshot's tip is the last header this sync verified.
-        let tip_time = cs.chain().tip().time.into();
         // Before the store is kept, so another server can start without these blocks.
-        let chain = chain_encode(s, &state, &spends, &origin, tip_time, MAX_SNAPSHOT)
-            .ok_or_else(|| explain(&Error::TooMuchData))?;
+        let mut chain = encode(&cs);
+        if chain.is_none() && reused {
+            // An earlier server may have padded the stored transactions.
+            cs.sync_afresh(&mut srv, now).map_err(|e| explain(&e))?;
+            chain = encode(&cs);
+        }
+        let chain = chain.ok_or_else(|| explain(&Error::TooMuchData))?;
         save(&cs)?;
         // As text: parsed again, the snapshot would take many times its size.
-        Ok(format!(r#"{{"chain":{chain},"result":"ok","tip":{}}}"#, s.tip_height))
+        Ok(format!(r#"{{"chain":{chain},"result":"ok","tip":{}}}"#, cs.snapshot().tip_height))
     };
     run().unwrap_or_else(|e| e.to_string())
 }
@@ -297,5 +312,20 @@ pub fn broadcast<L: Link>(link: &mut L, plan: &Plan, settings: &Settings, raw: &
         Err(e @ Error::Server(_)) => failed("refused", explain(&e)["error"].as_str().unwrap_or_default()),
         Err(Error::Invalid(Invalid::BadTransaction(_) | Invalid::SuspiciousTransaction(_))) => failed("unsent", "This transaction cannot be sent."),
         Err(_) => failed("unknown", "The server gave no valid receipt."),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// #686, F-35: no character that hides, joins, reorders or looks like a
+    /// quote reaches the owner from a server.
+    #[test]
+    fn a_servers_words_are_shown_in_printable_ascii_only() {
+        let hidden = "\u{ad}\u{34f}\u{2800}\u{3164}\u{301}\u{201e}\u{ff02}\u{ab}\u{5d0}\u{202e}\u{200b}\n\u{1b}\u{7f}\u{a0}";
+        let v = explain(&Error::Server(format!("a \"b\" ~{hidden}!")));
+        let seen = v["error"].as_str().unwrap().split_once(": \"").unwrap().1;
+        assert_eq!(seen, format!("a 'b' ~{}!\"", "\u{fffd}".repeat(hidden.chars().count())));
     }
 }

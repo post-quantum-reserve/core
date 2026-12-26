@@ -519,9 +519,25 @@ fn unlisted_and_misplaced_messages_are_refused() {
         let step = give(&mut s, kind, &[]);
         assert_eq!(stopping(&step).reason, Reason::Unexpected(kind));
     }
-    // A request for a recovery word has its own reason.
+    // A request for a recovery word has its own reason, also while nothing is
+    // asked of the device: before the owner compares, while they answer, and
+    // while a Model One waits for its PIN.
     let mut s = enroll();
     feed(&mut s, 17, &encode(&healthy()));
+    assert_eq!(
+        stopping(&give(&mut s, 46, &[])).reason,
+        Reason::AskedForWords
+    );
+    let w = wallet(ScriptKind::P2wpkh);
+    let mut s = compare(&w, &healthy());
+    assert_eq!(ended(&give(&mut s, 46, &[])).reason, Reason::AskedForWords);
+    let mut s = compare(&w, &healthy());
+    let _ = s.address_on_screen().unwrap();
+    feed(&mut s, 30, &b(1, address_of(&w, 0).as_bytes()));
+    assert_eq!(ended(&give(&mut s, 46, &[])).reason, Reason::AskedForWords);
+    let mut s = enroll();
+    feed(&mut s, 17, &encode(&model_one()));
+    feed(&mut s, 18, &i(1, 1));
     assert_eq!(
         stopping(&give(&mut s, 46, &[])).reason,
         Reason::AskedForWords

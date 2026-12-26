@@ -17,7 +17,9 @@ on:
       - 'crates/aegis-*/**'
       - 'Cargo.lock'
       - 'Cargo.toml'
+      - '.cargo'
       - '.cargo/**'
+      - '**/.gitattributes'
       - 'rust-toolchain.toml'
       - 'scripts/aegis_apk_surface.py'
       - 'scripts/aegis_release_gate.py'
@@ -26,6 +28,7 @@ on:
       - 'deny.toml'
       - '.github/workflows/aegis-android-release.yml'
       - '.github/workflows/aegis-release-gate.yml'
+      - '.github/workflows/aegis-inputs.yml'
   schedule:
     # New flaws are published while the code stands still.
     - cron: '23 4 * * 1'
@@ -39,8 +42,14 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  inputs:
+    name: Inputs
+    uses: ./.github/workflows/aegis-inputs.yml
+
   build:
     name: Build
+    needs: inputs
+    if: needs.inputs.outputs.run == 'true'
     uses: ./.github/workflows/aegis-android-release.yml
 
   candidate:
@@ -187,6 +196,8 @@ jobs:
 
   codeql-scan:
     name: CodeQL (${{ matrix.language }})
+    needs: inputs
+    if: needs.inputs.outputs.run == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
@@ -255,8 +266,9 @@ jobs:
 
   report:
     name: Aegis safety report
-    needs: [build, candidate, network, mobsf, osv, codeql]
-    if: ${{ !cancelled() }}
+    needs: [inputs, build, candidate, network, mobsf, osv, codeql]
+    # Skipped only on a clear 'false', so a broken inputs job still gets a failing report.
+    if: ${{ !cancelled() && needs.inputs.outputs.run != 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

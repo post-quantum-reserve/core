@@ -40,7 +40,7 @@ These runs shared one copy of the Rust toolchain. They do not show that the tool
 
 ## What is left
 
-1. **The other programs.** `pqr-wallet-online` builds reproducibly on one machine with the same script (`scripts/repro_build.sh wallet-online pqr-wallet-online`) but has no CI job. `crates/node` has no binary yet; once it has one, it gets the same job.
+1. **The other programs.** `pqr-wallet-online` builds reproducibly on one machine with the same script (`scripts/repro_build.sh wallet-online pqr-wallet-online`) but has no CI job. `pqr-node` (`crates/node-cli`) has no CI job either.
 2. **A second operator** who runs the script on their own machine and publishes the hash for the same commit.
 3. **A published attestation format**: commit, toolchain, target, binary hash and operator, signed with the operator's key.
 

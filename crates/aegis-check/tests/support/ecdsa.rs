@@ -9,7 +9,8 @@ use aegis_check::tx::Tx;
 use k256::ecdsa::{Signature, SigningKey};
 use k256::elliptic_curve::ops::Reduce;
 use k256::elliptic_curve::point::AffineCoordinates;
-use k256::{ProjectivePoint, Scalar, U256};
+pub use k256::Scalar;
+use k256::{ProjectivePoint, U256};
 
 /// BIP 84's private key for `m/84'/0'/0'/0/0`, published there as the WIF
 /// `KyZpNDKnfs94vbrwhJneDi77V6jF64PWPF8x5cdJb8ifgg2DUc9d`.

@@ -83,13 +83,17 @@ class Ui(private val ctx: Context) {
         fun time(unix: Long): String =
             SimpleDateFormat("EEE d MMM HH:mm", Locale.getDefault()).format(Date(unix * 1000))
 
+        /** With the year and the zone, for a time that may be far off. */
+        fun date(unix: Long): String =
+            SimpleDateFormat("d MMMM yyyy, HH:mm z", Locale.getDefault()).format(Date(unix * 1000))
+
         fun decisionColor(d: String) = when (d) {
             "MATCH" -> GREEN
             "WAIT" -> AMBER
             else -> RED
         }
 
-        fun sats(v: Long): String = "%,d sats (%s BTC)".format(v, "%d.%08d".format(v / 100_000_000, v % 100_000_000))
+        fun sats(v: Long): String = satsText(v)
 
         /** An amount from Rust as decimal digits: a server's made-up ones can be past a Long. */
         fun sats(v: String): String = v.toLongOrNull()?.let { sats(it) } ?: "$v sats"

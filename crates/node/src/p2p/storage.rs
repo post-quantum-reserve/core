@@ -13,8 +13,10 @@ use crate::crc32c::crc32c;
 use crate::error::StoreError;
 use crate::fs::ArchiveFs;
 use crate::index::UtxoIndex;
+use crate::mempool::{Mempool, Refused};
+use crate::template::TemplateRules;
 use core_types::block::{read_block, BodyError};
-use core_types::codec::{Block, BlockHeader, Wire, HEADER_BYTES};
+use core_types::codec::{Block, BlockHeader, Transaction, Wire, HEADER_BYTES};
 use core_types::Hash32;
 use std::fs;
 use std::io;
@@ -127,8 +129,9 @@ pub fn check_body(hash: Hash, block: Block) -> Result<Vec<u8>, BodyError> {
 
 /// The block store, as block sync uses it. The calls come from several threads.
 pub trait Blocks: Send + Sync + 'static {
-    /// Checks a block and stores it. An error is a failure of this node, never a verdict.
-    fn add(&self, id: &Hash32, block: &[u8]) -> Result<Outcome, StoreError>;
+    /// Checks a block and stores it. If it is preferred, it wins a tie. An error is a failure of this
+    /// node, never a verdict.
+    fn add(&self, id: &Hash32, block: &[u8], prefer: bool) -> Result<Outcome, StoreError>;
 
     /// The length of a stored block, on any branch.
     fn size(&self, id: &Hash32) -> Result<Option<u32>, StoreError>;
@@ -144,9 +147,12 @@ where
     I: UtxoIndex + Send + 'static,
     R: ChainRules + Send + 'static,
 {
-    fn add(&self, id: &Hash32, block: &[u8]) -> Result<Outcome, StoreError> {
+    fn add(&self, id: &Hash32, block: &[u8], prefer: bool) -> Result<Outcome, StoreError> {
         let mut store = lock(self);
-        let added = store.add_block(block)?;
+        let added = match prefer {
+            true => store.prefer_block(block)?,
+            false => store.add_block(block)?,
+        };
         // A block that was refused at once is not in the store.
         let invalid = match added {
             Added::Invalid => Some(store.first_invalid(id)?.unwrap_or(*id)),
@@ -165,6 +171,62 @@ where
 
     fn read_part(&self, id: &Hash32, offset: u64, part: &mut [u8]) -> Result<(), StoreError> {
         lock(self).read_part(id, offset, part)
+    }
+}
+
+/// The mempool, as the relay of transactions uses it. The calls come from several threads.
+pub trait Waiting: Send + Sync + 'static {
+    /// Checks a transaction and keeps it. An error is a failure of this node, never a verdict. `now`
+    /// is in seconds since 1970.
+    fn add(&self, tx: &Transaction, now: u64) -> Result<Result<(), Refused>, StoreError>;
+
+    /// Catches up with the active chain. Returns the `wtxid` of what the last blocks contain.
+    fn follow(&self, now: u64) -> Result<Vec<Hash32>, StoreError>;
+
+    /// Shows what waits. The caller must not call anything else here meanwhile.
+    fn read(&self, look: &mut dyn FnMut(&crate::pool::Pool));
+}
+
+/// A block store and the mempool on top of it. Each has its own lock, so that the threads of the
+/// connections can look into the mempool while a block is checked. Whoever needs both locks the
+/// store first.
+pub struct StoreAndPool<S> {
+    pub store: Arc<Mutex<S>>,
+    pub mempool: Mutex<Mempool>,
+}
+
+impl<F, I, R> Waiting for StoreAndPool<ChainStore<F, I, R>>
+where
+    F: ArchiveFs + Send + 'static,
+    I: UtxoIndex + Send + 'static,
+    R: TemplateRules + Send + 'static,
+{
+    fn add(&self, tx: &Transaction, now: u64) -> Result<Result<(), Refused>, StoreError> {
+        let store = lock(&self.store);
+        let added = lock(&self.mempool).add(&store, tx, now)?;
+        Ok(added.map(drop))
+    }
+
+    fn follow(&self, now: u64) -> Result<Vec<Hash32>, StoreError> {
+        let store = lock(&self.store);
+        let mut mempool = lock(&self.mempool);
+        mempool.follow(&store, now)?;
+        Ok(mempool.mined().to_vec())
+    }
+
+    fn read(&self, look: &mut dyn FnMut(&crate::pool::Pool)) {
+        look(lock(&self.mempool).pool());
+    }
+}
+
+impl<S: Send + 'static> Pool for StoreAndPool<S> {
+    fn ids(&self) -> Vec<Hash32> {
+        lock(&self.mempool).pool().wtxids().copied().collect()
+    }
+
+    fn get(&self, wtxid: &Hash32) -> Option<Arc<[u8]>> {
+        let mempool = lock(&self.mempool);
+        mempool.pool().by_wtxid(wtxid).map(|tx| tx.bytes.clone())
     }
 }
 
@@ -248,4 +310,6 @@ pub struct Storage {
     pub bodies: Bodies,
     /// The mempool, if there is one. Without it the node asks for full blocks.
     pub pool: Option<Arc<dyn Pool>>,
+    /// The same again, if the node also passes transactions on.
+    pub waiting: Option<Arc<dyn Waiting>>,
 }

@@ -412,7 +412,11 @@ impl Session {
             if let Err(e) = self.assembler.push(p) {
                 return Ok(self.end(Reason::Packet(e)));
             }
-            return Ok(self.stop(Reason::Unexpected(kind.unwrap_or_default())));
+            return Ok(self.stop(match kind {
+                // The owner must read that no word goes on the phone (§8).
+                Some(message::WORD_REQUEST) => Reason::AskedForWords,
+                k => Reason::Unexpected(k.unwrap_or_default()),
+            }));
         }
         Ok(match self.assembler.push(p) {
             Err(e) => self.end(Reason::Packet(e)),

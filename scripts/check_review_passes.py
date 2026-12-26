@@ -54,8 +54,8 @@ G1_GLOBS = [
     "verification/rules-aeneas/install.sh",
     # What G2 runs to judge a PR. It runs the PR's own copy, which a PR without the label cannot change.
     "scripts/install_lean.sh", "scripts/lean_check.py", "scripts/lean_export.lean",
-    "scripts/spec_manifest.py", "scripts/test_lean_check.py", "scripts/test_proof_inventory.py",
-    "scripts/test_spec_manifest.py",
+    "scripts/spec_manifest.py", "scripts/test_axiom_audits.py", "scripts/test_g2_stmt_binding.py",
+    "scripts/test_lean_check.py", "scripts/test_proof_inventory.py", "scripts/test_spec_manifest.py",
 ]
 
 # What the Aegis release gate trusts: its checks, and the lists that say what a
@@ -77,6 +77,7 @@ CATEGORY_GLOBS = [
     ".agents/skills/*", ".claude/skills/*", "lessons/*", "scripts/repo_lint.py",
     "scripts/lesson_id.py", "scripts/check_review_passes.py", "scripts/check_learning_rollout.py",
     "scripts/review_package.py", "scripts/openrouter_review.py", "scripts/public_api.py",
+    "scripts/aegis_inputs.py",
     "scripts/check_gradle_licences.py", "aegis/android/gradle-licences.json", "rfcs/*",
     "*Spec.lean", "lean/*/Axiom*.lean",
     *(glob for glob in G1_GLOBS if glob != "LEDGER.json"),
@@ -89,9 +90,11 @@ CATEGORY_LABEL = "multi-pass-review"
 # to a commit (AGENTS.md §2 G3d for the first, §1.7 for the second). The Gradle licence table is where build-only
 # licence exceptions are granted, so the maintainer reviews every change to it.
 # The Aegis release gate runs the PR's own copies, so for it this pass is the only check.
+# scripts/aegis_inputs.py decides whether the Aegis gates run at all; CI runs main's copy.
 MAINTAINER_PASS_GLOBS = [
     *AEGIS_GATE_GLOBS,
     "scripts/public_api.py", "scripts/check_gradle_licences.py", "aegis/android/gradle-licences.json",
+    "scripts/aegis_inputs.py",
 ]
 
 # Model family is decided by the model, never by the harness: Antigravity, OpenCode

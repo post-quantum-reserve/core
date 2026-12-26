@@ -233,13 +233,24 @@ class Check(unittest.TestCase):
             self.addCleanup(elsewhere.cleanup)
             outside = Path(elsewhere.name)
             (outside / "settings.gradle").write_text("")
-            for name in ("third", "buildSrc"):
+            for name in ("third", "buildSrc", "jni-smoke/third"):
                 with self.subTest(link=name):
                     (root / name).symlink_to(outside, target_is_directory=True)
                     errors = g.unchecked_projects(root, [root, smoke])
                     self.assertEqual(len(errors), 1, errors)
-                    self.assertIn(f"{root / name}: a linked directory", errors[0])
+                    self.assertIn(f"{root / name}: a link", errors[0])
                     (root / name).unlink()
+            # No target yet, a loop, and a file (Gemini on #552).
+            for name, target in (("third", "build/later"), ("buildSrc", "buildSrc"), ("notes", "settings.gradle.kts")):
+                with self.subTest(link=name, target=target):
+                    (root / name).symlink_to(target)
+                    errors = g.unchecked_projects(root, [root, smoke])
+                    self.assertEqual(len(errors), 1, errors)
+                    self.assertIn(f"{root / name}: a link", errors[0])
+                    (root / name).unlink()
+            alias = outside / "android"
+            alias.symlink_to(root, target_is_directory=True)
+            self.assertIn(f"{alias}: a link", g.unchecked_projects(alias, [alias, alias / "jni-smoke"])[0])
             (smoke / "settings.gradle.kts").unlink()
             self.assertIn("has no settings.gradle file", g.unchecked_projects(root, [root, smoke])[0])
 
@@ -264,6 +275,7 @@ class Repository(unittest.TestCase):
                 ("org.gradle.dependency.verification=strict\norg.gradle.dependency.\\\nverification=off\n", None),
                 # Java reads the setting as missing in these (Gemini on #552).
                 ("#\x0corg.gradle.dependency.verification=strict\n", None),
+                ("#\x1corg.gradle.dependency.verification=strict\n", None),
                 ("#\u2028org.gradle.dependency.verification=strict\n", None),
                 ("org.gradle.dependency.verification\u00a0strict\n", None),
                 ("org.gradle.dependency.verification=strict\r\nx=y\r\n", "strict"),

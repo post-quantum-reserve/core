@@ -35,7 +35,7 @@ private fun MainActivity.held(txid: String): Unit = page {
     if (decision == "WAIT") {
         text(
             if (s.isNull("release_at")) "This hold does not cover the limit above, so the end of the hold does not release the payment. Cancel it and confirm it again, or wait until it is within the limit."
-            else "On hold until ${Ui.time(s.getLong("release_at"))}. Both the phone clock and the chain must pass it.",
+            else "On hold until at least ${Ui.time(s.getLong("release_at"))}. The phone clock and the chain must pass it. ${MainActivity.PHONE_OFF}",
             color = Ui.AMBER,
         )
     }
