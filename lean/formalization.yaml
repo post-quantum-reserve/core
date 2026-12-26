@@ -441,6 +441,7 @@ packages:
         spec_locked: false
         scope: extraction
         vector_samples: []
+        status: verified
       - id: domain_merkle_cross_depth_soundness_stmt
         symbol: DomainMerkle.cross_depth_soundness_stmt
         statement_def: DomainMerkle.CrossDepthSoundnessStmt
@@ -550,6 +551,12 @@ packages:
       - id: aegis_match_amounts
         symbol: Aegis.Checker.match_amounts
         statement_def: Aegis.Checker.MatchAmountsStmt
+        scope: decoded_psbt
+        vector_samples: []
+        status: verified
+      - id: aegis_match_address_caps
+        symbol: Aegis.Checker.match_address_caps
+        statement_def: Aegis.Checker.MatchAddressCapsStmt
         scope: decoded_psbt
         vector_samples: []
         status: verified

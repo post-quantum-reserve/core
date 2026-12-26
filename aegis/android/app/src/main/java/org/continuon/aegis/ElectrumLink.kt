@@ -209,12 +209,18 @@ class ElectrumLink private constructor(
         /**
          * The fingerprint of the certificate [e] presents, or null when the
          * phone already trusts it for that host. No request is sent. The
-         * caller shows the fingerprint for the owner to compare.
+         * caller shows the fingerprint for the owner to compare. [started] gets
+         * each link before it connects, as in [open].
          */
-        fun unknownCertificate(e: Endpoint, context: SSLContext? = null, requestMs: Long = REQUEST_MS): String? {
+        fun unknownCertificate(
+            e: Endpoint,
+            context: SSLContext? = null,
+            requestMs: Long = REQUEST_MS,
+            started: (ElectrumLink) -> Unit = {},
+        ): String? {
             check(e.tls)
             try {
-                open(e.copy(pin = null), context, requestMs) { false }.close()
+                open(e.copy(pin = null), context, requestMs, started = started) { false }.close()
                 return null
             } catch (x: SSLException) {
                 var seen: String? = null
@@ -222,6 +228,7 @@ class ElectrumLink private constructor(
                 val refuse = tls(OneCertificate { seen = sha256(it); false })
                 val l = ElectrumLink(requestMs, requestMs) { false }
                 try {
+                    started(l)
                     l.connect(e)
                     l.secure(e, refuse, false)
                 } catch (_: Exception) {

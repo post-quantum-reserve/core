@@ -560,7 +560,7 @@ def sampleHold : HoldRecord := { txid := sampleTxid, confirmedAt := 100, tipAtCo
 def validV2Doc : RawLedgerDoc :=
   { version := 2
     approvals := [{ txid := sampleTxid, confirmedAt := 100, debit := 5000,
-                    paid := [("alice", 5000)], reserved := [], inputs := [],
+                    paid := [⟨"alice", [0x01], 5000⟩], reserved := [], inputs := [],
                     statusName := "held", voidedFlag := none, minedFlag := none,
                     hold := some sampleHold, releaseAt := 86500, intent := .unavailable }]
     spent := []
@@ -599,7 +599,7 @@ def shownHeldDoc : RawLedgerDoc :=
 /-- What `decodeLedger` gives for `validV2Doc`, with a chosen debit and `cancelOnly`. -/
 def heldLedger (debit : Nat) (cancelOnly : Bool) : DecodedLedger :=
   { approvals := [{ txid := sampleTxid, confirmedAt := 100, debit := debit,
-                    paid := [("alice", 5000)], reserved := [], inputs := [], status := .held,
+                    paid := [⟨"alice", [0x01], 5000⟩], reserved := [], inputs := [], status := .held,
                     hold := some sampleHold, releaseAt := 86500, intended := none }]
     spent := []
     extras := [{ txid := sampleTxid, exposed := false, cancelOnly := cancelOnly }] }
