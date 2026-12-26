@@ -24,7 +24,7 @@ mod support;
 
 work_harness::count_allocations!();
 
-use aegis_check::bip32::{p2wpkh_script, Enrollment, Xpub};
+use aegis_check::bip32::{hash160, p2wpkh_script, Enrollment, Xpub};
 use aegis_check::rules::{Chain, Decision, OutPoint, ScriptKind, TxOut};
 use aegis_check::sighash::{bip143, bip341, p2wpkh_script_code};
 use aegis_check::signed::{
@@ -1252,7 +1252,8 @@ fn the_result_says_what_was_compared() {
     }
     assert_eq!(count(&[(twice, known(&pf))]), (0, 2));
 
-    // Taproot signs every input's coin, so one unknown coin hides both.
+    // Taproot signs every input's coin, so one unknown coin hides both, except
+    // with ANYONECANPAY, which signs only its own (BIP 341; #686, F-28).
     let (tr, _) = bip86_keys();
     let pf = spend_of(&[&tr[0].script, &tr[1].script, &foreign.script]);
     let (past_u, _) = unsigned_spend(0xa0, &pf, &keys[2].script);
@@ -1261,7 +1262,63 @@ fn the_result_says_what_was_compared() {
     past.inputs[1].witness = tr[1].sign(&past_u, 1, &pf, 3, 0x00);
     let mut mine = known(&pf);
     mine[2] = None;
-    assert_eq!(count(&[(past, mine)]), (0, 2));
+    assert_eq!(count(&[(past.clone(), mine.clone())]), (0, 2));
+    past.inputs[1].witness = tr[1].sign(&past_u, 1, &pf, 3, 0x81);
+    assert_eq!(count(&[(past, mine)]), (1, 1));
+}
+
+/// A repeat with an earlier Taproot signature that signs only its own coin is
+/// found although another input's coin is unknown (#686, F-28).
+#[test]
+fn an_unknown_coin_does_not_hide_an_anyonecanpay_repeat() {
+    let (keys, foreign) = bip86_keys();
+    let pf = spend_of(&[&keys[1].script, &foreign.script]);
+    let (past_u, _) = unsigned_spend(0xc0, &pf, &keys[2].script);
+    let f = spend_of(&[&keys[0].script]);
+    let (u, a) = unsigned_spend(0xd0, &f, &keys[2].script);
+    let mut t = u.clone();
+    t.inputs[0].witness = keys[0].sign(&u, 0, &f, 1, 0x00);
+    for hash_type in [0x81, 0x82, 0x83] {
+        let mut past = past_u.clone();
+        past.inputs[0].witness = keys[1].sign(&past_u, 0, &pf, 1, hash_type);
+        let c = with_history(
+            &a,
+            &t.serialize(),
+            &[(past, vec![Some(pf[0].clone()), None])],
+        );
+        assert_repeated(&c, &[0], &format!("sighash type {hash_type:#04x}"));
+    }
+}
+
+/// Consensus takes any sighash byte (BIP 143 signs it as it is) and an
+/// uncompressed key in a P2WPKH input, although nodes relay neither
+/// (#686, F-28).
+#[test]
+fn an_earlier_p2wpkh_signature_that_only_a_miner_takes_counts() {
+    let (keys, _) = bip84_keys();
+    let f = spend_of(&[&keys[0].script]);
+    let (u, a) = unsigned_spend(0xb0, &f, &keys[2].script);
+    let mut t = u.clone();
+    t.inputs[0].witness = keys[0].sign(&u, 0, &f[0], 1, 0x01);
+    let raw = t.serialize();
+    for hash_type in [0x00, 0x04, 0x41, 0x80, 0xff] {
+        let (mut past, _) = unsigned_spend(0xa0, &f, &keys[2].script);
+        past.inputs[0].witness = keys[0].sign(&past, 0, &f[0], 1, hash_type);
+        let c = with_history(&a, &raw, &[(past, known(&f))]);
+        assert_repeated(&c, &[0], &format!("sighash byte {hash_type:#04x}"));
+    }
+
+    let point = (ProjectivePoint::GENERATOR * *keys[1].secret)
+        .to_affine()
+        .to_encoded_point(false);
+    let mut long = keys[1].clone();
+    long.script = [&[0x00, 0x14][..], &hash160(point.as_bytes())].concat();
+    let pf = spend_of(&[&long.script]);
+    let (mut past, _) = unsigned_spend(0xa0, &pf, &keys[2].script);
+    past.inputs[0].witness = long.sign(&past, 0, &pf[0], 1, 0x01);
+    past.inputs[0].witness[1] = point.as_bytes().to_vec();
+    let c = with_history(&a, &raw, &[(past, known(&pf))]);
+    assert_repeated(&c, &[0], "uncompressed key");
 }
 
 /// A server that knows the payment's nonce (it is public after a broadcast)

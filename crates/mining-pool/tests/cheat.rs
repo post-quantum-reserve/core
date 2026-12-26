@@ -637,6 +637,8 @@ impl Service for Operator {
                     log_length: 0,
                 })
             }
+            // This operator names no block in a tie, so the miners wait.
+            "getparentblock" => result(&Value::Null),
             _ => panic!("{method}"),
         }
     }

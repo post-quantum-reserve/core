@@ -649,6 +649,22 @@ fn run_check(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput, C
     }
 }
 
+/// Complete this payment's record if its file is from before scripts were kept.
+fn restore_scripts(st: &mut state::State, p: &rules::Psbt) {
+    let paid = p.outputs.iter().filter_map(|o| {
+        let pays = |e: &&state::PayeeEntry| e.addresses.iter().any(|a| a.script == o.txout.script);
+        Some(rules::Paid {
+            payee: st.payees.iter().find(pays)?.name.clone(),
+            script: o.txout.script.clone(),
+            amount: o.txout.value,
+        })
+    });
+    let paid = paid.collect();
+    if let Some(a) = st.approvals.iter_mut().find(|a| a.txid == p.txid) {
+        a.restore_scripts(paid);
+    }
+}
+
 fn run_confirm(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput, CliError> {
     let mut ev_warn = String::new();
     let mut context_path: Option<&str> = None;
@@ -873,6 +889,7 @@ fn run_confirm(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput,
         None => None,
     };
 
+    restore_scripts(&mut st, &psbt);
     match st.confirm(&mut store, ext, &psbt) {
         Ok(Confirmed::Show(_show_qr)) => {
             let stdout = match pre_output {
@@ -1145,6 +1162,7 @@ fn run_release(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput,
         None
     };
 
+    restore_scripts(&mut st, &psbt);
     match st.release(&mut store, ext, &psbt) {
         Ok(_show_qr) => {
             let stdout = match pre_output {

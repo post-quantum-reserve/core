@@ -9,7 +9,7 @@ Digests are plain byte strings chosen around the target boundary, not outputs
 of the real `pow_hash`, which `ChainSpec.lean` keeps opaque.
 -/
 
-import ConsensusRules
+import ConsensusRules.ChainSpec
 
 open ConsensusRules
 
@@ -48,6 +48,11 @@ def workInputs : List Nat :=
 def workJson (t : Nat) : String :=
   lbrace ++ "\"target\":" ++ hexNat t ++ ",\"work\":" ++ hexNat (blockWork t) ++ rbrace
 
+/-- 32-byte big-endian digest of a value. -/
+def digestOf (v : Nat) : List UInt8 :=
+  (List.range POW_DIGEST_BYTES).map fun i =>
+    UInt8.ofNat (v / 256 ^ (POW_DIGEST_BYTES - 1 - i) % 256)
+
 /-- Canonical `n_bits` from the hardest target to the easiest. -/
 def nbitsSamples : List Nat :=
   [MIN_NBITS, 0x01020000, 0x0200ff00, 0x03123456, 0x1b0404cb, 0x1d00ffff, 0x1f7fffff, 0x20010000,
@@ -65,6 +70,18 @@ def powJson : (List UInt8 × Nat) → String
   | (d, n) =>
     lbrace ++ "\"digest\":" ++ hexBytes d ++ ",\"n_bits\":" ++ toString n ++
     ",\"valid\":" ++ boolStr (powValid d n) ++ rbrace
+
+/-- Whole chains of `(n_bits, digest)` headers: empty, genesis alone, and a
+failing header at heights 0, 1 and the middle. Only height 0 is exempt. -/
+def powChainInputs : List (List (Nat × List UInt8)) :=
+  let good := (MIN_NBITS, digestOf 1)
+  let bad := (MIN_NBITS, digestOf 2)
+  [[], [bad], [bad, good], [good, bad], [good, bad, good]]
+
+def powChainJson (hs : List (Nat × List UInt8)) : String :=
+  lbrace ++ "\"n_bits\":" ++ arrayJson (hs.map fun h => toString h.1) ++
+  ",\"digests\":" ++ arrayJson (hs.map fun h => hexBytes h.2) ++
+  ",\"valid\":" ++ boolStr (chainPowValid _ Prod.fst Prod.snd hs) ++ rbrace
 
 /-- Genesis only, a constant chain, every sample once, and a chain whose work
 passes `2²⁵⁶`. -/
@@ -106,12 +123,14 @@ def jsonSection (name : String) (rows : List String) : String :=
 
 def main : IO Unit := do
   -- The Rust decoder rejects non-canonical `n_bits`, so no row may carry one.
-  for n in nbitsSamples ++ chainInputs.flatten ++ forkInputs.flatten.flatten do
+  for n in nbitsSamples ++ powChainInputs.flatten.map Prod.fst ++ chainInputs.flatten ++
+      forkInputs.flatten.flatten do
     unless canonicalNBits n do
       throw (IO.userError s!"non-canonical n_bits in chain vectors: {n}")
   IO.println (lbrace ++ "\n  \"schema\": \"chain_vectors/v1\",\n  \"spec\": " ++
     "\"rfcs/specs/wave2-tier1-consensus.md v5.4 section 1 W2-B(1), 2.2, 3.3\",\n" ++
     jsonSection "block_work" (workInputs.map workJson) ++ ",\n" ++
     jsonSection "pow" (powInputs.map powJson) ++ ",\n" ++
+    jsonSection "pow_chains" (powChainInputs.map powChainJson) ++ ",\n" ++
     jsonSection "chains" (chainInputs.map chainJson) ++ ",\n" ++
     jsonSection "forks" (forkInputs.map forkJson) ++ "\n" ++ rbrace)

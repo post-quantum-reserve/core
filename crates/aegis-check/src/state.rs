@@ -23,15 +23,17 @@
 //!
 //! [`rules::findings`]: crate::rules::findings
 
+use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::rules::{
     cap_limit, findings, locate, script_kind, tally, verdict, Account, Approval, Bytes, CapKind,
-    Chain, ChainState, Context, Decision, Finding, HoldRecord, Intended, OutPoint, Payee, PerChain,
-    Psbt, Rules, Txid, DAY,
+    Chain, ChainState, Context, Decision, Finding, HoldRecord, Intended, OutPoint, Paid, Payee,
+    PerChain, Psbt, Rules, Txid, DAY,
 };
-use crate::time::{ClockAhead, Clocks};
+use crate::time::{ClockAhead, Clocks, RuleTime};
+use crate::timer::Timer;
 
 /// A loosened rule waits this long before it takes effect (§4.3).
 pub const LOOSEN_DELAY: u64 = DAY;
@@ -76,14 +78,15 @@ impl PayeeEntry {
     /// The entry as the rules read it for `p`: its cooling-off starts when the
     /// newest address this transaction pays was added, so adding an address
     /// never shortens a wait and never delays payments to the older ones.
-    fn for_tx(&self, p: &Psbt) -> Payee {
+    /// `from` gives the date each address counts from ([`State::address_from`]).
+    fn for_tx(&self, p: &Psbt, from: impl Fn(&PayeeAddress) -> u64) -> Payee {
         let paid = self
             .addresses
             .iter()
             .filter(|a| p.outputs.iter().any(|o| o.txout.script == a.script))
-            .map(|a| a.added_at)
+            .map(&from)
             .max();
-        let first = self.addresses.iter().map(|a| a.added_at).min();
+        let first = self.addresses.iter().map(&from).min();
         Payee {
             name: self.name.clone(),
             scripts: self.addresses.iter().map(|a| a.script.clone()).collect(),
@@ -237,7 +240,9 @@ pub struct ApprovalRecord {
     pub txid: Txid,
     pub confirmed_at: u64,
     pub debit: u64,
-    pub paid: Vec<(String, u64)>,
+    /// Every output that paid a payee, with its script, so the payee's limits
+    /// keep counting it after the payee is removed or added again.
+    pub paid: Vec<Paid>,
     /// Change and self scripts reserved against this txid (§5.3).
     pub reserved: Vec<Bytes>,
     pub inputs: Vec<OutPoint>,
@@ -251,6 +256,33 @@ pub struct ApprovalRecord {
     /// The payment the owner entered on the phone before Confirm (§5.2),
     /// frozen with the approval and checked again at release and redisplay.
     pub intended: Option<Intended>,
+}
+
+impl ApprovalRecord {
+    /// What this approval paid to `e`, as its rolling caps count it: to one of
+    /// its addresses under any name, or under its name at any address.
+    pub fn paid_to(&self, e: &PayeeEntry) -> u64 {
+        self.paid
+            .iter()
+            .filter(|q| q.payee == e.name || e.addresses.iter().any(|a| a.script == q.script))
+            .fold(0, |sum, q| sum.saturating_add(q.amount))
+    }
+
+    /// Complete a record from before scripts were kept, which has one total
+    /// per name: `outputs` are the outputs of the same transaction that paid a
+    /// payee, in order. They are taken only if they add up to the same totals.
+    pub fn restore_scripts(&mut self, outputs: Vec<Paid>) {
+        fn totals(paid: &[Paid]) -> BTreeMap<&str, u128> {
+            let mut t = BTreeMap::new();
+            for q in paid {
+                *t.entry(q.payee.as_str()).or_default() += q.amount as u128;
+            }
+            t
+        }
+        if self.paid.iter().all(|q| q.script.is_empty()) && totals(&self.paid) == totals(&outputs) {
+            self.paid = outputs;
+        }
+    }
 }
 
 /// The phone's persistent state. Fields are public so the app can encode it;
@@ -271,6 +303,11 @@ pub struct State {
     /// so the record stays right when another account is enrolled. No rule
     /// reads it.
     pub given_out: Vec<Bytes>,
+    /// The phone's running timer, which every wait must also pass
+    /// ([`crate::timer`]). `None` where there is no such timer, as in the
+    /// command-line tool: then only the two clocks decide, and a clock set
+    /// back together with a server that hides blocks can end a wait early.
+    pub timer: Option<Timer>,
 }
 
 /// Durable storage for [`State`]. `commit` must return `Ok` only once the
@@ -385,14 +422,143 @@ impl State {
             approvals: Vec::new(),
             spent: Vec::new(),
             given_out: Vec::new(),
+            timer: None,
         }
+    }
+
+    /// Seconds the timer has measured since the approval was made.
+    /// `u64::MAX`, which limits nothing, without a timer; so do the next two.
+    fn waited(&self, txid: &Txid) -> u64 {
+        self.timer.as_ref().map_or(u64::MAX, |t| t.approval(txid))
+    }
+
+    fn address_waited(&self, a: &PayeeAddress) -> u64 {
+        self.timer.as_ref().map_or(u64::MAX, |t| t.payee(&a.script))
+    }
+
+    fn loosening_waited(&self, p: &(u64, Setting)) -> u64 {
+        self.timer.as_ref().map_or(u64::MAX, |t| t.loosening(p))
+    }
+
+    /// The date from which the rules count the approval ([`RuleTime::since`]).
+    fn approval_from(&self, a: &ApprovalRecord, clock: RuleTime) -> u64 {
+        clock.since(a.confirmed_at, self.waited(&a.txid))
+    }
+
+    /// The date from which the rules count the payee address.
+    fn address_from(&self, a: &PayeeAddress, clocks: Clocks) -> u64 {
+        clocks.rule().since(a.added_at, self.address_waited(a))
+    }
+
+    /// The pending loosenings, each with the earliest time it can take effect
+    /// now. One waits for those due before it, see [`State::settled`].
+    pub fn pending_from(&self, clocks: Clocks) -> Vec<(u64, &Setting)> {
+        let own = |p: &(u64, Setting)| {
+            let left = LOOSEN_DELAY.saturating_sub(self.loosening_waited(p));
+            p.0.max(clocks.shown_after(left))
+        };
+        self.pending
+            .iter()
+            .map(|p| {
+                let before = self.pending.iter().filter(|q| q.0 <= p.0);
+                (before.map(own).max().unwrap_or(p.0), &p.1)
+            })
+            .collect()
+    }
+
+    /// Whether the timer has shown the approval's whole day, so that it is no
+    /// recent payment. Always without a timer.
+    pub fn waited_a_day(&self, txid: &Txid) -> bool {
+        self.waited(txid) >= DAY
+    }
+
+    /// Whether the timer still has a payee's cooling-off, a loosening or a day
+    /// of the daily limits to count, which covers every hold. A restart then
+    /// costs what the timer has counted since the last save.
+    pub fn waiting(&self) -> bool {
+        self.pending
+            .iter()
+            .any(|p| self.loosening_waited(p) < LOOSEN_DELAY)
+            || self.approvals.iter().any(|a| self.counts_within(a, DAY))
+            || self.payees.iter().any(|e| {
+                e.addresses
+                    .iter()
+                    .any(|a| self.address_waited(a) < e.cooling_off.max(DAY))
+            })
+    }
+
+    /// Whether a payment counts for the monthly limits on the timer.
+    pub fn counting(&self) -> bool {
+        self.approvals.iter().any(|a| self.counts_within(a, MONTH))
+    }
+
+    fn counts_within(&self, a: &ApprovalRecord, period: u64) -> bool {
+        a.status.counted() && self.waited(&a.txid) < period
+    }
+
+    /// The hold of `p` on the timer alone: the seconds since Confirm, and those
+    /// left. For reminders, which the phone clock must not move. `None` if
+    /// there is no such hold or no timer.
+    pub fn hold_timer(&self, p: &Psbt) -> Option<(u64, u64)> {
+        self.timer.as_ref()?;
+        let a = self
+            .approval(&p.txid)
+            .filter(|a| a.status == Status::Held)?;
+        let waited = self.waited(&a.txid);
+        let capped = a.hold.as_ref().is_some_and(|h| !h.caps.is_empty());
+        let cap = if capped {
+            DAY.saturating_sub(waited)
+        } else {
+            0
+        };
+        Some((waited, cap.max(self.cooling_left(p))))
+    }
+
+    /// The seconds of cooling-off left on the timer for the payees `p` pays.
+    fn cooling_left(&self, p: &Psbt) -> u64 {
+        self.payees
+            .iter()
+            .flat_map(|e| e.addresses.iter().map(move |x| (e, x)))
+            .filter(|(_, x)| p.outputs.iter().any(|o| o.txout.script == x.script))
+            .map(|(e, x)| self.address_left(e, x))
+            .max()
+            .unwrap_or(0)
+    }
+
+    fn address_left(&self, e: &PayeeEntry, a: &PayeeAddress) -> u64 {
+        e.cooling_off
+            .max(DAY)
+            .saturating_sub(self.address_waited(a))
+    }
+
+    /// When the wait of `p`, on hold or not confirmed yet, can end at the
+    /// earliest, for the screens: `end`, which the rules gave, or later if the
+    /// timer has longer to run ([`Clocks::shown_after`]). The rules do not read
+    /// it.
+    pub fn wait_end(&self, p: &Psbt, end: u64, clocks: Clocks) -> u64 {
+        let left = self
+            .hold_timer(p)
+            .map_or_else(|| self.cooling_left(p), |(_, left)| left);
+        end.max(clocks.shown_after(left))
+    }
+
+    /// When the cooling-off of `a`, an address of `e`, can end at the earliest,
+    /// for the screens.
+    pub fn cooling_until(&self, e: &PayeeEntry, a: &PayeeAddress, clocks: Clocks) -> u64 {
+        a.added_at
+            .saturating_add(e.cooling_off.max(DAY))
+            .max(clocks.shown_after(self.address_left(e, a)))
     }
 
     pub(crate) fn commit<S: Store>(
         &mut self,
         store: &mut S,
-        next: State,
+        mut next: State,
     ) -> Result<(), Error<S::Error>> {
+        if let Some(mut t) = next.timer.take() {
+            t.note(self, &next);
+            next.timer = Some(t);
+        }
         store.commit(&next).map_err(Error::Store)?;
         *self = next;
         Ok(())
@@ -490,13 +656,23 @@ impl State {
     /// The state with every loosening due on the rules' clock applied: the
     /// earlier of the phone clock and the synced tip's median time past, so
     /// moving either clock forward alone cannot bring a loosening in early.
+    /// Each must also have waited [`LOOSEN_DELAY`] on the timer. One that has
+    /// not holds back those due after it: loosenings take effect in the order
+    /// of their times, which is how the app recognises a stored config that
+    /// needs no unlock.
     pub fn settled(&self, clocks: Clocks) -> State {
         let clock = clocks.rule();
         let mut st = self.clone();
+        let blocked = self
+            .pending
+            .iter()
+            .filter(|p| self.loosening_waited(p) < LOOSEN_DELAY)
+            .map(|(t, _)| *t)
+            .min();
         let (due, later): (Vec<_>, Vec<_>) = st
             .pending
             .drain(..)
-            .partition(|(t, _)| clock.reached(u128::from(*t)));
+            .partition(|(t, _)| clock.reached(u128::from(*t)) && blocked.is_none_or(|b| *t < b));
         st.pending = later;
         for (_, s) in &due {
             st.apply(s);
@@ -663,7 +839,7 @@ impl State {
             .approvals
             .iter()
             .filter(|a| {
-                step(a.status, Event::Cancel).is_some() && a.paid.iter().any(|(n, _)| n == name)
+                step(a.status, Event::Cancel).is_some() && a.paid.iter().any(|q| q.payee == name)
             })
             .map(|a| a.txid)
             .collect();
@@ -678,9 +854,12 @@ impl State {
 
     /// The checker context for `p`: the caller's clock, account and chain, with
     /// this state's payees, rules in force, windows, approvals, reservations
-    /// and the hold record for `p`'s txid.
+    /// and the hold record for `p`'s txid. The dates in it are those from which
+    /// the rules count ([`RuleTime::since`]), so the rules need no timer of
+    /// their own: they are later than the stored ones while the timer is behind.
     pub fn context(&self, ext: External, p: &Psbt) -> Context {
-        let st = self.settled(ext.clocks());
+        let (clocks, clock) = (ext.clocks(), ext.clocks().rule());
+        let st = self.settled(clocks);
         let mut account = ext.account;
         account.window = st.window;
         let mut chain = ext.chain;
@@ -693,14 +872,18 @@ impl State {
         Context {
             now: ext.now,
             account,
-            payees: st.payees.iter().map(|e| e.for_tx(p)).collect(),
+            payees: st
+                .payees
+                .iter()
+                .map(|e| e.for_tx(p, |a| st.address_from(a, clocks)))
+                .collect(),
             rules: st.rules.clone(),
             history: st
                 .approvals
                 .iter()
                 .map(|a| Approval {
                     txid: a.txid,
-                    time: a.confirmed_at,
+                    time: st.approval_from(a, clock),
                     debit: a.debit,
                     voided: !a.status.counted(),
                     paid: a.paid.clone(),
@@ -714,7 +897,10 @@ impl State {
             hold: st
                 .approval(&p.txid)
                 .filter(|a| !a.status.settled())
-                .and_then(|a| a.hold.clone()),
+                .and_then(|a| {
+                    let confirmed_at = st.approval_from(a, clock);
+                    a.hold.clone().map(|h| HoldRecord { confirmed_at, ..h })
+                }),
         }
     }
 
@@ -723,12 +909,8 @@ impl State {
     /// so a cooling-off loosened during the hold applies once it takes effect.
     fn release_time(&self, ctx: &Context, txid: &Txid) -> u64 {
         self.approval(txid).map_or(0, |a| {
-            let capped = a.hold.as_ref().is_some_and(|h| !h.caps.is_empty());
-            let cap = if capped {
-                a.confirmed_at.saturating_add(DAY)
-            } else {
-                0
-            };
+            let hold = ctx.hold.as_ref().filter(|h| !h.caps.is_empty());
+            let cap = hold.map_or(0, |h| h.confirmed_at.saturating_add(DAY));
             core::cmp::max(cap, cooling_end(ctx, &a.paid))
         })
     }
@@ -869,14 +1051,18 @@ impl State {
         if !clocks.rule().reached(u128::from(release_at)) {
             // Too early only if waiting helps: the rules, read from the state
             // as it will be at the release time (loosenings due by then
-            // applied) with both clocks there and a sync then, must pass. A
-            // cap tightened during the hold, which the hold record does not
-            // cover, is reported now rather than at the release time.
+            // applied) with both clocks and the timer there and a sync then,
+            // must pass. A cap tightened during the hold, which the hold record
+            // does not cover, is reported now rather than at the release time.
+            let mut st = self.clone();
+            if let Some(t) = &mut st.timer {
+                t.count = t.count.saturating_add(clocks.rule().until(release_at));
+            }
             let mut later = later;
             later.now = later.now.max(release_at);
             later.chain.mtp = later.chain.mtp.max(release_at);
             later.chain.synced_at = later.chain.synced_at.max(later.now);
-            let then = self.context(later, p);
+            let then = st.context(later, p);
             if d == Decision::Matched || verdict(&findings(&then, p)) == Decision::Matched {
                 return Err(Error::TooEarly { release_at });
             }
@@ -959,7 +1145,7 @@ impl State {
             } else if other {
                 events.push((a.txid, Event::SpentByOther));
             }
-            if clock.reached(u128::from(a.confirmed_at) + u128::from(MONTH)) {
+            if clock.reached(u128::from(next.approval_from(a, clock)) + u128::from(MONTH)) {
                 events.push((a.txid, Event::Expire));
             }
         }
@@ -975,10 +1161,10 @@ impl State {
 
 /// The latest end of cooling-off among the payees `paid` names, as the rules
 /// in `ctx` see them (newest paid address, at least a day).
-fn cooling_end(ctx: &Context, paid: &[(String, u64)]) -> u64 {
+fn cooling_end(ctx: &Context, paid: &[Paid]) -> u64 {
     ctx.payees
         .iter()
-        .filter(|e| paid.iter().any(|(n, _)| *n == e.name))
+        .filter(|e| paid.iter().any(|q| q.payee == e.name))
         .map(|e| {
             e.enrolled_at
                 .saturating_add(core::cmp::max(e.cooling_off, DAY))

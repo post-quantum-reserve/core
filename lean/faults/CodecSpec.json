@@ -1,0 +1,1050 @@
+{
+ "spec": "lean/wire-codec/WireCodec/CodecSpec.lean",
+ "proofs": [
+  "WireCodec.CodecProofs"
+ ],
+ "vectors": {
+  "export-vectors": "vectors/codec_vectors.json"
+ },
+ "faults": [
+  {
+   "name": "le-bigendian",
+   "edits": [
+    [
+     "  | k + 1, n => UInt8.ofNat n :: leBytes k (n / 256)",
+     "  | k + 1, n => leBytes k (n / 256) ++ [UInt8.ofNat n]"
+    ]
+   ]
+  },
+  {
+   "name": "cs-thresh-fc",
+   "edits": [
+    [
+     "  if n < 0xfd then [UInt8.ofNat n]\n",
+     "  if n < 0xfc then [UInt8.ofNat n]\n"
+    ]
+   ]
+  },
+  {
+   "name": "cs-thresh-16",
+   "edits": [
+    [
+     "  else if n < 2 ^ 16 then 0xfd :: leBytes 2 n\n",
+     "  else if n < 2 ^ 16 - 1 then 0xfd :: leBytes 2 n\n"
+    ]
+   ]
+  },
+  {
+   "name": "cs-least-2",
+   "edits": [
+    [
+     "compactSizeTail 2 0xfd rest",
+     "compactSizeTail 2 0xfe rest"
+    ]
+   ]
+  },
+  {
+   "name": "cs-least-4",
+   "edits": [
+    [
+     "compactSizeTail 4 (2 ^ 16) rest",
+     "compactSizeTail 4 0 rest"
+    ]
+   ]
+  },
+  {
+   "name": "cs-least-8",
+   "edits": [
+    [
+     "compactSizeTail 8 (2 ^ 32) rest",
+     "compactSizeTail 8 (2 ^ 16) rest"
+    ]
+   ]
+  },
+  {
+   "name": "prefix-ignored",
+   "edits": [
+    [
+     "if bs.take l.length = l then c.decode (bs.drop l.length) else none",
+     "c.decode (bs.drop l.length)"
+    ]
+   ]
+  },
+  {
+   "name": "suffix-ignored",
+   "edits": [
+    [
+     "if rest.take l.length = l then some (a, rest.drop l.length) else none",
+     "some (a, rest.drop l.length)"
+    ]
+   ]
+  },
+  {
+   "name": "decodeAll-trailing",
+   "edits": [
+    [
+     "  | some (a, []) => some a\n",
+     "  | some (a, _) => some a\n"
+    ]
+   ]
+  },
+  {
+   "name": "const-time- 1",
+   "edits": [
+    [
+     "MAX_CONSENSUS_TIMESTAMP : Nat := 2 ^ 40",
+     "MAX_CONSENSUS_TIMESTAMP : Nat := 2 ^ 40 - 1"
+    ]
+   ]
+  },
+  {
+   "name": "const-time- 1 (2)",
+   "edits": [
+    [
+     "MAX_CONSENSUS_TIMESTAMP : Nat := 2 ^ 40",
+     "MAX_CONSENSUS_TIMESTAMP : Nat := 2 ^ 40 + 1"
+    ]
+   ]
+  },
+  {
+   "name": "const-supply-01",
+   "edits": [
+    [
+     "MAX_SUPPLY_ATOMS : Nat := 2100000000000000",
+     "MAX_SUPPLY_ATOMS : Nat := 2100000000000001"
+    ]
+   ]
+  },
+  {
+   "name": "const-supply-99",
+   "edits": [
+    [
+     "MAX_SUPPLY_ATOMS : Nat := 2100000000000000",
+     "MAX_SUPPLY_ATOMS : Nat := 2099999999999999"
+    ]
+   ]
+  },
+  {
+   "name": "const-burn-79",
+   "edits": [
+    [
+     "MAX_BURN_PAYLOAD : Nat := 80",
+     "MAX_BURN_PAYLOAD : Nat := 79"
+    ]
+   ]
+  },
+  {
+   "name": "const-burn-81",
+   "edits": [
+    [
+     "MAX_BURN_PAYLOAD : Nat := 80",
+     "MAX_BURN_PAYLOAD : Nat := 81"
+    ]
+   ]
+  },
+  {
+   "name": "const-tag-99",
+   "edits": [
+    [
+     "MAX_MINER_TAG : Nat := 100",
+     "MAX_MINER_TAG : Nat := 99"
+    ]
+   ]
+  },
+  {
+   "name": "const-tag-01",
+   "edits": [
+    [
+     "MAX_MINER_TAG : Nat := 100",
+     "MAX_MINER_TAG : Nat := 101"
+    ]
+   ]
+  },
+  {
+   "name": "const-txs-95",
+   "edits": [
+    [
+     "MAX_BLOCK_TXS : Nat := 4096",
+     "MAX_BLOCK_TXS : Nat := 4095"
+    ]
+   ]
+  },
+  {
+   "name": "const-txs-97",
+   "edits": [
+    [
+     "MAX_BLOCK_TXS : Nat := 4096",
+     "MAX_BLOCK_TXS : Nat := 4097"
+    ]
+   ]
+  },
+  {
+   "name": "const-sig-55",
+   "edits": [
+    [
+     "SIGNATURE_BYTES : Nat := 7856",
+     "SIGNATURE_BYTES : Nat := 7855"
+    ]
+   ]
+  },
+  {
+   "name": "const-sig-57",
+   "edits": [
+    [
+     "SIGNATURE_BYTES : Nat := 7856",
+     "SIGNATURE_BYTES : Nat := 7857"
+    ]
+   ]
+  },
+  {
+   "name": "nb-target-253",
+   "edits": [
+    [
+     "def MAX_TARGET : Nat := 2 ^ 252",
+     "def MAX_TARGET : Nat := 2 ^ 253"
+    ]
+   ]
+  },
+  {
+   "name": "nb-target-minus1",
+   "edits": [
+    [
+     "def MAX_TARGET : Nat := 2 ^ 252",
+     "def MAX_TARGET : Nat := 2 ^ 252 - 1"
+    ]
+   ]
+  },
+  {
+   "name": "nb-exp31",
+   "edits": [
+    [
+     "decide (nbitsExp n ≤ 32)",
+     "decide (nbitsExp n ≤ 31)"
+    ]
+   ]
+  },
+  {
+   "name": "nb-sign-off",
+   "edits": [
+    [
+     " && decide (nbitsMant n < 2 ^ 23) &&",
+     " &&"
+    ]
+   ],
+   "same_rule": "the round trip and the cap already imply it: compress never yields such an n_bits for a target up to 2^252"
+  },
+  {
+   "name": "nb-round-off",
+   "edits": [
+    [
+     "    decide (compress (expand n) = n) && ",
+     "    "
+    ]
+   ]
+  },
+  {
+   "name": "nb-one-value-rejected",
+   "edits": [
+    [
+     "    decide (compress (expand n) = n) && ",
+     "    decide (n ≠ 0x1b0404cb) && decide (compress (expand n) = n) && "
+    ]
+   ]
+  },
+  {
+   "name": "nb-only-exp-1-32",
+   "edits": [
+    [
+     "decide (1 ≤ nbitsExp n)",
+     "decide (nbitsExp n = 1 ∨ nbitsExp n = 32)"
+    ]
+   ]
+  },
+  {
+   "name": "nb-expand-exp5-wrong",
+   "edits": [
+    [
+     "  else nbitsMant n % 2 ^ 23 * 256 ^ (nbitsExp n - 3)",
+     "  else nbitsMant n % 2 ^ 23 * 256 ^ (nbitsExp n - 3) + (if nbitsExp n = 5 then 1 else 0)"
+    ]
+   ]
+  },
+  {
+   "name": "hdr-swap-roots",
+   "edits": [
+    [
+     "(fun (a, b, c, d, t, n) => ⟨a, b, c, d, t, n⟩)\n    (fun h => (h.nonce, h.prevHash, h.txMerkleRoot, h.witnessCommitmentRoot,",
+     "(fun (a, b, d, c, t, n) => ⟨a, b, c, d, t, n⟩)\n    (fun h => (h.nonce, h.prevHash, h.witnessCommitmentRoot, h.txMerkleRoot,"
+    ]
+   ]
+  },
+  {
+   "name": "hdr-swap-prev-nonce",
+   "edits": [
+    [
+     "(fun (a, b, c, d, t, n) => ⟨a, b, c, d, t, n⟩)\n    (fun h => (h.nonce, h.prevHash,",
+     "(fun (b, a, c, d, t, n) => ⟨a, b, c, d, t, n⟩)\n    (fun h => (h.prevHash, h.nonce,"
+    ]
+   ]
+  },
+  {
+   "name": "version-2",
+   "edits": [
+    [
+     "def versionOne : Bytes := [1, 0, 0, 0]",
+     "def versionOne : Bytes := [2, 0, 0, 0]"
+    ]
+   ]
+  },
+  {
+   "name": "version-be",
+   "edits": [
+    [
+     "def versionOne : Bytes := [1, 0, 0, 0]",
+     "def versionOne : Bytes := [0, 0, 0, 1]"
+    ]
+   ]
+  },
+  {
+   "name": "out-tags-swapped",
+   "edits": [
+    [
+     "(sumCodec 0x00 0x01 spendableCodec burnCodec)",
+     "(sumCodec 0x01 0x00 spendableCodec burnCodec)"
+    ]
+   ]
+  },
+  {
+   "name": "tx-tags-swapped",
+   "edits": [
+    [
+     "(sumCodec 0x00 0x01 coinbaseCodec spendCodec)",
+     "(sumCodec 0x01 0x00 coinbaseCodec spendCodec)"
+    ]
+   ]
+  },
+  {
+   "name": "amount-zero-ok",
+   "edits": [
+    [
+     "decide (1 ≤ a.1 ∧ a.1 ≤ MAX_SUPPLY_ATOMS)",
+     "decide (0 ≤ a.1 ∧ a.1 ≤ MAX_SUPPLY_ATOMS)"
+    ]
+   ]
+  },
+  {
+   "name": "cb-burn-ok",
+   "edits": [
+    [
+     "outputs.all TxOut.isSpendable && ",
+     ""
+    ]
+   ]
+  },
+  {
+   "name": "cb-h0-ok",
+   "edits": [
+    [
+     " && (height.1 != 0 || outputs.isEmpty)",
+     ""
+    ]
+   ]
+  },
+  {
+   "name": "cb-empty-rejected",
+   "edits": [
+    [
+     "(height.1 != 0 || outputs.isEmpty)",
+     "(height.1 != 0 || outputs.isEmpty) && (height.1 == 0 || !outputs.isEmpty)"
+    ]
+   ]
+  },
+  {
+   "name": "u32-31bit",
+   "edits": [
+    [
+     "abbrev U32 := UInt 4",
+     "abbrev U32 := { n : Nat // n < 2 ^ 31 }"
+    ],
+    [
+     "def u32Codec : Codec U32 := uintCodec 4",
+     "def u32Codec : Codec U32 where\n  encode n := leBytes 4 n.1\n  decode bs :=\n    match (uintCodec 4).decode bs with\n    | some (v, rest) => if h : v.1 < 2 ^ 31 then some (⟨v.1, h⟩, rest) else none\n    | none => none"
+    ],
+    [
+     "abbrev NBits := { n : U32 //",
+     "abbrev NBits := { n : UInt 4 //"
+    ],
+    [
+     "def nBitsCodec : Codec NBits := refineCodec _ u32Codec",
+     "def nBitsCodec : Codec NBits := refineCodec _ (uintCodec 4)"
+    ]
+   ]
+  },
+  {
+   "name": "scheme-swapped",
+   "edits": [
+    [
+     "  | .sha2_128s => 0x01\n  | .shake_128s => 0x02",
+     "  | .sha2_128s => 0x02\n  | .shake_128s => 0x01"
+    ],
+    [
+     "some (.sha2_128s, rest)\n      else if b = 0x02 then some (.shake_128s, rest)",
+     "some (.shake_128s, rest)\n      else if b = 0x02 then some (.sha2_128s, rest)"
+    ]
+   ]
+  },
+  {
+   "name": "scheme-third",
+   "edits": [
+    [
+     "  | shake_128s\nderiving",
+     "  | shake_128s\n  | sha2_192s\nderiving"
+    ],
+    [
+     "  | .shake_128s => 0x02\n",
+     "  | .shake_128s => 0x02\n  | .sha2_192s => 0x03\n"
+    ],
+    [
+     "      else if b = 0x02 then some (.shake_128s, rest)\n",
+     "      else if b = 0x02 then some (.shake_128s, rest)\n      else if b = 0x03 then some (.sha2_192s, rest)\n"
+    ]
+   ]
+  },
+  {
+   "name": "wit-template-1",
+   "edits": [
+    [
+     "(prefixed [0x00] (schemeCodec ⋄",
+     "(prefixed [0x01] (schemeCodec ⋄"
+    ]
+   ]
+  },
+  {
+   "name": "wit-split-33",
+   "edits": [
+    [
+     "  pubkey : FixedBytes 32\n  signature : FixedBytes SIGNATURE_BYTES",
+     "  pubkey : FixedBytes 33\n  signature : FixedBytes SIGNATURE_BYTES"
+    ],
+    [
+     "def SIGNATURE_BYTES : Nat := 7856",
+     "def SIGNATURE_BYTES : Nat := 7855"
+    ],
+    [
+     "(schemeCodec ⋄ fixedCodec 32 ⋄",
+     "(schemeCodec ⋄ fixedCodec 33 ⋄"
+    ]
+   ]
+  },
+  {
+   "name": "wit-cb-any",
+   "edits": [
+    [
+     "  | .coinbase _, w => w.1.length == 0",
+     "  | .coinbase _, _ => true"
+    ]
+   ]
+  },
+  {
+   "name": "wit-spend-any",
+   "edits": [
+    [
+     "  | .spend s, w => w.1.length == s.inputs.1.length",
+     "  | .spend _, _ => true"
+    ]
+   ]
+  },
+  {
+   "name": "wit-spend-more",
+   "edits": [
+    [
+     "  | .spend s, w => w.1.length == s.inputs.1.length",
+     "  | .spend s, w => decide (s.inputs.1.length ≤ w.1.length)"
+    ]
+   ]
+  },
+  {
+   "name": "sh-form-1",
+   "edits": [
+    [
+     "suffixed schemeCodec [0x00, 0x00]",
+     "suffixed schemeCodec [0x00, 0x01]"
+    ]
+   ]
+  },
+  {
+   "name": "sh-form-gone",
+   "edits": [
+    [
+     "suffixed schemeCodec [0x00, 0x00]",
+     "suffixed schemeCodec [0x00]"
+    ]
+   ]
+  },
+  {
+   "name": "sh-tag",
+   "edits": [
+    [
+     "(prefixed [0x20] (hashCodec",
+     "(prefixed [0x26] (hashCodec"
+    ]
+   ]
+  },
+  {
+   "name": "sh-swap-fee-total",
+   "edits": [
+    [
+     "(fun (g, h, d, t, f, i, s) => ⟨g, h, d, t, f, i, s⟩)",
+     "(fun (g, h, d, f, t, i, s) => ⟨g, h, d, t, f, i, s⟩)"
+    ],
+    [
+     "s.digests, s.totalInputAtoms, s.feeAtoms,",
+     "s.digests, s.feeAtoms, s.totalInputAtoms,"
+    ]
+   ]
+  },
+  {
+   "name": "sh-swap-digests",
+   "edits": [
+    [
+     "(fun (a, b, c, d, e) => ⟨a, b, c, d, e⟩)\n    (fun s => (s.prevouts, s.amounts,",
+     "(fun (b, a, c, d, e) => ⟨a, b, c, d, e⟩)\n    (fun s => (s.amounts, s.prevouts,"
+    ]
+   ]
+  },
+  {
+   "name": "tag-merkleLeaf",
+   "edits": [
+    [
+     "  | .merkleLeaf _ => 0x00\n",
+     "  | .merkleLeaf _ => 0x5f\n"
+    ],
+    [
+     "  | .merkleLeaf x => 0x00 ::",
+     "  | .merkleLeaf x => 0x5f ::"
+    ]
+   ]
+  },
+  {
+   "name": "tag-merkleNode",
+   "edits": [
+    [
+     "  | .merkleNode _ _ => 0x01\n",
+     "  | .merkleNode _ _ => 0x5f\n"
+    ],
+    [
+     "  | .merkleNode l r => 0x01 ::",
+     "  | .merkleNode l r => 0x5f ::"
+    ]
+   ]
+  },
+  {
+   "name": "tag-txRoot",
+   "edits": [
+    [
+     "  | .txRoot _ _ => 0x03\n",
+     "  | .txRoot _ _ => 0x5f\n"
+    ],
+    [
+     "  | .txRoot n r => 0x03 ::",
+     "  | .txRoot n r => 0x5f ::"
+    ]
+   ]
+  },
+  {
+   "name": "tag-witnessRoot",
+   "edits": [
+    [
+     "  | .witnessRoot _ _ => 0x04\n",
+     "  | .witnessRoot _ _ => 0x5f\n"
+    ],
+    [
+     "  | .witnessRoot n r => 0x04 ::",
+     "  | .witnessRoot n r => 0x5f ::"
+    ]
+   ]
+  },
+  {
+   "name": "tag-blockId",
+   "edits": [
+    [
+     "  | .blockId _ => 0x06\n",
+     "  | .blockId _ => 0x5f\n"
+    ],
+    [
+     "  | .blockId h => 0x06 ::",
+     "  | .blockId h => 0x5f ::"
+    ]
+   ]
+  },
+  {
+   "name": "tag-txid",
+   "edits": [
+    [
+     "  | .txid _ => 0x10\n",
+     "  | .txid _ => 0x5f\n"
+    ],
+    [
+     "  | .txid b => 0x10 ::",
+     "  | .txid b => 0x5f ::"
+    ]
+   ]
+  },
+  {
+   "name": "tag-witnessHash",
+   "edits": [
+    [
+     "  | .witnessHash _ => 0x11\n",
+     "  | .witnessHash _ => 0x5f\n"
+    ],
+    [
+     "  | .witnessHash w => 0x11 ::",
+     "  | .witnessHash w => 0x5f ::"
+    ]
+   ]
+  },
+  {
+   "name": "tag-wtxid",
+   "edits": [
+    [
+     "  | .wtxid _ _ => 0x12\n",
+     "  | .wtxid _ _ => 0x5f\n"
+    ],
+    [
+     "  | .wtxid t w => 0x12 ::",
+     "  | .wtxid t w => 0x5f ::"
+    ]
+   ]
+  },
+  {
+   "name": "tag-prevouts",
+   "edits": [
+    [
+     "  | .prevouts _ => 0x21\n",
+     "  | .prevouts _ => 0x5f\n"
+    ],
+    [
+     "  | .prevouts xs => 0x21 ::",
+     "  | .prevouts xs => 0x5f ::"
+    ]
+   ]
+  },
+  {
+   "name": "tag-amounts",
+   "edits": [
+    [
+     "  | .amounts _ => 0x22\n",
+     "  | .amounts _ => 0x5f\n"
+    ],
+    [
+     "  | .amounts xs => 0x22 ::",
+     "  | .amounts xs => 0x5f ::"
+    ]
+   ]
+  },
+  {
+   "name": "tag-lockingDigests",
+   "edits": [
+    [
+     "  | .lockingDigests _ => 0x23\n",
+     "  | .lockingDigests _ => 0x5f\n"
+    ],
+    [
+     "  | .lockingDigests xs => 0x23 ::",
+     "  | .lockingDigests xs => 0x5f ::"
+    ]
+   ]
+  },
+  {
+   "name": "tag-inputAges",
+   "edits": [
+    [
+     "  | .inputAges _ => 0x24\n",
+     "  | .inputAges _ => 0x5f\n"
+    ],
+    [
+     "  | .inputAges xs => 0x24 ::",
+     "  | .inputAges xs => 0x5f ::"
+    ]
+   ]
+  },
+  {
+   "name": "tag-outputs",
+   "edits": [
+    [
+     "  | .outputs _ => 0x25\n",
+     "  | .outputs _ => 0x5f\n"
+    ],
+    [
+     "  | .outputs xs => 0x25 ::",
+     "  | .outputs xs => 0x5f ::"
+    ]
+   ]
+  },
+  {
+   "name": "tag-lock",
+   "edits": [
+    [
+     "  | .lock _ => 0x30\n",
+     "  | .lock _ => 0x5f\n"
+    ],
+    [
+     "  | .lock t => 0x30 ::",
+     "  | .lock t => 0x5f ::"
+    ]
+   ]
+  },
+  {
+   "name": "tags-roots-swapped",
+   "edits": [
+    [
+     "  | .txRoot _ _ => 0x03\n  | .witnessRoot _ _ => 0x04",
+     "  | .txRoot _ _ => 0x04\n  | .witnessRoot _ _ => 0x03"
+    ],
+    [
+     "  | .txRoot n r => 0x03 ::",
+     "  | .txRoot n r => 0x04 ::"
+    ],
+    [
+     "  | .witnessRoot n r => 0x04 ::",
+     "  | .witnessRoot n r => 0x03 ::"
+    ]
+   ]
+  },
+  {
+   "name": "counted-u64",
+   "edits": [
+    [
+     "  leBytes 4 xs.length ++ listBytes c xs",
+     "  leBytes 8 xs.length ++ listBytes c xs"
+    ]
+   ]
+  },
+  {
+   "name": "counted-none",
+   "edits": [
+    [
+     "  leBytes 4 xs.length ++ listBytes c xs",
+     "  listBytes c xs"
+    ]
+   ]
+  },
+  {
+   "name": "lock-template-1",
+   "edits": [
+    [
+     "  | .singleSig s k => 0x00 :: s.byte :: k.1",
+     "  | .singleSig s k => 0x01 :: s.byte :: k.1"
+    ]
+   ]
+  },
+  {
+   "name": "lock-no-scheme",
+   "edits": [
+    [
+     "  | .singleSig s k => 0x00 :: s.byte :: k.1",
+     "  | .singleSig _ k => 0x00 :: 0x01 :: k.1"
+    ]
+   ]
+  },
+  {
+   "name": "hashInput-suffix",
+   "edits": [
+    [
+     "def hashInput (x : HashInput) : Hash32 := H x.bytes",
+     "def hashInput (x : HashInput) : Hash32 := H (x.bytes ++ [0xff])"
+    ]
+   ]
+  },
+  {
+   "name": "hashInput-double",
+   "edits": [
+    [
+     "def hashInput (x : HashInput) : Hash32 := H x.bytes",
+     "def hashInput (x : HashInput) : Hash32 := H (H x.bytes).1"
+    ]
+   ]
+  },
+  {
+   "name": "hashInput-notag",
+   "edits": [
+    [
+     "def hashInput (x : HashInput) : Hash32 := H x.bytes",
+     "def hashInput (x : HashInput) : Hash32 := H x.bytes.tail"
+    ]
+   ]
+  },
+  {
+   "name": "hashInput-const",
+   "edits": [
+    [
+     "def hashInput (x : HashInput) : Hash32 := H x.bytes",
+     "def hashInput (_ : HashInput) : Hash32 := H []"
+    ]
+   ]
+  },
+  {
+   "name": "blockId-double",
+   "edits": [
+    [
+     "Hash32 := hashInput H (.blockId h)",
+     "Hash32 := hashInput H (.merkleLeaf (hashInput H (.blockId h)))"
+    ]
+   ]
+  },
+  {
+   "name": "txid-dropwit",
+   "edits": [
+    [
+     "hashInput H (.wtxid (txid H t.base) (witnessHash H t.witness))\ndef",
+     "hashInput H (.wtxid (txid H t.base) (txid H t.base))\ndef"
+    ]
+   ]
+  },
+  {
+   "name": "lockdigest-scheme",
+   "edits": [
+    [
+     "  hashInput H (.lock (.singleSig s k))\n",
+     "  hashInput H (.lock (.singleSig .sha2_128s k))\n"
+    ]
+   ]
+  },
+  {
+   "name": "txroot-uses-witness-tag",
+   "edits": [
+    [
+     "  hashInput H (.txRoot ⟨ids",
+     "  hashInput H (.witnessRoot ⟨ids"
+    ]
+   ]
+  },
+  {
+   "name": "txids-reversed",
+   "edits": [
+    [
+     "b.txs.map fun t => txid H t.base",
+     "⟨(b.txs.1.map fun t => txid H t.base).reverse, by simpa using b.txs.2⟩"
+    ]
+   ]
+  },
+  {
+   "name": "txids-are-wtxids",
+   "edits": [
+    [
+     "b.txs.map fun t => txid H t.base",
+     "b.txs.map (wtxid H)"
+    ]
+   ]
+  },
+  {
+   "name": "wtxids-are-txids",
+   "edits": [
+    [
+     "b.txs.map (wtxid H)",
+     "b.txs.map fun t => txid H t.base"
+    ]
+   ]
+  },
+  {
+   "name": "wtxids-cb-zero",
+   "edits": [
+    [
+     "b.txs.map (wtxid H)",
+     "b.txs.map fun t => match t.base with | .coinbase _ => ⟨List.replicate 32 0, by simp⟩ | .spend _ => wtxid H t"
+    ]
+   ]
+  },
+  {
+   "name": "roots-or",
+   "edits": [
+    [
+     "txMerkleRoot H (b.txids H)) &&",
+     "txMerkleRoot H (b.txids H)) ||"
+    ]
+   ]
+  },
+  {
+   "name": "roots-tx-only",
+   "edits": [
+    [
+     " &&\n    decide (b.header.witnessCommitmentRoot = witnessCommitmentRoot H (b.wtxids H))",
+     ""
+    ]
+   ]
+  },
+  {
+   "name": "roots-witness-only",
+   "edits": [
+    [
+     "  decide (b.header.txMerkleRoot = txMerkleRoot H (b.txids H)) &&\n",
+     ""
+    ]
+   ]
+  },
+  {
+   "name": "roots-swapped",
+   "edits": [
+    [
+     "decide (b.header.txMerkleRoot = txMerkleRoot H (b.txids H))",
+     "decide (b.header.witnessCommitmentRoot = txMerkleRoot H (b.txids H))"
+    ],
+    [
+     "decide (b.header.witnessCommitmentRoot = witnessCommitmentRoot H (b.wtxids H))",
+     "decide (b.header.txMerkleRoot = witnessCommitmentRoot H (b.wtxids H))"
+    ]
+   ]
+  },
+  {
+   "name": "roots-true",
+   "edits": [
+    [
+     "  decide (b.header.txMerkleRoot = txMerkleRoot H (b.txids H)) &&\n    decide (b.header.witnessCommitmentRoot = witnessCommitmentRoot H (b.wtxids H))",
+     "  let _ := H; let _ := b; true"
+    ]
+   ]
+  },
+  {
+   "name": "vecmap-reversed",
+   "edits": [
+    [
+     "  ⟨xs.1.map f, by rw [List.length_map]; exact xs.2⟩",
+     "  ⟨(xs.1.map f).reverse, by rw [List.length_reverse, List.length_map]; exact xs.2⟩"
+    ]
+   ]
+  },
+  {
+   "name": "spent-reversed",
+   "edits": [
+    [
+     "  ⟨ps.1, by rw [ps.2]; exact s.inputs.2⟩",
+     "  ⟨ps.1.reverse, by rw [List.length_reverse, ps.2]; exact s.inputs.2⟩"
+    ]
+   ]
+  },
+  {
+   "name": "digest-ages-prevouts",
+   "edits": [
+    [
+     "  inputAges := hashInput H (.inputAges (s.inputs.map TxIn.minAge))",
+     "  inputAges := hashInput H (.prevouts (s.inputs.map TxIn.prevout))"
+    ]
+   ]
+  },
+  {
+   "name": "preimage-swap-total-fee",
+   "edits": [
+    [
+     "  totalInputAtoms := x.totalInputAtoms\n  feeAtoms := x.feeAtoms\n  inputIndex := x.inputIndex\n  scheme := x.scheme\n\n",
+     "  totalInputAtoms := x.feeAtoms\n  feeAtoms := x.totalInputAtoms\n  inputIndex := x.inputIndex\n  scheme := x.scheme\n\n"
+    ]
+   ]
+  },
+  {
+   "name": "merkleHash-notag",
+   "edits": [
+    [
+     "fun tag data => (H (tag :: data)).1",
+     "fun _ data => (H data).1"
+    ]
+   ]
+  },
+  {
+   "name": "domainRoot-reversed",
+   "edits": [
+    [
+     "  let r := DomainMerkle.root (merkleHash H) (ids.map (·.1))\n",
+     "  let r := DomainMerkle.root (merkleHash H) (ids.reverse.map (·.1))\n"
+    ]
+   ]
+  },
+  {
+   "name": "collision-no-ne",
+   "edits": [
+    [
+     "p.1 ≠ p.2 ∧ hashInput H p.1 = hashInput H p.2",
+     "hashInput H p.1 = hashInput H p.2"
+    ]
+   ]
+  },
+  {
+   "name": "compactSize-codec-be32",
+   "edits": [
+    [
+     "def compactSizeCodec : Codec U64 where\n  encode n := compactSizeBytes n.1\n  decode\n",
+     "def compactSizeCodec0 : Codec U64 where\n  encode n := compactSizeBytes n.1\n  decode\n"
+    ],
+    [
+     "/-! ### Combinators -/",
+     "/-- 5-byte forms in big-endian order. -/\ndef flip5 : Bytes → Bytes\n  | 0xfe :: a :: b :: c :: d :: r => 0xfe :: d :: c :: b :: a :: r\n  | bs => bs\ndef compactSizeCodec : Codec U64 where\n  encode n := flip5 (compactSizeCodec0.encode n)\n  decode bs := compactSizeCodec0.decode (flip5 bs)\n\n/-! ### Combinators -/"
+    ]
+   ]
+  },
+  {
+   "name": "co-shortest-off",
+   "edits": [
+    [
+     "if h : least ≤ v.1 ∧ v.1 < 256 ^ 8",
+     "if h : 0 ≤ v.1 ∧ v.1 < 256 ^ 8"
+    ]
+   ]
+  },
+  {
+   "name": "co-time-41",
+   "edits": [
+    [
+     "MAX_CONSENSUS_TIMESTAMP : Nat := 2 ^ 40",
+     "MAX_CONSENSUS_TIMESTAMP : Nat := 2 ^ 41"
+    ]
+   ]
+  },
+  {
+   "name": "co-nbits-exp0",
+   "edits": [
+    [
+     "decide (1 ≤ nbitsExp n) && ",
+     ""
+    ]
+   ],
+   "same_rule": "the mantissa clause refuses 0, the only value this one adds; the round trip and the cap refuse the rest"
+  },
+  {
+   "name": "co-nbits-exp33",
+   "edits": [
+    [
+     " && decide (nbitsExp n ≤ 32) &&",
+     " &&"
+    ]
+   ],
+   "same_rule": "the round trip and the cap already imply it: compress never yields such an n_bits for a target up to 2^252"
+  },
+  {
+   "name": "co-nbits-mant0",
+   "edits": [
+    [
+     "decide (nbitsMant n ≠ 0) && ",
+     ""
+    ]
+   ],
+   "same_rule": "the exponent clause refuses 0, the only value this one adds; the round trip and the cap refuse the rest"
+  },
+  {
+   "name": "co-nbits-max",
+   "edits": [
+    [
+     " && decide (expand n ≤ MAX_TARGET)",
+     ""
+    ]
+   ]
+  },
+  {
+   "name": "co-tx-root-tag",
+   "edits": [
+    [
+     "| .witnessRoot _ _ => 0x04",
+     "| .witnessRoot _ _ => 0x05"
+    ]
+   ]
+  }
+ ]
+}

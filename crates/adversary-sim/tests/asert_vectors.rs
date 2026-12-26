@@ -47,7 +47,7 @@ fn asert_matches_lean_vectors() {
         assert_eq!(got, expected, "mismatch on {line}");
         rows += 1;
     }
-    // Exact count, so the boundary rows at the end of the file (2^32, 2^40,
-    // 6 * 2^40 and 2^62) cannot be dropped silently.
-    assert_eq!(rows, 560, "unexpected number of asert rows");
+    // Exact count, so the boundary rows at the end of the table (2^32, 2^40,
+    // 6 * 2^40, 2^62 and four coefficient rows) cannot be dropped silently.
+    assert_eq!(rows, 564, "unexpected number of asert rows");
 }

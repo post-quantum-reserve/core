@@ -358,6 +358,15 @@ impl<R: HeaderRules> Service<R> {
     /// Checks and stores a block that this node has made itself, and announces it if it is the best.
     /// `None` without [`Storage`], or if it has no whole header.
     pub fn add_block(&self, block: &[u8]) -> Result<Option<Outcome>, StoreError> {
+        self.add_own(block, false)
+    }
+
+    /// The same, but this block wins a tie with the best one.
+    pub fn prefer_block(&self, block: &[u8]) -> Result<Option<Outcome>, StoreError> {
+        self.add_own(block, true)
+    }
+
+    fn add_own(&self, block: &[u8], prefer: bool) -> Result<Option<Outcome>, StoreError> {
         let joined = self.network.handler();
         let header = BlockHeader::read(&mut Reader::new(block));
         let (Some(storage), Ok(header)) = (&joined.storage, header) else {
@@ -366,7 +375,7 @@ impl<R: HeaderRules> Service<R> {
         let id = block_id(&joined.hash, &header);
         let outcome = {
             let _adding = lock(&joined.adding);
-            let outcome = storage.blocks.add(&id, block)?;
+            let outcome = storage.blocks.add(&id, block, prefer)?;
             if outcome.added == Added::Active {
                 joined.keep_recent(id, block.to_vec());
             }
@@ -697,7 +706,7 @@ impl<R: HeaderRules> Joined<R> {
         let before = {
             let _adding = lock(&self.adding);
             let result = block.map_err(StoreError::from).and_then(|block| {
-                let outcome = storage.blocks.add(&id, &block)?;
+                let outcome = storage.blocks.add(&id, &block, false)?;
                 match outcome.added {
                     Added::Active => self.keep_recent(id, block),
                     Added::Invalid => lock(&self.relay).recent.remove(&id),
@@ -1663,7 +1672,7 @@ mod tests {
     fn with_counted_reads(name: &str) -> (Joined<NoRules>, Arc<AtomicU64>) {
         struct OneBlock(Arc<AtomicU64>);
         impl Blocks for OneBlock {
-            fn add(&self, _: &Hash32, _: &[u8]) -> Result<Outcome, StoreError> {
+            fn add(&self, _: &Hash32, _: &[u8], _: bool) -> Result<Outcome, StoreError> {
                 Err(StoreError::NeedsReopen)
             }
             fn size(&self, _: &Hash32) -> Result<Option<u32>, StoreError> {
@@ -1728,7 +1737,7 @@ mod tests {
         type Size = fn() -> Result<Option<u32>, StoreError>;
         struct Failing(Size);
         impl Blocks for Failing {
-            fn add(&self, _: &Hash32, _: &[u8]) -> Result<Outcome, StoreError> {
+            fn add(&self, _: &Hash32, _: &[u8], _: bool) -> Result<Outcome, StoreError> {
                 Err(StoreError::NeedsReopen)
             }
             fn size(&self, _: &Hash32) -> Result<Option<u32>, StoreError> {

@@ -253,6 +253,44 @@ fn nodes_agree_after_a_split() {
     assert_eq!(short.height(), 8);
 }
 
+/// Two connected nodes have different blocks at the same height. One of them can be told to change, and
+/// both go on together.
+#[test]
+fn a_node_can_be_told_which_block_wins_a_tie() {
+    let dirs = Dir::new();
+    let first = Node::start(&dirs.of("first"), &LISTEN);
+    let second = Node::start(&dirs.of("second"), &[]);
+    let theirs = first.mine(1, &[1; 32]);
+    let ours = second.mine(1, &[2; 32]);
+    assert!(second.stop().success());
+    let seed = first.address.unwrap().to_string();
+    let second = Node::start(&dirs.of("second"), &["--seed", &seed]);
+    let own = second.tip();
+    let submit = |block: &[u8], more: Value| {
+        let mut params = json!({ "block": Hex(block) });
+        params
+            .as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        second.call("submitblock", params)["status"].clone()
+    };
+    assert_eq!(submit(&theirs[0], json!({})), "side_branch");
+    assert_eq!(
+        submit(&theirs[0], json!({ "prefer": false })),
+        "side_branch"
+    );
+    assert_eq!(second.tip(), own);
+    assert_eq!(submit(&theirs[0], json!({ "prefer": true })), "active");
+    assert_eq!(second.tip(), first.tip());
+    // Each hears of the other's next block.
+    first.mine(1, &[1; 32]);
+    agree(&[&first, &second]);
+    second.mine(1, &[2; 32]);
+    agree(&[&first, &second]);
+    assert_eq!(submit(&ours[0], json!({ "prefer": true })), "side_branch");
+    assert_eq!(second.height(), 3);
+}
+
 /// Here the node that connects has the chain with more work. The other one does not ask it, and no
 /// new block comes that would tell.
 #[test]

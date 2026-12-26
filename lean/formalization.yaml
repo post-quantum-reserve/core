@@ -441,6 +441,7 @@ packages:
         spec_locked: false
         scope: extraction
         vector_samples: []
+        status: verified
       - id: domain_merkle_cross_depth_soundness_stmt
         symbol: DomainMerkle.cross_depth_soundness_stmt
         statement_def: DomainMerkle.CrossDepthSoundnessStmt
@@ -550,6 +551,12 @@ packages:
       - id: aegis_match_amounts
         symbol: Aegis.Checker.match_amounts
         statement_def: Aegis.Checker.MatchAmountsStmt
+        scope: decoded_psbt
+        vector_samples: []
+        status: verified
+      - id: aegis_match_address_caps
+        symbol: Aegis.Checker.match_address_caps
+        statement_def: Aegis.Checker.MatchAddressCapsStmt
         scope: decoded_psbt
         vector_samples: []
         status: verified
@@ -773,6 +780,12 @@ packages:
         scope: asert
         vector_samples: [asert]
         status: verified
+      - id: asert_nbits_valid
+        symbol: ConsensusRules.nbits_valid
+        statement_def: ConsensusRules.NBitsValidStmt
+        scope: asert
+        vector_samples: [header_nbits]
+        status: verified
       - id: asert_range
         symbol: ConsensusRules.asert_range
         statement_def: ConsensusRules.AsertRangeStmt
@@ -820,6 +833,39 @@ packages:
         statement_def: ConsensusRules.NoSevenEqualTimestampsStmt
         scope: timestamps
         vector_samples: [timestamps]
+        status: verified
+      - id: timestamps_iff
+        symbol: ConsensusRules.timestamps_iff
+        statement_def: ConsensusRules.TimestampsIffStmt
+        scope: timestamps
+        vector_samples: [histories]
+        status: verified
+      - id: template_timestamp_least
+        symbol: ConsensusRules.template_timestamp_least
+        statement_def: ConsensusRules.TemplateTimestampLeastStmt
+        scope: timestamps
+        vector_samples: [templates]
+        status: verified
+      - id: no_genesis_ceiling_fails_timestamps_iff
+        symbol: ConsensusRules.no_genesis_ceiling_fails_timestamps_iff
+        source: lean/consensus-rules/ConsensusRules/AsertProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: no_clock_fails_template_least
+        symbol: ConsensusRules.no_clock_fails_template_least
+        source: lean/consensus-rules/ConsensusRules/AsertProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: template_least_needs_clock
+        symbol: ConsensusRules.template_least_needs_clock
+        source: lean/consensus-rules/ConsensusRules/AsertProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
         status: verified
       - id: compress_needs_range_low
         symbol: ConsensusRules.compress_needs_range_low
@@ -961,6 +1007,13 @@ packages:
         scope: nonvacuity
         vector_samples: []
         status: verified
+      - id: any_canonical_fails_nbits_valid
+        symbol: ConsensusRules.any_canonical_fails_nbits_valid
+        source: lean/consensus-rules/ConsensusRules/AsertProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
       - id: unclamped_fails_range
         symbol: ConsensusRules.unclamped_fails_range
         source: lean/consensus-rules/ConsensusRules/AsertProofs.lean
@@ -1033,7 +1086,7 @@ packages:
         symbol: ConsensusRules.chain_pow_iff
         statement_def: ConsensusRules.ChainPowIffStmt
         scope: proof_of_work
-        vector_samples: [pow]
+        vector_samples: [pow, pow_chains]
         status: verified
       - id: chain_pow_target_monotone
         symbol: ConsensusRules.pow_target_monotone

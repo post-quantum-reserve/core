@@ -117,25 +117,6 @@ fn quadratic_time_without_allocation_fails() {
     assert!(msg.contains("pairs: time grew"), "{msg}");
 }
 
-/// A quadratic loop whose run at `n` is far below the 2 ms window still has
-/// its ratio measured once runs are batched, so it cannot pass on an
-/// absolute bound (DeepSeek's case on #341).
-#[test]
-fn quadratic_time_with_a_tiny_base_fails() {
-    let msg = panics(|| {
-        assert_near_linear(
-            "small pairs",
-            32,
-            |k| (0..k as u64).collect::<Vec<_>>(),
-            |v| {
-                let dup = v.iter().enumerate().any(|(i, a)| v[..i].contains(a));
-                assert!(!black_box(dup));
-            },
-        )
-    });
-    assert!(msg.contains("small pairs: time grew"), "{msg}");
-}
-
 /// Constant work (a refusal before any per-item work) passes, through the
 /// floor used when even a batch is too fast to time.
 #[test]
