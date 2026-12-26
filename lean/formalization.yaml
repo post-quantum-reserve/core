@@ -3,6 +3,8 @@ schema_version: "2.1"
 # vector_samples names related JSON arrays, never a proof of the Rust implementation.
 emission_target_alignment: testnet_v0_schedule
 emission_target: rfcs/specs/wave2-tier1-consensus.md
+# rust_lean_equivalence is about the Lean packages listed here and their vectors. The proofs of the
+# Rust rule code under verification/ go further for the parts they cover (ARCHITECTURE.md section 8).
 rust_lean_equivalence: sample_vector_parity_only
 project: "post-quantum-reserve"
 phase: "phase-0-open-architecture"

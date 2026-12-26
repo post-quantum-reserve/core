@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Off-node genesis launch calculator and Bitcoin + drand beacon verifier.
 
-Implements the launch-manifest planning and dual-beacon readiness checks specified
-in `rfcs/specs/wave2-tier1-consensus.md` Section 6.1 (Steps 1-5) using only the
-Python 3 standard library and `tools/genesis-beacon/drand.py`:
+Implements the launch-manifest planning, the dual-beacon readiness checks and the
+genesis block ID specified in `rfcs/specs/wave2-tier1-consensus.md` Section 6.1
+(Steps 1-6) using only the Python 3 standard library and `tools/genesis-beacon/drand.py`:
 
-- `launch.py plan --genesis-time G --freeze-time T`
+- `launch.py plan --genesis-time G --genesis-n-bits N --freeze-time T`
 - `launch.py plan --manifest m.json`
 - `launch.py check --manifest m.json --node a.json --node b.json --node c.json [--drand round.json] --now N`
 
@@ -19,6 +19,7 @@ import argparse
 from dataclasses import dataclass
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import sys
@@ -48,14 +49,19 @@ MAX_BTC_HEIGHT = (1 << 32) - 1  # 32-bit Bitcoin block height bound
 MINER_TAG_PREFIX = b"PQR-MAINNET-V1:"  # §6.1 Step 2: 15-byte ASCII prefix
 MINER_TAG_LEN = 79  # §6.1 Step 2: 15 + 32 + 32 = 79 bytes
 
+MAX_TARGET = 1 << 252  # §3.3: the easiest target that `canonicalNBits` allows
+
 # Resource limits for untrusted caller-supplied files
 MAX_HEADERS_PER_FILE = 2_016  # 1 Bitcoin difficulty period (2,016 x 80-byte headers)
 MIN_HEADERS_FOR_MTP = 11  # 11 headers needed for median time past at start_height + 10
 MAX_FILE_BYTES = 1_048_576  # 1 MiB ceiling per JSON input file
 MAX_INT_DIGITS = 20  # 2^64 - 1 has 20 digits; also keeps int() below Python's 4,300-digit limit
 
+MAX_JSON_DEPTH = 8
+
 MANIFEST_FIELDS: tuple[str, ...] = (
     "genesis_time",
+    "genesis_n_bits",
     "freeze_time",
     "btc_threshold",
     "k_btc",
@@ -135,6 +141,26 @@ def _load_strict_json_object(
     except UnicodeDecodeError as exc:
         raise LaunchError(f"{label} {path_str!r} is not valid UTF-8") from exc
 
+    # Python's own limit differs between versions, and none of these files nests deeper than 2.
+    # Brackets inside text are skipped: a "]" there would hide a level.
+    depth = 0
+    in_text = False
+    chars = iter(text)
+    for char in chars:
+        if in_text:
+            if char == "\\":
+                next(chars, None)
+            elif char == '"':
+                in_text = False
+        elif char == '"':
+            in_text = True
+        elif char in "[{":
+            depth += 1
+            if depth > MAX_JSON_DEPTH:
+                raise LaunchError(f"{label} {path_str!r} is nested too deeply")
+        elif char in "]}":
+            depth -= 1
+
     def _no_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
         result: dict[str, Any] = {}
         for key, val in pairs:
@@ -172,8 +198,6 @@ def _load_strict_json_object(
         raise LaunchError(
             f"{label} {path_str!r} is not valid JSON: {exc.msg} (line {exc.lineno}, column {exc.colno})"
         ) from exc
-    except RecursionError as exc:
-        raise LaunchError(f"{label} {path_str!r} is nested too deeply") from exc
 
     if not isinstance(parsed, dict):
         raise LaunchError(
@@ -271,12 +295,36 @@ def _check_freeze_time(genesis_time: int, freeze_time: int) -> None:
         )
 
 
-def build_plan(genesis_time: int, freeze_time: int) -> dict[str, int | str]:
-    """Build a launch manifest dictionary from `genesis_time` and `freeze_time`."""
+def _check_genesis_n_bits(n_bits: int) -> None:
+    """Require `canonicalNBits(n_bits)` (`wave2` §3.3), as every node does for the genesis header.
+
+    The tool cannot check that the difficulty is the right one (§6.2), only that it is one.
+    """
+    size, mantissa = n_bits >> 24, n_bits & 0x00FF_FFFF
+    canonical = 1 <= size <= 32 and 0 < mantissa < 0x0080_0000
+    if canonical:
+        target = (mantissa << (8 * size)) >> 24
+        # The shortest form: no byte of the mantissa is cut off, and it has no needless zero byte.
+        canonical = (
+            (target << 24) >> (8 * size) == mantissa
+            and mantissa >= 0x8000
+            and target <= MAX_TARGET
+        )
+    if not canonical:
+        raise LaunchError(
+            f"genesis_n_bits {n_bits} (0x{n_bits:x}) is not the canonical form of a target "
+            "from 1 to 2^252"
+        )
+
+
+def build_plan(genesis_time: int, genesis_n_bits: int, freeze_time: int) -> dict[str, int | str]:
+    """Build a launch manifest from `genesis_time`, `genesis_n_bits` and `freeze_time`."""
     derived = derive_from_genesis_time(genesis_time)
+    _check_genesis_n_bits(genesis_n_bits)
     _check_freeze_time(genesis_time, freeze_time)
     return {
         "genesis_time": genesis_time,
+        "genesis_n_bits": genesis_n_bits,
         "freeze_time": freeze_time,
         "btc_threshold": derived["btc_threshold"],
         "k_btc": derived["k_btc"],
@@ -292,6 +340,7 @@ def load_and_verify_manifest(manifest_path: str) -> dict[str, int | str]:
     raw = _load_strict_json_object(manifest_path, MANIFEST_FIELDS, "manifest")
 
     genesis_time = _require_json_int(raw, "genesis_time", src)
+    genesis_n_bits = _require_json_int(raw, "genesis_n_bits", src)
     freeze_time = _require_json_int(raw, "freeze_time", src)
     btc_threshold = _require_json_int(raw, "btc_threshold", src)
     k_btc = _require_json_int(raw, "k_btc", src)
@@ -303,6 +352,10 @@ def load_and_verify_manifest(manifest_path: str) -> dict[str, int | str]:
 
     # Collect every field that differs or violates its rule so the operator sees all faults at once.
     mismatches: list[str] = []
+    try:
+        _check_genesis_n_bits(genesis_n_bits)
+    except LaunchError as exc:
+        mismatches.append(str(exc))
     if freeze_time < 0 or (genesis_time - freeze_time) < MIN_FREEZE_LEAD_SECS:
         mismatches.append(
             f"freeze_time (got {freeze_time}, must be in [0, {genesis_time - MIN_FREEZE_LEAD_SECS}] "
@@ -329,6 +382,7 @@ def load_and_verify_manifest(manifest_path: str) -> dict[str, int | str]:
 
     return {
         "genesis_time": genesis_time,
+        "genesis_n_bits": genesis_n_bits,
         "freeze_time": freeze_time,
         "btc_threshold": btc_threshold,
         "k_btc": k_btc,
@@ -381,6 +435,7 @@ class NodeCheckResult:
     btc_hash_be: str | None
     h_btc_mtp: int | None
     confirmations: int
+    block_hashes: tuple[str, ...]  # one per height from `start_height - 1` to `tip_height`
 
 
 def verify_bitcoin_node_file(
@@ -433,6 +488,7 @@ def verify_bitcoin_node_file(
     timestamps: list[int] = []
     display_hashes: list[str] = []
     prev_dbl_sha_internal: bytes | None = None
+    first_parent = ""
 
     for idx, hdr_hex in enumerate(headers_raw):
         height = start_height + idx
@@ -459,10 +515,23 @@ def verify_bitcoin_node_file(
                 f"{src}: header at height {height} misses its nBits (0x{nbits_le:08x}) PoW target"
             )
 
-        if prev_dbl_sha_internal is not None and prev_hash_field != prev_dbl_sha_internal:
+        if prev_dbl_sha_internal is None:
+            first_parent = prev_hash_field[::-1].hex()
+        elif prev_hash_field != prev_dbl_sha_internal:
             raise LaunchError(
                 f"{src}: broken parent link at height {height} "
                 f"(prev_hash {prev_hash_field[::-1].hex()} != parent hash {prev_dbl_sha_internal[::-1].hex()})"
+            )
+
+        # Bitcoin requires each timestamp to exceed the parent's median time past, so the median
+        # never decreases and `H_btc` is unique (§6.1 Step 1). The median is the sixth largest of
+        # the parent's 11 timestamps. Where the file holds only 6 to 10 of them, the sixth largest
+        # of those is a lower bound for it.
+        parent_window = sorted(timestamps[-11:])
+        if len(parent_window) >= 6 and ts_le <= parent_window[-6]:
+            raise LaunchError(
+                f"{src}: header at height {height} has timestamp {ts_le}, which does not exceed "
+                f"the median time past of its parent (at least {parent_window[-6]})"
             )
 
         prev_dbl_sha_internal = dbl_sha_internal
@@ -500,6 +569,7 @@ def verify_bitcoin_node_file(
         btc_hash_be=btc_hash_be,
         h_btc_mtp=h_btc_mtp,
         confirmations=confirmations,
+        block_hashes=(first_parent, *display_hashes),
     )
 
 
@@ -568,6 +638,43 @@ def build_miner_tag_hex(btc_hash_be_hex: str, drand_randomness_hex: str) -> str:
     return tag.hex()
 
 
+def _sha3(tag: int, data: bytes) -> bytes:
+    """`SHA3-256(tag || data)`, the only hash of the block encoding (`wave2` §2.3)."""
+    return hashlib.sha3_256(bytes([tag]) + data).digest()
+
+
+def build_genesis_block(genesis_time: int, genesis_n_bits: int, miner_tag: bytes) -> bytes:
+    """Encode the genesis block (`wave2` §§2.1, 3.1, 4.2): a header and one coinbase.
+
+    Written from the specification. `crates/node/src/genesis.rs` derives the same block with the
+    node's own encoder, and the two are tested against each other (`node_vectors.py`).
+    """
+    if len(miner_tag) > 100:
+        raise LaunchError("internal error: miner_tag is longer than 100 bytes")
+    # Type 0, block height 0 (u64), the tag after its length (one byte below 253), no outputs.
+    coinbase = bytes(9) + bytes([len(miner_tag)]) + miner_tag + b"\x00"
+    witness = b"\x00"  # no signatures
+    txid = _sha3(0x10, coinbase)
+    wtxid = _sha3(0x12, txid + _sha3(0x11, witness))
+    # Each tree has one leaf, so its root is the leaf's hash. Both counts are 1.
+    count = (1).to_bytes(8, "little")
+    header = (
+        bytes(32)  # nonce
+        + bytes(32)  # prev_hash
+        + _sha3(0x03, count + _sha3(0x00, txid))
+        + _sha3(0x04, count + _sha3(0x00, wtxid))
+        + genesis_time.to_bytes(8, "little")
+        + genesis_n_bits.to_bytes(4, "little")
+        + (1).to_bytes(4, "little")  # version
+    )
+    return header + b"\x01" + coinbase + witness
+
+
+def expected_genesis_id(genesis_block: bytes) -> str:
+    """`block_id` of the genesis block in hex (`wave2` §2.2, §6.1 Step 6)."""
+    return _sha3(0x06, genesis_block[:144]).hex()
+
+
 def check_launch(
     manifest_path: str,
     node_paths: list[str],
@@ -579,7 +686,7 @@ def check_launch(
         raise LaunchError(
             f"at least 3 --node files are required, got {len(node_paths)}"
         )
-    if len({Path(path).resolve() for path in node_paths}) != len(node_paths):
+    if len({os.path.realpath(path) for path in node_paths}) != len(node_paths):
         raise LaunchError("the same --node file is given more than once")
     if isinstance(now, bool) or not isinstance(now, int) or now < 0 or now > MAX_UINT64:
         raise LaunchError(f"--now must be an integer in [0, {MAX_UINT64}], got {now!r}")
@@ -619,6 +726,25 @@ def check_launch(
                     f"Bitcoin nodes disagree: {first.source!r} crossed btc_threshold at "
                     f"height {agreed_h_btc}, whereas {uncrossed.source!r} reached tip_height "
                     f"{uncrossed.tip_height} without crossing btc_threshold"
+                )
+
+    # Once one file shows 6 confirmations, the Bitcoin input is fixed (§6.1 Step 3). A file with
+    # fewer must then be behind on the same chain, not on another one. Hashes link, so its tip is
+    # enough. Files with 6 confirmations may differ above H_btc, so one that has this tip will do.
+    # The first header names its parent, so a file also shows the block below `start_height`.
+    confirmed = [res for res in found_nodes if res.confirmations >= k_btc]
+    for behind in node_results:
+        if behind.confirmations < k_btc:
+            tip = behind.tip_height
+            shown = [
+                (res.source, res.block_hashes[tip - res.start_height + 1])
+                for res in confirmed
+                if tip >= res.start_height - 1
+            ]
+            if shown and all(block != behind.block_hashes[-1] for _, block in shown):
+                raise LaunchError(
+                    f"Bitcoin nodes disagree: {shown[0][0]!r} has block {shown[0][1]} at "
+                    f"height {tip}, whereas {behind.source!r} has {behind.block_hashes[-1]}"
                 )
 
     drand_verified_info: dict[str, int | str] | None = None
@@ -661,6 +787,11 @@ def check_launch(
         assert drand_verified_info is not None
         drand_randomness = str(drand_verified_info["randomness"])
         miner_tag_hex = build_miner_tag_hex(agreed_btc_hash, drand_randomness)
+        genesis_time = int(manifest["genesis_time"])
+        genesis_n_bits = int(manifest["genesis_n_bits"])
+        genesis_block = build_genesis_block(
+            genesis_time, genesis_n_bits, bytes.fromhex(miner_tag_hex)
+        )
         return {
             "status": "ready",
             "now": now,
@@ -672,6 +803,14 @@ def check_launch(
             "drand_randomness": drand_randomness,
             "drand_verified": True,
             "miner_tag": miner_tag_hex,
+            # All that a node needs to derive the same block. It refuses to start on another ID.
+            "genesis": {
+                "genesis_time": genesis_time,
+                "genesis_n_bits": genesis_n_bits,
+                "btc_hash": agreed_btc_hash,
+                "drand_randomness": drand_randomness,
+                "expected_genesis_id": expected_genesis_id(genesis_block),
+            },
             "reasons": [
                 f"all {len(node_results)} Bitcoin node files verified and agree on H_btc={agreed_h_btc} "
                 f"({agreed_btc_hash}) with >= {k_btc} confirmations (min {min_confirmations})",
@@ -725,7 +864,7 @@ def _build_parser() -> _CleanArgumentParser:
 
     plan_parser = subparsers.add_parser(
         "plan",
-        help="Derive a launch manifest from --genesis-time/--freeze-time or verify --manifest",
+        help="Derive a launch manifest from its three inputs or verify --manifest",
     )
     plan_parser.add_argument(
         "--genesis-time",
@@ -733,6 +872,13 @@ def _build_parser() -> _CleanArgumentParser:
         metavar="G",
         default=None,
         help="Target GENESIS_TIMESTAMP in Unix seconds matching a drand quicknet round",
+    )
+    plan_parser.add_argument(
+        "--genesis-n-bits",
+        dest="genesis_n_bits_str",
+        metavar="N",
+        default=None,
+        help="GENESIS_NBITS as a base-10 integer (wave 2 Section 6.2)",
     )
     plan_parser.add_argument(
         "--freeze-time",
@@ -793,26 +939,32 @@ def main(argv: list[str] | None = None) -> int:
         if args.subcommand == "plan":
             has_manifest = args.manifest_path is not None
             has_g = args.genesis_time_str is not None
+            has_n = args.genesis_n_bits_str is not None
             has_t = args.freeze_time_str is not None
 
             if has_manifest:
-                if has_g or has_t:
+                if has_g or has_n or has_t:
                     raise LaunchError(
-                        "plan --manifest cannot be combined with --genesis-time or --freeze-time"
+                        "plan --manifest cannot be combined with --genesis-time, "
+                        "--genesis-n-bits or --freeze-time"
                     )
                 result: dict[str, Any] = load_and_verify_manifest(args.manifest_path)
             else:
-                if not (has_g and has_t):
+                if not (has_g and has_n and has_t):
                     raise LaunchError(
-                        "plan requires either --manifest FILE or both --genesis-time G and --freeze-time T"
+                        "plan requires either --manifest FILE or all of --genesis-time G, "
+                        "--genesis-n-bits N and --freeze-time T"
                     )
                 g_val = _parse_cli_nonneg_int(
                     args.genesis_time_str, "--genesis-time", MAX_CONSENSUS_TIMESTAMP
                 )
+                n_val = _parse_cli_nonneg_int(
+                    args.genesis_n_bits_str, "--genesis-n-bits", 0xFFFF_FFFF
+                )
                 t_val = _parse_cli_nonneg_int(
                     args.freeze_time_str, "--freeze-time", MAX_CONSENSUS_TIMESTAMP
                 )
-                result = build_plan(g_val, t_val)
+                result = build_plan(g_val, n_val, t_val)
         elif args.subcommand == "check":
             now_val = _parse_cli_nonneg_int(args.now_str, "--now", MAX_UINT64)
             result = check_launch(

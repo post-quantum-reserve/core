@@ -3,13 +3,16 @@
 //! signatures with the `slh-dsa` crate.
 //!
 //! `verification/slh-verify-aeneas` holds the translation, the FIPS 205 text it is compared with
-//! and the proof. The five hash functions of FIPS 205 §11 are an argument, [`Hashes`].
+//! and the proof. The hash functions of FIPS 205 are an argument, [`Hashes`]. [`hashes`] builds them
+//! from SHA-256 and SHAKE256, which stay arguments too.
 //!
 //! The code follows the standard's algorithms step by step, for the one shape that both 128s
 //! parameter sets share: `n = 16, h = 63, d = 7, h' = 9, a = 12, k = 14, lg_w = 4, m = 30`.
 #![forbid(unsafe_code)]
 // Plain index loops and `%`, a form that the translator is known to handle.
 #![allow(clippy::needless_range_loop, clippy::manual_is_multiple_of)]
+
+pub mod hashes;
 
 /// `n`: a hash value.
 pub type Node = [u8; 16];

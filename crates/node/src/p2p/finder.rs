@@ -42,8 +42,9 @@ pub const RETRY_AFTER: Duration = Duration::from_secs(16 * 60);
 /// Whoever had the last connection closed must not know when to do it again.
 pub const RETRY_WITHIN: Duration = Duration::from_secs(16 * 60);
 /// Time until the next attempt if nobody answered and no other outbound peer is connected. Then this
-/// node's own line may be down, for example when it starts before its network does. This must be
-/// shorter than [`super::sync::ALONE_FOR`], when the node stops waiting for its own peers.
+/// node's own line may be down, for example when it starts before its network does. On a private
+/// network the same after the only outbound peer has left. This must be shorter than
+/// [`super::sync::ALONE_FOR`], when the node stops waiting for its own peers.
 pub const RETRY_ALONE: Duration = Duration::from_secs(60);
 /// Shortest time between the end of one temporary connection and the start of the next.
 pub const CHECK_AFTER: Duration = Duration::from_secs(10 * 60);
@@ -109,8 +110,8 @@ pub struct Config {
     pub seeds: Vec<Seed>,
     /// The address and services to announce, if others can reach this node.
     pub own: Option<(SocketAddr, u64)>,
-    /// A network of private addresses, for tests. Any address is accepted and two outbound peers
-    /// may share an address group.
+    /// A network of private addresses, for tests. Any address is accepted, two outbound peers may
+    /// share an address group, and a node that loses its only one tries it again soon.
     pub private: bool,
 }
 
@@ -120,6 +121,11 @@ struct Conn {
     kind: Option<Outbound>,
     /// Whether it is a block-only peer of the last run.
     was_saved: bool,
+    /// Whether no outbound peer was connected when this attempt began.
+    was_alone: bool,
+    /// Nobody answered this attempt, and the fault may be this node's own line, for example when it
+    /// starts before its network does.
+    no_line: bool,
     opened: Duration,
     /// Whether the handshake is done.
     ready: bool,
@@ -353,6 +359,7 @@ impl Finder {
         self.tried.insert(addr, tried);
         let mut conn = Conn::new(addr, Some(kind), now);
         conn.was_saved = self.saved.contains(&addr);
+        conn.was_alone = self.is_alone();
         self.saved.retain(|a| *a != addr);
         self.conns.insert(id, conn);
         true
@@ -366,7 +373,10 @@ impl Finder {
             }
         }
         let no_blocks = now.mono >= self.no_block_at || now.mono < self.alert_until;
+        // Without a lasting peer there is nothing to compare, and the check would only use up an
+        // address that the node needs for one.
         if (no_blocks || !self.first_sync && now.mono >= self.check_at)
+            && !self.is_alone()
             && self.open(Outbound::Temporary) < MAX_TEMPORARY
             && self
                 .last_check
@@ -401,7 +411,13 @@ impl Finder {
                 }
             }
         }
-        if self.open(Outbound::BlockOnly) < MAX_BLOCK_ONLY {
+        // The places of saved peers that are tried again within a minute stay free.
+        let soon = |a: &&SocketAddr| {
+            let tried = self.tried.get(a);
+            tried.is_some_and(|t| t.again <= t.last + RETRY_ALONE)
+        };
+        let waiting = self.saved.iter().filter(soon).count();
+        if self.open(Outbound::BlockOnly) + waiting < MAX_BLOCK_ONLY {
             return self.pick().map(|addr| (addr, Outbound::BlockOnly));
         }
         None
@@ -547,11 +563,26 @@ impl Finder {
         }
     }
 
+    /// Whether no outbound peer is connected.
+    fn is_alone(&self) -> bool {
+        !self.conns.values().any(|c| c.kind.is_some() && c.ready)
+    }
+
     /// Nobody answered this attempt. Call it before [`Finder::closed`].
     pub fn unreachable(&mut self, id: PeerId) {
-        let alone = !self.conns.values().any(|c| c.kind.is_some() && c.ready);
-        let addr = self.conns.get(&id).filter(|_| alone).map(|c| c.addr);
-        if let Some(tried) = addr.and_then(|addr| self.tried.get_mut(&addr)) {
+        let is_alone = self.is_alone();
+        let Some(conn) = self.conns.get_mut(&id) else {
+            return;
+        };
+        conn.no_line = is_alone || conn.was_alone;
+        if conn.no_line {
+            let addr = conn.addr;
+            self.retry_soon(&addr);
+        }
+    }
+
+    fn retry_soon(&mut self, addr: &SocketAddr) {
+        if let Some(tried) = self.tried.get_mut(addr) {
             tried.again = tried.last + RETRY_ALONE;
         }
     }
@@ -568,11 +599,14 @@ impl Finder {
             if conn.kind.is_some() && !conn.is_secret() {
                 self.table.seen(&conn.addr, conn.services, now.unix);
             }
-        } else if self.conns.values().any(|c| c.kind.is_some() && c.ready) {
+            // On a public network somebody may have pushed this node out, so it does not come back
+            // at a time that they can foresee.
+            if self.config.private && self.is_alone() {
+                self.retry_soon(&conn.addr);
+            }
+        } else if !conn.no_line && !self.is_alone() {
             self.table.failed(&conn.addr, now.unix);
         } else if conn.was_saved {
-            // Without any other peer, the fault may be this node's own line, for example when it
-            // starts before its network does.
             self.saved.push(conn.addr);
         }
     }
@@ -893,6 +927,8 @@ impl Conn {
             addr,
             kind,
             was_saved: false,
+            was_alone: false,
+            no_line: false,
             opened: now.mono,
             ready: false,
             checked: false,
@@ -1023,14 +1059,14 @@ impl PassedOn {
 }
 
 /// Random numbers nobody outside can predict, from one random seed.
-struct Rng {
+pub(super) struct Rng {
     hash: HashFn,
     seed: Hash32,
     drawn: u64,
 }
 
 impl Rng {
-    fn new(hash: HashFn, seed: Hash32) -> Self {
+    pub(super) fn new(hash: HashFn, seed: Hash32) -> Self {
         Rng {
             hash,
             seed,
@@ -1038,7 +1074,7 @@ impl Rng {
         }
     }
 
-    fn draw(&mut self) -> u64 {
+    pub(super) fn draw(&mut self) -> u64 {
         self.drawn += 1;
         keyed(
             self.hash,
@@ -1049,7 +1085,7 @@ impl Rng {
     }
 
     /// A number below `n`, which is not 0. The bias is below 2⁻⁴⁰ for the sizes used here.
-    fn below(&mut self, n: usize) -> usize {
+    pub(super) fn below(&mut self, n: usize) -> usize {
         (self.draw() % n as u64) as usize
     }
 
@@ -1058,7 +1094,7 @@ impl Rng {
         Duration::from_secs(self.below(time.as_secs() as usize) as u64)
     }
 
-    fn choose<T: Copy>(&mut self, from: &[T]) -> Option<T> {
+    pub(super) fn choose<T: Copy>(&mut self, from: &[T]) -> Option<T> {
         if from.is_empty() {
             return None;
         }

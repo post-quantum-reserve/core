@@ -27,4 +27,4 @@ Research and design discussions remain open, but the reward tiers listed below a
 
 1. **Submit a Competing Proposal:** Copy [`TEMPLATE.md`](./TEMPLATE.md) to `rfcs/proposals/<rfc-number>-<your-slug>.md`, open a PR against `main`, include any supporting Rust benchmarks or Lean 4 threat models, and disclose AI assistance (`Assisted-by:`).
 2. **Submit an Executable Red-Team Critique:** Open a PR or linked issue against an active proposal demonstrating a concrete attack, benchmark failure, or formal Lean 4 counterexample.
-3. **Ratification:** A proposal is ratified once it survives Red-Team review, satisfies [`CONSTITUTION.md`](../CONSTITUTION.md), and receives maintainer sign-off. Ratified RFCs define the frozen Rust traits and `*Spec.lean` theorem headers for Phase 1 implementation.
+3. **Ratification:** A proposal is ratified once it survives Red-Team review, satisfies [`CONSTITUTION.md`](../CONSTITUTION.md), and receives maintainer sign-off. Ratification records the accepted design. The rules themselves are in the wave 2 specification and in the locked `*Spec.lean` files that `ARCHITECTURE.md` §8(a) admits.

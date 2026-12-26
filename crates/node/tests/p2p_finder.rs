@@ -1147,6 +1147,75 @@ fn a_node_that_starts_before_its_line() {
     assert_eq!(node.dial(at(17 * MINUTE - SECOND)), None);
 }
 
+/// The line comes back while an attempt from before is still waiting for an answer. That one fails
+/// although another peer is connected by then, and says as little about its address. The same if the
+/// line goes down during an attempt.
+#[test]
+fn an_attempt_while_the_line_changes() {
+    for comes_back in [true, false] {
+        let mut node = Node::new(with_seeds("ab"));
+        let (first, one, _) = node.dial(at(T0)).unwrap();
+        if !comes_back {
+            node.shake(first, at(T0));
+        }
+        let (second, other, _) = node.dial(at(T0)).unwrap();
+        let (failed, seed) = if comes_back {
+            node.shake(second, at(20 * SECOND));
+            (first, one)
+        } else {
+            node.close(first, at(20 * SECOND));
+            (second, other)
+        };
+        node.finder.unreachable(failed);
+        node.close(failed, at(30 * SECOND));
+        assert_eq!(node.dial(at(MINUTE - SECOND)), None);
+        assert_eq!(node.dial(at(MINUTE)).map(|d| d.1), Some(seed));
+    }
+}
+
+/// A node that has lost its only peer needs a lasting one, not a temporary one that leaves after its
+/// first answer. On a private network it does not wait long, because nobody pushes it out there.
+#[test]
+fn a_node_that_loses_its_only_peer() {
+    let usual = 16 * MINUTE..=32 * MINUTE;
+    for (private, expected) in [(false, usual), (true, MINUTE..=MINUTE)] {
+        let mut node = Node::new(Config {
+            private,
+            ..with_seeds("a")
+        });
+        let (id, ..) = node.dial(at(T0)).unwrap();
+        node.finder.first_sync_done();
+        node.shake(id, at(T0));
+        node.close(id, at(3 * SECOND));
+        let (time, _, kind) = node.wait(4 * SECOND);
+        assert_eq!(kind, Outbound::Full);
+        assert!(expected.contains(&time), "{time:?}");
+    }
+
+    // With another peer, there is no hurry.
+    let mut node = Node::new(Config {
+        private: true,
+        ..with_seeds("ab")
+    });
+    let (id, ..) = node.fill(at(T0))[0];
+    node.close(id, at(3 * SECOND));
+    assert!(node.wait(4 * SECOND).0 >= 16 * MINUTE);
+}
+
+/// A check compares the lasting peers with somebody else, so it waits until there is one.
+#[test]
+fn no_check_without_a_lasting_peer() {
+    let mut node = knows(20);
+    node.finder.first_sync_done();
+    // No block for long, and a random check would be due too.
+    let now = at(3 * HOUR);
+    let all: Vec<_> = (0..10).map(|_| node.dial(now).unwrap()).collect();
+    assert!(all.iter().all(|(_, _, k)| *k != Outbound::Temporary));
+    assert_eq!(node.dial(now), None);
+    node.shake(all[0].0, now);
+    assert_eq!(node.dial(now).unwrap().2, Outbound::Temporary);
+}
+
 /// A network that refuses at once gets 11 attempts in 10 seconds, not a busy loop.
 #[test]
 fn attempts_have_a_rate() {
@@ -1384,6 +1453,15 @@ fn without_blocks_the_seeds_come_first() {
         node.finder.first_sync_done();
         let id = node.inbound(v6(1, 1), 1);
         node.tell(id, (0..500).map(|n| v4(100 + n, 1)));
+        // One lasting peer that is not a seed. Without any, the node makes no check.
+        let seeds = [v4(0, 1), v4(1, 1)];
+        while let Some((id, addr, _)) = node.dial(at(T0)) {
+            if !seeds.contains(&addr) {
+                node.shake(id, at(T0));
+                break;
+            }
+            node.close(id, at(T0));
+        }
         let now = at(32 * MINUTE);
         let first: HashSet<_> = (0..2)
             .map(|_| {
@@ -1392,7 +1470,7 @@ fn without_blocks_the_seeds_come_first() {
                 addr
             })
             .collect();
-        assert_eq!(first, HashSet::from([v4(0, 1), v4(1, 1)]));
+        assert_eq!(first, HashSet::from(seeds));
         // They also come first for a free place that is not the temporary one.
         let later = at(64 * MINUTE);
         let temporary = node.dial(later).unwrap();
@@ -1589,19 +1667,78 @@ fn block_only_peers_come_back_first() {
     node.fill(at(32 * MINUTE));
     assert_eq!(node.count(Outbound::BlockOnly), 2);
 
-    // If another peer works, a saved one that fails is given up.
+    // If nobody answered, they are tried again after a minute, and their places stay free so long.
     let mut node = restore();
-    let (saved_id, saved_addr, _) = node.dial(at(T0)).unwrap();
-    node.dial(at(T0)).unwrap();
-    let (id, addr, kind) = node.dial(at(T0)).unwrap();
-    node.finder
-        .connected(id, addr, Some(kind), &hello(1), at(T0));
-    node.close(saved_id, at(T0));
-    let mut later = Vec::new();
-    while let Some((_, addr, _)) = node.dial(at(10 * SECOND)) {
-        later.push(addr);
+    let fail = |node: &mut Node, now| {
+        let (id, addr, _) = node.dial(now).unwrap();
+        node.finder.unreachable(id);
+        node.close(id, now);
+        addr
+    };
+    fail(&mut node, at(T0));
+    fail(&mut node, at(T0));
+    node.finder.first_sync_done();
+    assert_eq!(node.fill(at(10 * SECOND)).len(), 8);
+    node.fill(at(MINUTE - SECOND));
+    assert_eq!(node.count(Outbound::BlockOnly), 0);
+    // One comes back. The other fails again, and another address gets its place.
+    let given_up = fail(&mut node, at(MINUTE));
+    let back: Vec<_> = node.fill(at(MINUTE)).iter().map(|c| (c.1, c.2)).collect();
+    assert_eq!((back.len(), back[0].1), (2, Outbound::BlockOnly));
+    assert!(wanted.contains(&back[0].0) && back[0].0 != given_up);
+    assert!(!wanted.contains(&back[1].0) && back[1].1 == Outbound::BlockOnly);
+
+    // The same during a first sync.
+    let mut node = restore();
+    fail(&mut node, at(T0));
+    fail(&mut node, at(T0));
+    node.fill(at(MINUTE - SECOND));
+    assert_eq!(node.count(Outbound::BlockOnly), 0);
+    node.fill(at(MINUTE));
+    let back = node.open.values().filter(|c| c.1 == Outbound::BlockOnly);
+    assert_eq!(back.filter(|c| wanted.contains(&c.0)).count(), 2);
+
+    // One that may not be tried now keeps no place free, here because it sits next to a seed.
+    let saved = node.finder.table().save(&[v4(0, 2), v4(1, 2)]);
+    let finder = Finder::restore(with_seeds("abc"), hash, [8; 32], at(T0), &saved);
+    let mut node = Node::with(finder.ok().unwrap());
+    node.fill(at(T0));
+    assert_eq!(node.count(Outbound::BlockOnly), 2);
+
+    // If one hangs up, it has to wait for longer, and only the place of the other stays free.
+    let mut node = restore();
+    let (id, ..) = node.dial(at(T0)).unwrap();
+    node.close(id, at(T0));
+    fail(&mut node, at(T0));
+    node.finder.first_sync_done();
+    node.fill(at(10 * SECOND));
+    assert_eq!(node.count(Outbound::BlockOnly), 1);
+
+    // If another peer works, a saved one that fails is given up. But if nobody answered an attempt
+    // from before that, the line may not have worked yet, and there is a second one.
+    for nobody_answered in [false, true] {
+        let mut node = restore();
+        let (old, addr, _) = node.dial(at(T0)).unwrap();
+        node.dial(at(T0)).unwrap();
+        let (seed, ..) = node.dial(at(T0)).unwrap();
+        node.shake(seed, at(20 * SECOND));
+        let is_saved = |node: &Node| {
+            let (_, saved) = Table::load(&node.finder.save(), hash, START).ok().unwrap();
+            saved.contains(&addr)
+        };
+        if nobody_answered {
+            node.finder.unreachable(old);
+        }
+        node.close(old, at(30 * SECOND));
+        assert_eq!(is_saved(&node), nobody_answered);
+        if nobody_answered {
+            let (again, same, kind) = node.dial(at(MINUTE)).unwrap();
+            assert_eq!((same, kind), (addr, Outbound::BlockOnly));
+            node.finder.unreachable(again);
+            node.close(again, at(MINUTE));
+            assert!(!is_saved(&node));
+        }
     }
-    assert!(!later.contains(&saved_addr));
 }
 
 /// What a stranger sees is the same with and without connections, for every kind of peer.
@@ -1661,7 +1798,9 @@ fn connections_do_not_show() {
 /// Nobody may find out when the node has asked somebody, not even later.
 #[test]
 fn last_seen_of_a_temporary_peer() {
-    let mut node = Node::new(with_seeds("a"));
+    let mut node = Node::new(with_seeds("ab"));
+    let (lasting, ..) = node.dial(at(T0)).unwrap();
+    node.shake(lasting, at(T0));
     let (id, addr, kind) = node.dial(at(32 * MINUTE)).unwrap();
     assert_eq!(kind, Outbound::Temporary);
     let now = at(33 * MINUTE);
@@ -1713,6 +1852,20 @@ fn failures_count_only_with_another_peer() {
         node.close(id, now);
     }
     assert_eq!(node.finder.table().len(), 1);
+
+    // Nobody answered, and the attempt began before the line worked. The next one counts.
+    let mut node = knows(2);
+    let (old, addr, _) = node.dial(at(T0)).unwrap();
+    let (id, ..) = node.dial(at(T0)).unwrap();
+    node.shake(id, at(20 * SECOND));
+    node.finder.unreachable(old);
+    node.close(old, at(30 * SECOND));
+    assert_eq!(node.finder.table().get(&addr).unwrap().failures, 0);
+    let (again, same, _) = node.dial(at(MINUTE)).unwrap();
+    assert_eq!(same, addr);
+    node.finder.unreachable(again);
+    node.close(again, at(MINUTE));
+    assert_eq!(node.finder.table().get(&addr).unwrap().failures, 1);
 }
 
 #[test]

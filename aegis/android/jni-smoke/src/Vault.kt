@@ -10,7 +10,9 @@ import javax.crypto.spec.SecretKeySpec
  * Stands in for the app's Vault.kt, which needs the Android Keystore: the
  * same members with plain files, a software key and no owner's unlock. [fault]
  * makes writes fail: "refused" stores nothing, "landed" stores the bytes but
- * reports a failure, and ready() finds them, as the real one does.
+ * reports a failure, and ready() finds them, as the real one does, and
+ * "unheard" saves them all right, but the call fails on its way back. Like the
+ * real one, it saves nothing on top of a state that was not read since.
  */
 class Vault(context: Context) {
     companion object { var fault: String? = null }
@@ -21,25 +23,34 @@ class Vault(context: Context) {
     private val key = SecretKeySpec(ByteArray(32) { 7 }, "AES")
     private var generation = 0L
     private var landed = false
+    private var known = -1L
+    val inStep get() = known == generation
+    val frozen get() = !ready()
+    fun distrust() { known = -1 }
 
-    fun load() = if (config.exists()) Loaded(config.readBytes(), ledger.readBytes()) else Loaded(null, null)
+    fun load() = ready().let { known = generation; if (config.exists()) Loaded(config.readBytes(), ledger.readBytes()) else Loaded(null, null) }
     fun currentGeneration() = generation
     fun ready(): Boolean {
         if (landed) generation++
         landed = false
         return true
     }
-    fun recover(signer: Signature, chain: String, reopened: () -> Boolean): Unit = error("not used here")
+    fun recover(signer: Signature, chain: String, restored: () -> Unit): Unit = error("not used here")
 
     inner class Writer(@Suppress("UNUSED_PARAMETER") authed: Signature?) : Native.Sink {
         val error: String? = null
+        var used = false
+            private set
         override fun write(config: ByteArray, configChanged: Boolean, ledger: ByteArray): Boolean {
+            used = true
+            if (!inStep) return false
             if (fault == "refused") return false
             this@Vault.config.writeBytes(config)
             this@Vault.ledger.writeBytes(ledger)
             landed = fault == "landed"
             if (landed) return false
-            generation++
+            known = ++generation
+            if (fault == "unheard") error("saved, but the caller never hears of it")
             return true
         }
     }

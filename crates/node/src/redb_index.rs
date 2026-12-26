@@ -6,21 +6,29 @@ use crate::index::{
     BlockEntry, CoinChanges, IndexChange, IndexContents, IndexState, OutPoint, UtxoIndex,
 };
 use core_types::chainwork::ChainWork;
-use redb::{Builder, Database, ReadableDatabase, ReadableTable, StorageBackend, TableDefinition};
+use core_types::Hash32;
+use redb::{
+    Builder, Database, ReadableDatabase, ReadableTable, ReadableTableMetadata, StorageBackend,
+    TableDefinition,
+};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::{fs, io};
 
-const FORMAT_VERSION: u32 = 3;
+const FORMAT_VERSION: u32 = 4;
 
 const OUTPOINT_BYTES: usize = 36;
 const STATE_BYTES: usize = 92;
-const BLOCK_BYTES: usize = 124;
+const BLOCK_BYTES: usize = 152;
 
 /// Single row. Format version, genesis ID, tip, last archived record: segment, start, end, checksum.
 const STATE: TableDefinition<(), &[u8; STATE_BYTES]> = TableDefinition::new("state");
-/// By archive position. ID, parent, work, timestamp, `n_bits`.
-const BLOCKS: TableDefinition<(u32, u64), &[u8; BLOCK_BYTES]> = TableDefinition::new("blocks");
+/// By number. ID, parent, work, timestamp, `n_bits`, position, the parent's number, height.
+const BLOCKS: TableDefinition<u64, &[u8; BLOCK_BYTES]> = TableDefinition::new("blocks");
+/// Block numbers by ID.
+const NUMBERS: TableDefinition<&Hash32, u64> = TableDefinition::new("numbers");
+/// Block numbers of the active chain by height.
+const ACTIVE: TableDefinition<u64, u64> = TableDefinition::new("active");
 /// By transaction ID and output number.
 const COINS: TableDefinition<&[u8; OUTPOINT_BYTES], &[u8]> = TableDefinition::new("coins");
 /// By archive position. See [`encode_changes`].
@@ -66,6 +74,8 @@ impl RedbIndex {
         {
             txn.open_table(STATE).map_err(database)?;
             txn.open_table(BLOCKS).map_err(database)?;
+            txn.open_table(NUMBERS).map_err(database)?;
+            txn.open_table(ACTIVE).map_err(database)?;
             txn.open_table(COINS).map_err(database)?;
             txn.open_table(UNDO).map_err(database)?;
         }
@@ -96,15 +106,33 @@ impl UtxoIndex for RedbIndex {
         row.map(|row| decode_state(row.value())).transpose()
     }
 
-    fn blocks(&self) -> Result<Vec<BlockEntry>, StoreError> {
+    fn blocks(&self, from: u64, count: usize) -> Result<Vec<BlockEntry>, StoreError> {
         let txn = self.db.begin_read().map_err(database)?;
         let table = txn.open_table(BLOCKS).map_err(database)?;
-        let mut blocks = Vec::new();
-        for row in table.iter().map_err(database)? {
-            let (at, block) = row.map_err(database)?;
-            blocks.push(decode_block(at.value(), block.value()));
-        }
-        Ok(blocks)
+        let rows = table.range(from..).map_err(database)?.take(count);
+        rows.map(|row| Ok(decode_block(row.map_err(database)?.1.value())))
+            .collect()
+    }
+
+    fn block(&self, number: u64) -> Result<Option<BlockEntry>, StoreError> {
+        let txn = self.db.begin_read().map_err(database)?;
+        let table = txn.open_table(BLOCKS).map_err(database)?;
+        let row = table.get(number).map_err(database)?;
+        Ok(row.map(|row| decode_block(row.value())))
+    }
+
+    fn number(&self, id: &Hash32) -> Result<Option<u64>, StoreError> {
+        let txn = self.db.begin_read().map_err(database)?;
+        let table = txn.open_table(NUMBERS).map_err(database)?;
+        let row = table.get(id).map_err(database)?;
+        Ok(row.map(|number| number.value()))
+    }
+
+    fn active(&self, height: u64) -> Result<Option<u64>, StoreError> {
+        let txn = self.db.begin_read().map_err(database)?;
+        let table = txn.open_table(ACTIVE).map_err(database)?;
+        let row = table.get(height).map_err(database)?;
+        Ok(row.map(|number| number.value()))
     }
 
     fn coin(&self, outpoint: &OutPoint) -> Result<Option<Vec<u8>>, StoreError> {
@@ -130,9 +158,24 @@ impl UtxoIndex for RedbIndex {
                 .map_err(database)?;
 
             let mut blocks = txn.open_table(BLOCKS).map_err(database)?;
-            for block in change.new_blocks {
-                let at = (block.at.segment, block.at.offset);
-                blocks.insert(at, &encode_block(block)).map_err(database)?;
+            let mut numbers = txn.open_table(NUMBERS).map_err(database)?;
+            let known = blocks.len().map_err(database)?;
+            for (number, block) in (known..).zip(change.new_blocks) {
+                blocks
+                    .insert(number, &encode_block(block))
+                    .map_err(database)?;
+                numbers.insert(&block.id, number).map_err(database)?;
+            }
+
+            let mut active = txn.open_table(ACTIVE).map_err(database)?;
+            // Without this check each block on top of the chain would look for something to remove.
+            if active.len().map_err(database)? > change.shared {
+                active
+                    .retain_in(change.shared.., |_, _| false)
+                    .map_err(database)?;
+            }
+            for (height, number) in (change.shared..).zip(change.connected) {
+                active.insert(height, number).map_err(database)?;
             }
 
             let mut coins = txn.open_table(COINS).map_err(database)?;
@@ -170,6 +213,15 @@ impl UtxoIndex for RedbIndex {
             let (outpoint, coin) = row.map_err(database)?;
             coins.insert(decode_outpoint(outpoint.value()), coin.value().to_vec());
         }
+        let mut active = Vec::new();
+        for row in txn
+            .open_table(ACTIVE)
+            .map_err(database)?
+            .iter()
+            .map_err(database)?
+        {
+            active.push(row.map_err(database)?.1.value());
+        }
         let mut undo = BTreeMap::new();
         for row in txn
             .open_table(UNDO)
@@ -186,7 +238,8 @@ impl UtxoIndex for RedbIndex {
         }
         Ok(IndexContents {
             state: self.state()?,
-            blocks: self.blocks()?,
+            blocks: self.blocks(0, usize::MAX)?,
+            active,
             coins,
             undo,
         })
@@ -293,11 +346,15 @@ fn encode_block(block: &BlockEntry) -> [u8; BLOCK_BYTES] {
         bytes.copy_from_slice(&limb.to_le_bytes());
     }
     row[112..120].copy_from_slice(&block.timestamp.to_le_bytes());
-    row[120..].copy_from_slice(&block.n_bits.to_le_bytes());
+    row[120..124].copy_from_slice(&block.n_bits.to_le_bytes());
+    row[124..128].copy_from_slice(&block.at.segment.to_le_bytes());
+    row[128..136].copy_from_slice(&block.at.offset.to_le_bytes());
+    row[136..144].copy_from_slice(&block.parent_number.to_le_bytes());
+    row[144..].copy_from_slice(&block.height.to_le_bytes());
     row
 }
 
-fn decode_block((segment, offset): (u32, u64), row: &[u8; BLOCK_BYTES]) -> BlockEntry {
+fn decode_block(row: &[u8; BLOCK_BYTES]) -> BlockEntry {
     BlockEntry {
         id: bytes(row, 0),
         parent: bytes(row, 32),
@@ -306,7 +363,12 @@ fn decode_block((segment, offset): (u32, u64), row: &[u8; BLOCK_BYTES]) -> Block
         work: ChainWork(std::array::from_fn(|i| {
             u64::from_le_bytes(bytes(row, 64 + 8 * i))
         })),
-        at: Position { segment, offset },
+        at: Position {
+            segment: u32::from_le_bytes(bytes(row, 124)),
+            offset: u64::from_le_bytes(bytes(row, 128)),
+        },
+        parent_number: u64::from_le_bytes(bytes(row, 136)),
+        height: u64::from_le_bytes(bytes(row, 144)),
     }
 }
 

@@ -31,7 +31,8 @@ One signature for several coins of the same key (`#63`) is not part of this RFC.
 | Point | Status |
 | --- | --- |
 | Two flat types, `0x01` and `0x03`. No type or rule for routed payments | [Decided](https://github.com/post-quantum-reserve/core/issues/105#issuecomment-7997488971), 2026-12-23 |
-| Keys written out as `scheme_id ‖ pk`; tag `0x31` is never assigned; SHA-256 is the only hash lock | [Decided](https://github.com/post-quantum-reserve/core/issues/105#issuecomment-7994315359), 2026-12-23 |
+| Keys written out as `scheme_id ‖ pk` | Decided, 2026-12-24 |
+| The swap's hash lock is SHA-256 of a secret of exactly 32 bytes, with no other choice. Tag `0x31` is never assigned | Proposed, from the [inputs for this RFC](https://github.com/post-quantum-reserve/core/issues/105#issuecomment-7994315359). The decision on `#105` names a hash lock, but not the hash or the length |
 | Branches as "any `k` of these keys, after this wait", at most 16 of them, over at most 8 keys. Signing devices, not nodes, refuse useless branches | Decided, 2026-12-24 |
 | A joint path in the swap, with the claim key different from the refund key | Decided, 2026-12-24. It may be dropped if it delays this RFC. It does not |
 | Payout list `0x04`: specify now, try on the testnet, decide later | Decided, 2026-12-24 |
@@ -381,9 +382,12 @@ The loss is limited to coins that are locked in a swap at that time. Supply rule
 
 This RFC makes none of these changes. They come in one re-lock. The whole-block spec that it had to wait for (`#528`) is locked. They need new versions of the wave 2 file and the `spec-lock-approved` label.
 
+**This RFC is not a rule.** RFCs are not in the specification manifest. The rules of an admitted type must stand in full in wave 2 and in a locked Lean file.
+
 | Where | Change |
 | --- | --- |
 | Wave 2 §1 W2-C(2), §4.2, §4.4 | Admit the template tags, their witnesses and their `spend_branch_tag` values. Say that `scheme_id` in the message is the signer's own |
+| Wave 2 §6.1 | If a type gets a Lean spec of its own, add it to the eight specs that the registry must list, and register that spec and its vectors in `lean/consensus-registry.yaml` |
 | Wave 2 §2.4, `ARCHITECTURE.md` §8(b) | List SHA-256 as a direct use, with test vectors and a second implementation |
 | Wave 2 §4.5 | Charge `extra_sig_weight` per signature. Raise the limit from 264 to 265 signature checks. The limit of 264 inputs stays |
 | `CodecSpec.lean` | New witness and lock constructors, layouts and limits. The statement that every lock is `SingleSig` changes |

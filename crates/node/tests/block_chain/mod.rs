@@ -257,6 +257,7 @@ impl Disk {
             blocks: store,
             bodies: Bodies::open(&self.bodies.0).unwrap(),
             pool: self.pool.clone(),
+            waiting: None,
         }
     }
 }

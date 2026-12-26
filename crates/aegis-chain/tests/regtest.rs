@@ -3,13 +3,18 @@
 
 mod support;
 
+use std::cell::Cell;
+use std::collections::BTreeSet;
+use std::rc::Rc;
+
 use aegis_chain::electrum::{script_hash, Electrum};
 use aegis_chain::header::{Header, HeaderError};
 use aegis_chain::source::{Error, Invalid};
 use aegis_chain::wallet::{ChainSource, Config, Snapshot, DAY, HOUR};
 use aegis_chain::{hash_to_display_hex, Checkpoint, Network};
 use aegis_check::bip32::{Enrollment, Xpub};
-use aegis_check::rules::{Chain, PerChain, ScriptKind};
+use aegis_check::rules::{Chain, OutPoint, PerChain, ScriptKind, TxOut};
+use aegis_check::tx::{Tx, TxIn};
 use serde_json::{json, Value};
 use support::{data, hex, FakeServer};
 
@@ -1199,7 +1204,9 @@ fn decode_refuses_duplicate_and_oversized_transactions() {
     assert_eq!(&b[start_at..start_at + rec.len()], rec.as_slice());
     let mut dup = b.clone();
     dup[count_at..count_at + 8].copy_from_slice(&(n + 1).to_le_bytes());
-    dup.extend_from_slice(&rec);
+    // Before the two counts that end the store.
+    let end = dup.len() - 8;
+    dup.splice(end..end, rec);
     let dec = |x: &[u8]| {
         ChainSource::decode(
             x,
@@ -1861,18 +1868,31 @@ fn narrowing_the_window_keeps_coins_already_found() {
     let mut back =
         ChainSource::decode(&back.encode(), Network::Regtest, cp, enrollment(&f), cfg).unwrap();
     back.sync(&mut server(&f, "A"), t + 4).unwrap();
-    assert_matches(back.snapshot(), &f["expected"]["A"]);
+    // All but the pending payment to external/11, past H + 2: nothing proved
+    // it, so the phone holds on to it only while a server lists it.
+    assert_eq!(back.snapshot().highest_used.external, Some(6));
+    assert!(back.snapshot().used.iter().all(|u| u.index != 11));
 
     // A stored count past the checker's account limit is refused, not walked.
-    // It follows the magic, the header store, the enrollment id and the window.
-    let mut b = back.encode();
-    let at = 8 + 8 + back.chain().encode().len() + 32 + 8;
-    assert_eq!(b[at..at + 4], 12u32.to_le_bytes(), "external/11 is pending");
-    b[at..at + 4].copy_from_slice(&100_001u32.to_le_bytes());
+    // The first follows the magic, the header store, the enrollment id and the
+    // window; the second ends the store.
+    let b = cs.encode();
+    let at = 8 + 8 + cs.chain().encode().len() + 32 + 8;
+    let end = b.len() - 8;
+    assert_eq!(b[at..at + 4], 7u32.to_le_bytes(), "external/6 is confirmed");
     assert_eq!(
-        ChainSource::decode(&b, Network::Regtest, cp, enrollment(&f), cfg).unwrap_err(),
-        Error::Store("found".to_string())
+        b[end..end + 4],
+        12u32.to_le_bytes(),
+        "external/11 is pending"
     );
+    for at in [at, at + 4, end, end + 4] {
+        let mut b = b.clone();
+        b[at..at + 4].copy_from_slice(&100_001u32.to_le_bytes());
+        assert_eq!(
+            ChainSource::decode(&b, Network::Regtest, cp, enrollment(&f), cfg).unwrap_err(),
+            Error::Store("found".to_string())
+        );
+    }
 
     // It is not a wider window: a phone that never found index 6 still stops
     // at H + 2.
@@ -1886,6 +1906,99 @@ fn narrowing_the_window_keeps_coins_already_found() {
     .unwrap();
     fresh.sync(&mut server(&f, "A"), t).unwrap();
     assert_eq!(fresh.snapshot().highest_used.external, Some(3));
+}
+
+/// Server A, plus an invented unconfirmed payment to `script`.
+fn inventing(f: &Value, script: &[u8]) -> FakeServer {
+    let tx = Tx {
+        version: 2,
+        inputs: vec![TxIn {
+            prevout: OutPoint {
+                txid: [9; 32],
+                vout: 0,
+            },
+            script_sig: vec![],
+            sequence: 0xffff_ffff,
+            witness: vec![],
+        }],
+        outputs: vec![TxOut {
+            value: 5_000,
+            script: script.to_vec(),
+        }],
+        locktime: 0,
+    };
+    let id = hash_to_display_hex(&tx.txid());
+    let mut fs = FakeServer::new(&f["servers"]["A"]);
+    fs.state["txs"][&id] = json!(aegis_chain::to_hex(&tx.serialize_no_witness()));
+    fs.state["history"][script_hash(script)] = json!([{"height": 0, "tx_hash": id}]);
+    fs
+}
+
+/// The external addresses a sync asked about.
+fn asked(f: &Value, cs: &mut ChainSource, fs: FakeServer, t: u64) -> usize {
+    let e = enrollment(f);
+    let ours: BTreeSet<String> = (0..100)
+        .map(|i| script_hash(&e.derive(Chain::External, i).unwrap().script))
+        .collect();
+    let n = Rc::new(Cell::new(0));
+    let count = n.clone();
+    let fs = fs.with_hook(move |m, p, _| {
+        if m.ends_with("get_history") && ours.contains(p[0].as_str().unwrap()) {
+            count.set(count.get() + 1);
+        }
+    });
+    cs.sync(&mut Electrum::connect(fs).unwrap(), t).unwrap();
+    n.get()
+}
+
+/// F-35 of #686: one invented payment far out made every later sync look that
+/// far, whatever the window and the server.
+#[test]
+fn an_invented_payment_far_out_does_not_widen_later_scans_for_good() {
+    let f = fixture();
+    let t = now(&f, "A");
+    let far = enrollment(&f).derive(Chain::External, 40).unwrap().script;
+    let honest = || FakeServer::new(&f["servers"]["A"]);
+    let window = |external| PerChain {
+        external,
+        internal: 5,
+    };
+    let mut cs = start(&f);
+    cs.set_window(window(50)).unwrap();
+    // That window finds the coin at 13, so H is 13 and it asks about 0 to 63.
+    assert_eq!(asked(&f, &mut cs, inventing(&f, &far), t), 64);
+    cs.set_window(window(5)).unwrap();
+    let mut cfg = config(&f);
+    cfg.window = window(5);
+    let read = |b: &[u8]| {
+        let cp = Checkpoint::default_for(Network::Regtest);
+        ChainSource::decode(b, Network::Regtest, cp, enrollment(&f), cfg).unwrap()
+    };
+    let store = cs.encode();
+    let mut back = read(&store);
+    assert_eq!(back, cs);
+    // The next sync still looks for the pending payment, up to index 40. An
+    // honest server does not list it, so the one after asks about 0 to 18.
+    assert_eq!(asked(&f, &mut back, honest(), t + 1), 41);
+    assert_eq!(asked(&f, &mut back, honest(), t + 2), 19);
+    // While a server lists it, it stays in view.
+    assert_eq!(asked(&f, &mut cs, inventing(&f, &far), t + 1), 41);
+    assert_eq!(asked(&f, &mut cs, inventing(&f, &far), t + 2), 41);
+
+    // A version 3 store had one count for both, and no way to tell why it was
+    // raised. It heals the same way. Here an earlier sync had raised it to 45.
+    let end = store.len() - 8;
+    let at = 8 + 8 + cs.chain().encode().len() + 32 + 8;
+    let mut old = store[..end].to_vec();
+    old[..8].copy_from_slice(b"AEGISCS3");
+    old[at..at + 4].copy_from_slice(&45u32.to_le_bytes());
+    let mut back = read(&old);
+    assert!(back.snapshot().used.iter().any(|u| u.index == 40));
+    // Written and read again, it still looks once more.
+    back = read(&back.encode());
+    assert_eq!(asked(&f, &mut back, honest(), t + 1), 45);
+    assert_eq!(asked(&f, &mut back, honest(), t + 2), 19);
+    assert_eq!(back.snapshot().highest_used.external, Some(13));
 }
 
 // ------------------------------------------------------------ broadcast (§3.1 step 4, §8.2)

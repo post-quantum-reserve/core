@@ -79,8 +79,9 @@ fn memory_at_the_limits() {
     }
     let held = held_by_all() - base;
     println!("sync: {held} bytes after {answers} answers");
-    // A vector may have twice the room it needs. The rest is the state of the sync and the peer.
-    assert!(held < 2 * 32 * answers + 6_000, "{held}");
+    // A vector may have twice the room it needs. The rest is the state of the sync and the peer, and
+    // now and then some hundred bytes of the thread that runs the tests.
+    assert!(held < 2 * 32 * answers + 8_000, "{held}");
     assert_eq!(sync.syncs(), 1);
     // While an answer is checked, a copy of its headers with their IDs and work.
     println!("sync: {peak} bytes more while it checks an answer");

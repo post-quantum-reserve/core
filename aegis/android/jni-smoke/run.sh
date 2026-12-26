@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Build libaegis_jni.so for the host and run the JNI smoke test on a JVM.
+# Build libaegis_jni.so for the host and run the JNI smoke test and the promise
+# machine on a JVM.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 cargo build --manifest-path "$here/../../../Cargo.toml" --locked -p aegis-jni
@@ -19,5 +20,20 @@ for name in localhost other; do
   keytool -genkeypair -alias s -keystore "build/tls/$name.p12" -storetype PKCS12 -storepass aegis-smoke \
     -keyalg EC -groupname secp256r1 -validity 2 -dname "CN=$name" -ext "SAN=dns:$name" 2>/dev/null
 done
-"$here/../gradle.sh" --no-daemon -q shippedComponents run
+"$here/../gradle.sh" --no-daemon -q shippedComponents promisesPath run
 python3 "$here/../../../scripts/check_gradle_licences.py" --shipped build/shipped-components.txt
+
+# The promise machine (promises/README.md): the known breaks, and random
+# histories, the same ones on every run. Optimised, with overflow checks.
+CARGO_PROFILE_DEV_OPT_LEVEL=2 cargo build --manifest-path "$here/../../../Cargo.toml" --locked --target-dir "$here/../../../target/promises" -p aegis-jni
+machine() { "$here/promises/machine.sh" "$@"; }
+first=${PROMISES_FIRST:-1} each=${PROMISES_EACH:-40} jobs=()
+machine breaks &
+jobs+=($!)
+for n in 0 1 2; do
+  machine run $((first + n * each)) "$each" &
+  jobs+=($!)
+done
+bad=0
+for j in "${jobs[@]}"; do wait "$j" || bad=1; done
+[ "$bad" = 0 ]

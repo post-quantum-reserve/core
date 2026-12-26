@@ -18,6 +18,8 @@ pub const MAX_COINS: usize = 33;
 const BASE_WEIGHT: u64 = 16;
 const INPUT_WEIGHT: u64 = 7_930;
 const OUTPUT_WEIGHT: u64 = 512;
+/// Weight of an output that burns, besides its payload.
+const BURN_WEIGHT: u64 = 10;
 
 /// Smallest output that nodes pass on (`docs/mempool.md` §2). Smaller change goes to the fee.
 pub const MIN_OUTPUT: u64 = 7_930;
@@ -29,7 +31,8 @@ pub const MIN_RATE: u64 = 1_000;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fee {
     /// So many atoms for each 1,000 units of weight, such as [`MIN_RATE`]. A payment instead of an
-    /// older one pays at least the older one's fee and [`MIN_RATE`] (`docs/mempool.md` §4).
+    /// older one pays at least the older one's rate, and its fee and [`MIN_RATE`]
+    /// (`docs/mempool.md` §4).
     Rate(u64),
     /// So many atoms, and what is too small to be change.
     Atoms(u64),
@@ -135,13 +138,35 @@ pub fn pay(
     let old_fee = instead_of.map_or(0, |old| {
         value(&coins[..chosen]).saturating_sub(output_atoms(old))
     });
+    let weight = |inputs: usize, outputs: u64| {
+        BASE_WEIGHT + INPUT_WEIGHT * inputs as u64 + OUTPUT_WEIGHT * outputs
+    };
+    let old_weight = instead_of.map_or(1, |old| {
+        // This wallet burns nothing, but the old payment can come from another program.
+        let burns = old
+            .outputs
+            .as_slice()
+            .iter()
+            .filter_map(|output| match output {
+                TxOut::Spendable(_) => None,
+                TxOut::BurnData(burn) => Some(BURN_WEIGHT + burn.payload.as_slice().len() as u64),
+            });
+        let spendable = old.outputs.as_slice().len() - burns.clone().count();
+        weight(old.inputs.as_slice().len(), spendable as u64) + burns.sum::<u64>()
+    });
     let needed = |inputs: usize, outputs: u64| {
         let fee = match fee {
             Fee::Atoms(fee) => fee,
             Fee::Rate(rate) => {
-                let weight = BASE_WEIGHT + INPUT_WEIGHT * inputs as u64 + OUTPUT_WEIGHT * outputs;
+                let weight = weight(inputs, outputs);
                 let at = |rate: u64| weight.saturating_mul(rate).div_ceil(1_000);
-                at(rate).max(old_fee.saturating_add(at(MIN_RATE)))
+                // Not less for its weight than the old one, or it is worse for miners.
+                let old_rate = u128::from(old_fee) * u128::from(weight);
+                let old_rate = old_rate.div_ceil(u128::from(old_weight));
+                let old_rate = u64::try_from(old_rate).unwrap_or(u64::MAX);
+                at(rate)
+                    .max(old_rate)
+                    .max(old_fee.saturating_add(at(MIN_RATE)))
             }
         };
         atoms.saturating_add(fee)

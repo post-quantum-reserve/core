@@ -97,6 +97,8 @@ pub struct Peer<'a> {
     pub outbound: Option<Outbound>,
     pub address: SocketAddr,
     pub hello: &'a Hello,
+    /// What it may still send and cost. All inbound connections of one address share it.
+    pub budgets: &'a Arc<Mutex<Budgets>>,
 }
 
 /// What the node thinks of a message, once it has looked at it.
@@ -176,6 +178,8 @@ pub trait Handler: Send + Sync + 'static {
 /// The connections of one node. Dropping it closes them all.
 pub struct Network<H: Handler> {
     shared: Arc<Shared<H>>,
+    /// The threads that serve all connections. Each runs until the network stops.
+    threads: Mutex<Vec<thread::JoinHandle<()>>>,
 }
 
 struct Shared<H> {
@@ -202,6 +206,7 @@ struct Table {
 /// One connection, as both of its threads and the network see it.
 struct Link {
     id: PeerId,
+    budgets: Arc<Mutex<Budgets>>,
     /// `None` for an inbound peer.
     outbound: Option<Outbound>,
     /// Whether this temporary connection has become a full one.
@@ -280,11 +285,25 @@ impl<H: Handler> Network<H> {
             random: RandomState::new(),
             counter: AtomicU64::new(0),
         });
+        let mut threads = Vec::new();
         if let Clock::System(_) = shared.clock {
             let weak = Arc::downgrade(&shared);
-            spawn("p2p time", move || keep_time(&weak))?;
+            threads.push(spawn("p2p time", move || keep_time(&weak))?);
         }
-        Ok(Network { shared })
+        let threads = Mutex::new(threads);
+        Ok(Network { shared, threads })
+    }
+
+    /// Ends the threads that serve all connections: at the next tick, or the next connection.
+    #[cfg(test)]
+    pub(super) fn lose_threads(&self) {
+        lock(&self.shared.table).stopping = true;
+    }
+
+    /// Whether the threads that serve all connections still run. If an error in the program has
+    /// ended one, nothing times out any more, or nobody can connect.
+    pub fn is_running(&self) -> bool {
+        !lock(&self.threads).iter().any(|t| t.is_finished())
     }
 
     pub fn handler(&self) -> &H {
@@ -296,7 +315,8 @@ impl<H: Handler> Network<H> {
         let address = listener.local_addr()?;
         lock(&self.shared.table).listeners.push(address);
         let shared = self.shared.clone();
-        spawn("p2p accept", move || accept(shared, listener))?;
+        let thread = spawn("p2p accept", move || accept(shared, listener))?;
+        lock(&self.threads).push(thread);
         Ok(address)
     }
 
@@ -538,8 +558,10 @@ impl<H: Handler> Shared<H> {
             Some(_) => Side::Opened,
             None => Side::Accepted,
         };
-        let connection = Connection::new(side, hello, budgets, now).map_err(|_| Closed::Failure)?;
+        let connection = Connection::new(side, hello, budgets.clone(), now);
+        let connection = connection.map_err(|_| Closed::Failure)?;
         Ok(Arc::new(Link {
+            budgets,
             id: PeerId(self.counter.fetch_add(1, Ordering::Relaxed)),
             outbound,
             kept: AtomicBool::new(false),
@@ -823,6 +845,7 @@ impl<H: Handler> Shared<H> {
                     outbound: link.outbound,
                     address: link.address,
                     hello: &hello,
+                    budgets: &link.budgets,
                 });
             }
             Event::Addresses(entries, received) => {
@@ -1079,6 +1102,7 @@ mod tests {
         let budgets = Arc::new(Mutex::new(Budgets::new(opened)));
         let connection = Connection::new(Side::Accepted, hello, budgets, opened).unwrap();
         let link = Link {
+            budgets: Arc::new(Mutex::new(Budgets::new(opened))),
             id: PeerId(id),
             outbound: None,
             kept: AtomicBool::new(false),

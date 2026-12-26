@@ -17,7 +17,8 @@ A new or changed rule in wave 2 needs a row here. [`test_valid_block_coverage.py
 | 2.1 | The Merkle tree over 1 or more IDs | `domainRoot` | CodecSpec |
 | 2.2 | `block_id` | `blockId` | CodecSpec |
 | 2.2 | `pow_hash`, from both hash functions | `powHash`, `powOuterOf`, `powContextOf` | CodecSpec |
-| 2.3 | The tag and contents of every hashed byte string | `HashInput.tag`, `HashInput.bytes` | CodecSpec |
+| 2.3 | The tag and contents of every hashed byte string | `HashInput.bytes` | CodecSpec |
+| 2.4 | The scheme byte is `0x01` or `0x02` | `schemeCodec` | CodecSpec |
 | 3.1 | Genesis nonce and `prev_hash` are zero, its ID is the pinned one, both roots match | `validGenesis` | ValidBlockSpec |
 | 3.1 | Genesis needs no proof of work | `validGenesis` | ValidBlockSpec |
 | 3.1 | Genesis holds one coinbase, of height 0 | `genesisBody` | ValidBlockSpec |
@@ -49,7 +50,7 @@ A new or changed rule in wave 2 needs a row here. [`test_valid_block_coverage.py
 | 4.4 | The key and scheme match the coin | `authorized`, `singleSigLockingDigest` | SpendSpec, CodecSpec |
 | 4.4 | The signature verifies on the 228-byte message for this network | `authorized`, `inputMessage`, `sighashCodec` | SpendSpec, CodecSpec |
 | 4.4 | Only `SingleSig`, and zero branch and form bytes | `inputWitnessCodec`, `sighashCodec` | CodecSpec |
-| 4.4.1 | The five digests inside the message | `spendDigests`, `digestInputs` | CodecSpec |
+| 4.4.1 | The five digests inside the message | `spendDigests` | CodecSpec |
 | 4.5 | Block weight at most 2,097,152, coinbase included | `weightValid`, `blockWeight`, `txWeight` | WeightSpec |
 | 4.5 | The weight is of the encoded bytes and of the actual schemes | `txMeasure`, `weightScheme` | ValidBlockSpec |
 | 5 | Subsidy and scheduled supply | `subsidyAtHeight`, `scheduledSupplyAfter` | EmissionSpec |

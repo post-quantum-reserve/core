@@ -19,6 +19,8 @@ use alloc::vec::Vec;
 
 use aegis_check::bip32::p2wpkh_script;
 use aegis_check::rules::{script_kind, Amount, Bytes, Chain, OutPoint, ScriptKind, TxOut};
+use aegis_check::signed::signed_p2wpkh_spend;
+use aegis_check::tx::Tx;
 
 use crate::wallet::Snapshot;
 
@@ -222,11 +224,22 @@ pub fn address_exposures(snapshot: &Snapshot, recorded: &[Bytes]) -> Vec<Address
         .collect()
 }
 
-/// The P2WPKH scripts in `snapshot.used` whose key is public for good, for the
-/// phone to store: a confirmed transaction spends a coin on the address, or an
-/// input of any known transaction, confirmed or not, carries a key that hashes
-/// to it. An unconfirmed spend without such a key is left out, because a server
-/// can invent one. In `snapshot.used` order, each script once.
+/// Signatures of unconfirmed transactions that [`keys_to_record`] verifies at
+/// most. Each one hashes its whole transaction, and a server can invent any
+/// number. A key missed this way is recorded once its spend confirms.
+const MAX_SIGNATURE_CHECKS: usize = 64;
+
+/// The P2WPKH scripts in `snapshot.used` whose key is proven public, for the
+/// phone to store for good. In `snapshot.used` order, each script once.
+///
+/// The proof is a transaction that spends a known coin on the address, and is
+/// either confirmed or carries a signature that verifies under the address's
+/// key. A key alone, in a witness of any transaction, is no proof: a server
+/// that has the account's extended public key can invent an unconfirmed
+/// transaction with every key in it, and can put them in the witness of a
+/// confirmed one too, since neither the txid nor the inclusion proof covers a
+/// witness. Such keys count only while the server shows them
+/// ([`address_exposures`], [`addresses_to_avoid`]).
 pub fn keys_to_record(snapshot: &Snapshot) -> Vec<Bytes> {
     let mut left: BTreeSet<&[u8]> = snapshot
         .used
@@ -234,27 +247,38 @@ pub fn keys_to_record(snapshot: &Snapshot) -> Vec<Bytes> {
         .map(|u| u.script.as_slice())
         .filter(|s| script_kind(s) == ScriptKind::P2wpkh)
         .collect();
-    let mut spent: BTreeSet<OutPoint> = BTreeSet::new();
-    let mut public: BTreeSet<&[u8]> = BTreeSet::new();
+    let mut coins: BTreeMap<OutPoint, &TxOut> = BTreeMap::new();
     for wtx in &snapshot.txs {
-        for inp in &wtx.tx.inputs {
-            if wtx.height.is_some() {
-                spent.insert(inp.prevout);
+        for (vout, out) in (0u32..).zip(&wtx.tx.outputs) {
+            if left.contains(out.script.as_slice()) {
+                let txid = wtx.txid;
+                coins.insert(OutPoint { txid, vout }, out);
             }
-            mark_witness_keys(&inp.witness, &left, &mut public);
         }
     }
-    for wtx in &snapshot.txs {
-        for (vout, out) in wtx.tx.outputs.iter().enumerate() {
-            let Some(vout) = u32::try_from(vout).ok() else {
+    let mut public: BTreeSet<&[u8]> = BTreeSet::new();
+    let mut checks = MAX_SIGNATURE_CHECKS;
+    // The confirmed ones first, which need no signature check.
+    let (confirmed, pending): (Vec<_>, Vec<_>) =
+        snapshot.txs.iter().partition(|t| t.height.is_some());
+    for wtx in confirmed.into_iter().chain(pending) {
+        for (n, inp) in wtx.tx.inputs.iter().enumerate() {
+            let Some(coin) = coins.get(&inp.prevout) else {
                 continue;
             };
-            let txid = wtx.txid;
-            if let Some(&s) = left.get(out.script.as_slice()) {
-                if spent.contains(&OutPoint { txid, vout }) {
-                    public.insert(s);
+            if public.contains(coin.script.as_slice()) {
+                continue;
+            }
+            if wtx.height.is_none() {
+                if checks == 0 {
+                    continue;
+                }
+                checks -= 1;
+                if !signed_p2wpkh_spend(&wtx.tx, n, coin) {
+                    continue;
                 }
             }
+            public.insert(coin.script.as_slice());
         }
     }
     left.retain(|s| public.contains(s));
@@ -264,6 +288,23 @@ pub fn keys_to_record(snapshot: &Snapshot) -> Vec<Bytes> {
         .filter(|u| left.remove(u.script.as_slice()))
         .map(|u| u.script.clone())
         .collect()
+}
+
+/// Whether a witness of `tx` holds the key of an address in `scripts` without
+/// spending a known coin on that address. `coins` maps known outpoints to their
+/// scripts. Nothing vouches for such a key (see [`keys_to_record`]), so a sync
+/// must not keep a stored witness with one: it asks its server again.
+pub(crate) fn unproven_key(
+    tx: &Tx,
+    scripts: &BTreeSet<&[u8]>,
+    coins: &BTreeMap<OutPoint, &[u8]>,
+) -> bool {
+    tx.inputs.iter().any(|i| {
+        let mut claimed = BTreeSet::new();
+        mark_witness_keys(&i.witness, scripts, &mut claimed);
+        let spent = coins.get(&i.prevout);
+        claimed.iter().any(|s| Some(s) != spent)
+    })
 }
 
 /// Every address no new coin should go to, as far as the chain tells: those a
