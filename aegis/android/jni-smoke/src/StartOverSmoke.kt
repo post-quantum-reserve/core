@@ -107,6 +107,9 @@ private fun backupFaults(desc: String) {
         Vault.fault = "landed"
         check(Aegis.backupFrame(other).getBoolean("saved"), "a write that landed is saved, whatever was reported")
         check(Aegis.unsavedCheck() == null && !page()!!.getBoolean("passed"), "and the stored record is the one shown")
+        Vault.fault = "unheard"
+        check(Aegis.backupFrame(desc).getBoolean("saved"), "so is one whose answer was lost")
+        check(Aegis.view().getJSONObject("backup").getBoolean("passed"), "and it is what the app goes on with")
     } finally {
         Vault.fault = null
     }

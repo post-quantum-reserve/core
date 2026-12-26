@@ -26,7 +26,7 @@ object Phone {
         if (::dir.isInitialized) dir.deleteRecursively()
         dir = Files.createTempDirectory("aegis-promises").toFile()
         Disk.forget()
-        Keys.keys.clear(); Keys.certs.clear(); Keys.readsFail = false
+        Keys.keys.clear(); Keys.certs.clear()
         Clock.skew = 0
         Clock.booted = Clock.real - 1000
         Aegis.uptime = { Clock.real - Clock.booted }
@@ -144,7 +144,6 @@ class Machine(private val open: Set<Break>, private val log: (String) -> Unit = 
             // What the app holds in memory and what a new process reads are the same.
             if (failed && r.nextBoolean()) { Phone.restart(); agree(listOf(model), "after a failed save and a restart") }
             failed = false
-            if (Break.UNSYNCED in open) Disk.synced()
         }
     }
 
@@ -194,13 +193,17 @@ class Machine(private val open: Set<Break>, private val log: (String) -> Unit = 
         possible = listOf(model, after)
         val r = call()
         if (Disk.dead) throw Killed()
-        val restart = Disk.lasting && Break.STALE in open
         val hurt = calm()
-        if (restart) Phone.restart()
         log("  $what: " + (r.optString("result") + " " + r.optString("decision") + " " + r.optString("error") + " " + (r.optJSONArray("findings") ?: "")).take(200) + if (hurt) " (a save failed)" else "")
         agree(if (ok(r)) listOf(after) else if (hurt) listOf(model, after) else listOf(model), "after $what")
         saw(what + if (ok(r)) "" else " refused")
         return r
+    }
+
+    /** As the app's screens do: without the key there is no unlock prompt, and nothing happens. */
+    private fun unlocked(op: (java.security.Signature) -> JSONObject): JSONObject {
+        val key = try { Aegis.signer() } catch (e: Exception) { return JSONObject().put("result", "error").put("error", e.message) }
+        return op(key)
     }
 
     // ------------------------------------------------------------ Steps
@@ -340,7 +343,7 @@ class Machine(private val open: Set<Break>, private val log: (String) -> Unit = 
         val h = hex(script)
         val old = model.payees[name]
         val next = Payee(old?.cooling ?: Rule(-hours * HOUR), old?.caps ?: Model.PAYEE.associateWith { Rule(Long.MAX_VALUE) }, (old?.since ?: emptyMap()) + (h to Clock.real))
-        val r = ask("add payee", model.copy(payees = model.payees + (name to next)), { Aegis.addPayee(Aegis.signer(), name, typed, "typed", hours * HOUR) })
+        val r = ask("add payee", model.copy(payees = model.payees + (name to next)), { unlocked { Aegis.addPayee(it, name, typed, "typed", hours * HOUR) } })
         if (r.optString("result") == "ok") must(1, !own) { "the owner's own address was saved as the payee $name" }
         return r
     }
@@ -353,7 +356,7 @@ class Machine(private val open: Set<Break>, private val log: (String) -> Unit = 
         // Held payments to the payee are cancelled with it (specification §4.2). One on chain is paid, and counts on.
         val left = model.payments.filter { (id, p) -> p.at != At.HELD || name !in p.names || w.confirmations(id) > 0 }
             .mapValues { (_, p) -> if (p.at == At.HELD && name in p.names) p.copy(at = At.SETTLED) else p }
-        ask("remove payee", model.copy(payees = model.payees - name, payments = left), { Aegis.config(Aegis.signer()) { h, s -> Native.appRemovePayee(h, s, name, Aegis.now()) } })
+        ask("remove payee", model.copy(payees = model.payees - name, payments = left), { unlocked { Aegis.config(it) { h, s -> Native.appRemovePayee(h, s, name, Aegis.now()) } } })
     }
 
     private fun rule(r: Random) {
@@ -402,7 +405,7 @@ class Machine(private val open: Set<Break>, private val log: (String) -> Unit = 
             val k = if (kind == "window") "window ${o.getString("chain")}" else kind
             model.copy(rules = model.rules + (k to model.rules.getValue(k).ask(x, Model.rules(v).getValue(k))))
         }
-        return ask("change a rule", after, { Aegis.setRule(Aegis.signer(), o) })
+        return ask("change a rule", after, { unlocked { Aegis.setRule(it, o) } })
     }
 
     // ------------------------------------------------------------ Paying
@@ -666,10 +669,10 @@ class Machine(private val open: Set<Break>, private val log: (String) -> Unit = 
     private fun sign(r: Random) {
         val txid = model.payments.filterValues { it.at == At.RELEASED }.keys.randomOrNull(r) ?: return
         val way = if (nonces.isNotEmpty() && r.nextInt(4) == 0) Signer.Way.SAME_NONCE else if (r.nextInt(3) > 0) Signer.Way.HONEST else Signer.Way.entries.random(r)
-        // Without F07, a save may also fail here. The process may die in any case.
+        // A save may fail here, or the process may die.
         val fault = when (r.nextInt(4)) { 0 -> Fault.KILL; 1 -> Fault.entries.random(r); else -> null }
         var tx: Tx? = null
-        shaky(r, false) { tx = sign(txid, way, fault.takeIf { Break.F07 !in open || it == Fault.KILL || it == Fault.POWER }, r.nextInt(12)) }
+        shaky(r, false) { tx = sign(txid, way, fault, r.nextInt(12)) }
         if (tx != null && r.nextInt(4) == 0) {
             Phone.restart()
             agree(listOf(model), "after a restart")
@@ -784,9 +787,8 @@ class Machine(private val open: Set<Break>, private val log: (String) -> Unit = 
         }
         Disk.calm()
         saw(if (fault == null) "recovery" else "recovery with a fault")
-        if (fault != null) Phone.start()
         val half = Aegis.view()
-        if (half.optString("result") != "error" && Break.F05 !in open) spendsKept(half)
+        if (half.optString("result") != "error") spendsKept(half)
         recover(null)
         agree(listOf(model), "after a recovery")
         if (Break.UNSYNCED in open) Disk.synced()

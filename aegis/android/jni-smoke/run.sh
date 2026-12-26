@@ -23,12 +23,13 @@ done
 "$here/../gradle.sh" --no-daemon -q shippedComponents promisesPath run
 python3 "$here/../../../scripts/check_gradle_licences.py" --shipped build/shipped-components.txt
 
-# The promise machine (promises/README.md): first the known breaks, then random
+# The promise machine (promises/README.md): the known breaks, and random
 # histories, the same ones on every run. Optimised, with overflow checks.
 CARGO_PROFILE_DEV_OPT_LEVEL=2 cargo build --manifest-path "$here/../../../Cargo.toml" --locked --target-dir "$here/../../../target/promises" -p aegis-jni
 machine() { "$here/promises/machine.sh" "$@"; }
-machine breaks
 first=${PROMISES_FIRST:-1} each=${PROMISES_EACH:-40} jobs=()
+machine breaks &
+jobs+=($!)
 for n in 0 1 2; do
   machine run $((first + n * each)) "$each" &
   jobs+=($!)
