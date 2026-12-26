@@ -107,12 +107,16 @@ impl Saved {
         &self.path
     }
 
-    /// Adds a transaction that came at `since`. After an error the file must be written anew,
-    /// because nothing behind half a record is read.
+    /// Adds a transaction that came at `since`. After an error the file lacks it.
     pub fn add(&mut self, bytes: &[u8], since: u64) -> io::Result<()> {
         // In one write, so that a crash of this program cannot leave half a record.
         let record = [&head(bytes, since)[..], bytes].concat();
-        self.file.write_all(&record)?;
+        if let Err(e) = self.file.write_all(&record) {
+            // Nothing behind half a record would be read.
+            self.file.set_len(self.length)?;
+            self.file.seek(SeekFrom::Start(self.length))?;
+            return Err(e);
+        }
         self.length += record.len() as u64;
         Ok(())
     }

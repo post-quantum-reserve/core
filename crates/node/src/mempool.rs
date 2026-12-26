@@ -164,8 +164,7 @@ impl Mempool {
         self.save_failure.as_deref()
     }
 
-    /// Adds a transaction to the file. After an error the file may end with half a record. Nothing
-    /// behind that is read, so the file has to be written anew.
+    /// Adds a transaction to the file. After an error the file lacks it, and has to be written anew.
     fn save(&mut self, payment: &Payment) {
         let added = self.saved.as_mut();
         if let Some(Err(e)) = added.map(|saved| saved.add(&payment.bytes, self.now)) {
@@ -478,17 +477,22 @@ impl Mempool {
 }
 
 /// Takes out what spends a coin that is `taken` or comes from a transaction that is `gone`, and all
-/// that depends on it. Parents are first in `aside`.
+/// that depends on it. Of two in `aside` that spend the same coin the first one stays. Parents are
+/// first.
 fn drop_rivals(
     aside: &mut Vec<Aside>,
     mut gone: HashSet<Hash32>,
     taken: impl Fn(&OutPoint) -> bool,
 ) {
+    let mut spent = HashSet::new();
     aside.retain(|Aside { payment, .. }| {
         let mut spends = payment.spends.iter();
-        let goes = spends.any(|coin| gone.contains(&coin.txid) || taken(coin));
+        let goes =
+            spends.any(|coin| gone.contains(&coin.txid) || taken(coin) || spent.contains(coin));
         if goes {
             gone.insert(payment.txid);
+        } else {
+            spent.extend(payment.spends.iter().copied());
         }
         !goes
     });

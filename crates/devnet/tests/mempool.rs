@@ -519,6 +519,33 @@ fn no_page_leaves_out_what_waits() {
     assert_eq!(left_out.count(), 0);
 }
 
+/// Brings `node` to 730 blocks and four more, after which a row of 11 payments waits again, the last
+/// three aside. The last one also spends the second coin. `other` gets the blocks and no payment.
+/// Returns the 730 blocks, their coins and the row.
+fn with_three_aside(
+    node: &TestNode,
+    name: &str,
+    other: &TestNode,
+) -> (Vec<Vec<u8>>, Vec<Coin>, Vec<Transaction>) {
+    let blocks = node.grow(&owner(), 730);
+    let first = rivals(&format!("{name}-first"), &blocks, 4);
+    let coin = coins(&blocks);
+    let mut row = chain_of(coin[0], 10);
+    row.push(spend(&[created(&row[9])[0], coin[1]], 100_000, 1, SOUND));
+    for part in row.chunks(4) {
+        for tx in part {
+            assert!(node.send(tx));
+        }
+        confirm(node);
+    }
+    take_over(node, &first);
+    assert_eq!(listed(node), texts(&row));
+    for block in blocks.iter().chain(&first) {
+        assert_eq!(other.submit(block), "active");
+    }
+    (blocks, coin, row)
+}
+
 /// Another reorganization while three payments are aside, and then a block with their parents only.
 #[test]
 fn what_is_aside_survives_another_reorganization() {
@@ -556,30 +583,35 @@ fn what_is_aside_survives_another_reorganization() {
 #[test]
 fn a_payment_from_a_lost_block_beats_one_aside() {
     let [mut node, other] = ["beats", "beats-other"].map(TestNode::new);
-    let blocks = node.grow(&owner(), 730);
-    let first = rivals("beats-first", &blocks, 4);
+    let (blocks, coin, chain) = with_three_aside(&node, "beats", &other);
     let second = rivals("beats-second", &blocks[..729], 7);
-    let coin = coins(&blocks);
-    let mut chain = chain_of(coin[0], 10);
-    let last = spend(&[created(&chain[9])[0], coin[1]], 100_000, 1, SOUND);
-    chain.push(last);
-    for part in chain.chunks(4) {
-        for tx in part {
-            assert!(node.send(tx));
-        }
-        confirm(&node);
-    }
-    take_over(&node, &first);
-    assert_eq!(listed(&node), texts(&chain));
-    for block in blocks.iter().chain(&first) {
-        assert_eq!(other.submit(block), "active");
-    }
     let rival = spend(&[coin[1]], FEE, 1, SOUND);
     assert!(other.send(&rival));
     assert_eq!(node.submit(&confirm(&other)), "active");
     assert_eq!(listed(&node), texts(&chain));
     take_over(&node, &second);
     let expected = [&[rival][..], &chain[..10]].concat();
+    for _ in 0..2 {
+        assert_eq!(listed(&node), texts(&expected));
+        node = node.restart(quick_rules(), |_| {});
+    }
+}
+
+/// The same if the payment from the lost block has to wait aside too, because its parent is back.
+#[test]
+fn of_two_aside_the_one_from_a_lost_block_stays() {
+    let [mut node, other] = ["both", "both-other"].map(TestNode::new);
+    let (blocks, coin, chain) = with_three_aside(&node, "both", &other);
+    let second = rivals("both-second", &blocks[..729], 8);
+    let parent = spend(&[coin[2]], FEE, 1, SOUND);
+    let rival = spend(&[created(&parent)[0], coin[1], coin[3]], 100_000, 1, SOUND);
+    for tx in [&parent, &rival] {
+        assert!(other.send(tx));
+        assert_eq!(node.submit(&confirm(&other)), "active");
+    }
+    assert_eq!(listed(&node), texts(&chain));
+    take_over(&node, &second);
+    let expected = [&[parent][..], &chain[..8], &[rival], &chain[8..10]].concat();
     for _ in 0..2 {
         assert_eq!(listed(&node), texts(&expected));
         node = node.restart(quick_rules(), |_| {});
@@ -809,17 +841,25 @@ fn what_was_replaced_stays_replaced() {
 }
 
 /// When the file cannot grow any more, the node goes on without it, and writes it anew with the
-/// next block. The test runs itself again in a process that may only write files of 1 or 2 MiB.
-#[cfg(unix)]
+/// next block. The test runs itself again in a process that may only write files of 1 or 2 MiB, and
+/// where standard error is a full disk too.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_full_disk_does_not_end_the_file() {
     const CHILD: &str = "PQR_TEST_SMALL_FILES";
     if std::env::var_os(CHILD).is_none() {
         // The limit counts in 512 or 1,024 bytes. Without the signal, a write fails with an error.
         let run = std::process::Command::new("sh")
-            .args(["-c", "trap '' XFSZ; ulimit -f 2048; exec \"$0\" \"$@\""])
+            .args([
+                "-c",
+                "trap '' XFSZ; ulimit -f 2048; exec \"$0\" \"$@\" 2>/dev/full",
+            ])
             .arg(std::env::current_exe().unwrap())
-            .args(["--exact", "a_full_disk_does_not_end_the_file"])
+            .args([
+                "--exact",
+                "--nocapture",
+                "a_full_disk_does_not_end_the_file",
+            ])
             .env(CHILD, "1")
             .output()
             .unwrap();
@@ -832,29 +872,33 @@ fn a_full_disk_does_not_end_the_file() {
     let next = rivals("full-disk-next", &blocks, 1);
     let coin = coins(&blocks);
     let size = |node: &TestNode| std::fs::metadata(node.file()).unwrap().len();
-    let paying = |fee: u64| spend(&[coin[0]], fee * FEE, 1, SOUND);
-    let record = 16 + paying(1).encode().len() as u64;
-    let mut fee = 0;
+    let record = |tx: &Transaction| 16 + tx.encode().len() as u64;
     // One payment is replaced again and again, until a record does not fit.
-    let limit = loop {
+    let paying = |fee: u64| spend(&coin[3..6], fee * 30_000, 1, SOUND);
+    let large = record(&paying(1));
+    let mut fee = 0;
+    let full = loop {
         fee += 1;
         let before = size(&node);
         assert!(node.send(&paying(fee)));
-        if size(&node) < before + record {
-            break size(&node);
+        if size(&node) < before + large {
+            break before;
         }
-        assert!(fee < 500, "no write failed");
+        assert!(fee < 200, "no write failed");
     };
-    // The test has to see half a record.
-    assert_ne!((limit - 8) % record, 0);
+    // There is room for a smaller one, which must not go behind half a record.
+    assert_eq!(size(&node), full);
     let other = spend(&[coin[1]], FEE, 1, SOUND);
-    assert!(node.send(&paying(fee + 1)) && node.send(&other));
+    let small = record(&other);
+    assert!(node.send(&other));
+    assert_eq!(size(&node), full + small);
+    assert!(node.send(&paying(fee + 1)));
     assert_eq!(node.submit(&next[0]), "active");
     let more = spend(&[coin[2]], FEE, 1, SOUND);
     assert_eq!(pending(&node), 2);
-    assert_eq!(size(&node), 8 + 2 * record);
+    assert_eq!(size(&node), 8 + small + large);
     assert!(node.send(&more));
-    let expected = texts(&[paying(fee + 1), other, more]);
+    let expected = texts(&[other, paying(fee + 1), more]);
     assert_eq!(listed(&node), expected);
     node = node.restart(quick_rules(), |_| {});
     assert_eq!(listed(&node), expected);
