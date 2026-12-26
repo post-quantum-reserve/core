@@ -1,9 +1,9 @@
 # Constitution — Non-Negotiable Values & Constraints
 
-**Status:** Active (Phase 0 — Architecture Open via RFCs)  
+**Status:** In force. Until Mainnet launches, changes need the maintainer's explicit approval. At launch this document is frozen with the rules (§1.7).  
 **Purpose:** Build a clean-slate, **post-quantum, AI-safe, censorship-resistant decentralized Store of Value**. Each generation should be able to verify the money it inherits and choose whom, if anyone, to trust with it.
 
-Everything outside this document (consensus topology, PoW algorithm, signature scheme, privacy model, serialization format, and pre-mainnet launch mechanics) is intentionally **open for cryptographers and their agent swarms to design and Red-Team** through [`rfcs/`](./rfcs/README.md).
+Before launch, the design outside this document stays open to review, research and red-teaming through [`rfcs/`](./rfcs/README.md). The testnet's rules for blocks, proof of work, difficulty, signatures, transactions and emission are written down in the [wave 2 specification](./rfcs/specs/wave2-tier1-consensus.md). Its §7 and [`ARCHITECTURE.md`](./ARCHITECTURE.md) §5 list what must still be settled before launch. Until then a rule can change when a proof, test, measurement or review gives good reason. At launch the rules freeze under §1.7.
 
 ---
 
@@ -21,7 +21,7 @@ Everything outside this document (consensus topology, PoW algorithm, signature s
 
 ## 2. Cryptographic & Security Invariants
 
-1. **Quantum-Safe Foundations:** Zero elliptic curves or discrete-log assumptions vulnerable to Shor's algorithm. All consensus, signature, and proof primitives must be post-quantum secure (strongly preferring conservative, hash-based or minimal-assumption constructions).
+1. **Quantum-Safe Foundations:** Zero elliptic curves or discrete-log assumptions vulnerable to Shor's algorithm. All consensus, signature, and proof primitives must be post-quantum secure (strongly preferring conservative, hash-based or minimal-assumption constructions). Every signature that Layer 1 accepts as authority to spend must be hash-based: its security must rest on hash functions alone, not on lattices or any other algebraic assumption. This rule covers what Layer 1 accepts. It does not limit how holders store, share or obtain their keys.
 2. **AI-Safe Security Model:**
    - Consensus security must resist both **AI-hyperscaler hardware dominance** (evaluating miner skin-in-the-game under [`RFC-002`](./rfcs/002-proof-of-work.md)) and **AI-driven governance/Sybil capture**. No Layer 1 consensus rule may depend on, or create, a governance or identity-eligibility oracle.
    - Security claims must be backed by **machine-checked formal proofs** or **executable fuzz/property tests**, never prose assurances. Each claim made or revised after this requirement was adopted (the commit that added it to this file) must identify its assumptions, the property checked and the version of the specification or implementation covered. Tests must not be presented as proofs. A proof about a model extends to an implementation only where the relevant correspondence has also been proved.
@@ -32,5 +32,5 @@ Everything outside this document (consensus topology, PoW algorithm, signature s
 ## 3. Engineering & Verification Invariants
 
 1. **Permissive Licenses Only (Gate G0):** All code and dependencies must comply with [`deny.toml`](./deny.toml) (`MIT`, `Apache-2.0`, `ISC`, `BSD-2-Clause`, `BSD-3-Clause`, `Zlib`, `Unicode-3.0`). Any pattern inspired by copyleft work must be clean-room re-implemented from behavioral specs.
-2. **Formal Verification in Lean 4 (Gate G2):** Core monetary and consensus invariants are formalized in isolated Lean 4 packages under `lean/`. Every verified theorem must compile with **zero `sorry` / `sorryAx`**, **zero custom `axiom` declarations**, and transitive axioms strictly within `{propext, Classical.choice, Quot.sound}`.
-3. **Spec-Lock Separation (Gate G1):** Theorem statements (`*Spec.lean`) are reviewed and locked by human domain experts; agents and contributors supply proofs in `*Proofs.lean` without weakening specifications.
+2. **Formal Verification in Lean 4 (Gate G2):** Core monetary and consensus invariants are formalized in isolated Lean 4 packages under `lean/`. Every verified theorem must compile with **zero `sorry` / `sorryAx`**, **zero custom `axiom` declarations**, and transitive axioms strictly within `{propext, Classical.choice, Quot.sound}`. Before Mainnet launches, the Rust code that checks blocks against the consensus rules must also be proved to match the locked Lean statements, for every input that meets the stated conditions. Tests do not replace this proof. [`ARCHITECTURE.md`](./ARCHITECTURE.md) §8 lists the functions covered, the assumptions, and what stays outside the proof, such as cryptographic primitives, storage, networking and the compiler. If a function resists proof, launch waits unless the maintainer records an exception there by name.
+3. **Spec-Lock Separation (Gate G1):** Theorem statements (`*Spec.lean`) are locked. Adding, changing or removing one requires independent review under the project's published review rules and the recorded approval of a human maintainer. Reviewers may be AI models. Reviews by AI must be labelled as such, and neither they nor the maintainer's approval may be presented as a check by a human domain expert. Agents and contributors supply proofs in `*Proofs.lean` without weakening specifications.
