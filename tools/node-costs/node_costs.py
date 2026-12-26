@@ -1618,7 +1618,7 @@ def render_text_report(report: dict[str, Any]) -> str:
     coin_tag = assump["coin_value_bytes"]["source"]
 
     lines: list[str] = []
-    lines.append("# Full-Node Resource Calculator (`post-quantum-reserve/core`)")
+    lines.append("# Full-Node Resource Calculator (`continuon-org/core`)")
     lines.append("")
     lines.append("Provenance tags: `[computed]` from `wave2-tier1-consensus.md` / `crates/node/src`,")
     lines.append("`[measured]` on local machine benchmarks, `[assumed]` scenario / P2P inputs.")

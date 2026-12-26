@@ -5,9 +5,15 @@
 work_harness::count_allocations!();
 
 use core_types::codec::tag;
-use node::p2p::budget::Ledger;
+use node::p2p::budget::{Budgets, Ledger};
+use node::p2p::finder::Now;
 use node::p2p::message::{decoded_bytes_bound, Kind, Message};
+use node::p2p::peers::PeerId;
+use node::p2p::relay::{NewPeer, Relay, MAX_KNOWN, MAX_OFFERS};
 use node::p2p::storage::check_body;
+use node::pool::{Pool, MEMORY};
+use std::net::{IpAddr, Ipv4Addr};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use work_harness::peak_memory;
 
@@ -224,6 +230,51 @@ fn remembered_addresses() {
     });
     println!("{:.1} MiB", bytes as f64 / f64::from(1 << 20));
     assert!(bytes <= 15 << 20, "{bytes}");
+}
+
+/// What the relay of payments remembers for 123 peers that all announce as many as they can (C15),
+/// while as many are waiting to be announced to them (C17). IDs in ascending order leave the most
+/// empty space in the tree, and a peer can choose them.
+#[test]
+fn lists_of_the_relay() {
+    let id = |n: u64| {
+        let mut id = [0; 32];
+        id[..8].copy_from_slice(&n.to_be_bytes());
+        id
+    };
+    let now = Now {
+        unix: 0,
+        mono: Duration::from_secs(1_000),
+    };
+    let pool = Pool::new(MEMORY);
+    let (held, _relay) = peak_memory(|| {
+        let mut relay = Relay::new(hash, [1; 32], now);
+        relay.set_ready(true, &pool, now);
+        for n in 0..123u64 {
+            let new = NewPeer {
+                id: PeerId(n),
+                outbound: n < 11,
+                ip: IpAddr::V4(Ipv4Addr::new(20, n as u8, 0, 1)),
+                takes: true,
+                gives: true,
+                is_temporary: false,
+                budgets: Arc::new(Mutex::new(Budgets::new(now.mono))),
+            };
+            relay.connected(new, now);
+        }
+        let mut next = 0;
+        for n in 0..123 {
+            for _ in 0..=MAX_KNOWN / MAX_OFFERS {
+                let ids: Vec<_> = (next..next + MAX_OFFERS as u64).map(id).collect();
+                next += MAX_OFFERS as u64;
+                relay.announced(PeerId(n), &ids, &pool, now);
+            }
+        }
+        (next..next + MAX_KNOWN as u64).for_each(|n| relay.accepted(&id(n), &id(n)));
+        relay
+    });
+    println!("{held} bytes");
+    assert!(held < 66 << 20, "{held}");
 }
 
 #[test]

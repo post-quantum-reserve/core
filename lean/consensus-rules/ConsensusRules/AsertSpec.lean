@@ -216,6 +216,19 @@ def ExpectedNBitsCanonicalFor (target : Nat → Nat → Nat → Nat → Nat) : P
 honest header can always pass wire decode. -/
 def ExpectedNBitsCanonicalStmt : Prop := ExpectedNBitsCanonicalFor expectedTarget
 
+/-- `rule genesisNBits genesisTs parentTs h n` accepts exactly one `n_bits` per
+height `h ≥ 1`, the compressed ASERT target, and nothing at height 0. The
+schedule is written out here instead of as `expectedTarget`, so that a change to
+`expectedTarget`, such as a dropped genesis timestamp, breaks the proof. -/
+def NBitsValidFor (rule : Nat → Nat → Nat → Nat → Nat → Bool) : Prop :=
+  ∀ genesisNBits genesisTs parentTs h n,
+    rule genesisNBits genesisTs parentTs h n = true ↔
+      1 ≤ h ∧ n = compress (asertNextTarget (expand genesisNBits) (h - 1)
+        ((parentTs : Int) - (genesisTs : Int)))
+
+/-- The §3.3 header rule accepts the required `n_bits` and no other. -/
+def NBitsValidStmt : Prop := NBitsValidFor nBitsValid
+
 /-- `next anchor heightDelta timeDelta` always lies in `[1, 2²⁵²]`. -/
 def AsertRangeFor (next : Nat → Nat → Int → Nat) : Prop :=
   ∀ anchor heightDelta timeDelta,
@@ -287,5 +300,31 @@ def NoSevenEqualTimestampsFor (valid : List Nat → Bool) : Prop :=
 /-- No valid history has seven consecutive equal timestamps (spec: "up to 6
 consecutive blocks may share one second"). -/
 def NoSevenEqualTimestampsStmt : Prop := NoSevenEqualTimestampsFor timestampsValid
+
+/-- `valid` accepts exactly the non-empty histories with a genesis timestamp at
+or below `2⁴⁰` (§3.1), where each later timestamp is at least its parent's, above
+the median of the last `min(i, 11)` and at or below `2⁴⁰` (§3.2 rules 1 to 3). The
+numbers and the median index are written out, so a wrong constant or a wrong
+`mtp11` in the definitions makes this false. -/
+def TimestampsIffFor (valid : List Nat → Bool) : Prop :=
+  ∀ ts, valid ts = true ↔
+    ts ≠ [] ∧ ts.getD 0 0 ≤ 1099511627776 ∧
+      ∀ i, 1 ≤ i → i < ts.length →
+        ts.getD (i - 1) 0 ≤ ts.getD i 0 ∧
+          ts.getD (i - min i 11 + min i 11 / 2) 0 < ts.getD i 0 ∧
+            ts.getD i 0 ≤ 1099511627776
+
+/-- The history check is exactly the §3.1 and §3.2 rules. -/
+def TimestampsIffStmt : Prop := TimestampsIffFor timestampsValid
+
+/-- `template ts localClock` is at least the local clock, and no valid timestamp
+at or after the local clock is smaller. -/
+def TemplateTimestampLeastFor (template : List Nat → Nat → Nat) : Prop :=
+  ∀ ts localClock, localClock ≤ template ts localClock ∧
+    ∀ t, localClock ≤ t → timestampValid ts t = true → template ts localClock ≤ t
+
+/-- The miner template timestamp is the least valid one at or after the local
+clock (with `TemplateTimestampValidStmt`, whenever one exists). -/
+def TemplateTimestampLeastStmt : Prop := TemplateTimestampLeastFor templateTimestamp
 
 end ConsensusRules

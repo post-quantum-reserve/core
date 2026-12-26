@@ -2,7 +2,7 @@
 
 - **Status:** Draft for Testnet v0 ([#86](https://github.com/post-quantum-reserve/core/issues/86) slice N3, [#96](https://github.com/post-quantum-reserve/core/issues/96), items T1 and T9 to T11 of the [testnet work list](./roadmap.md#testnet-work-list)). Pre-launch: no coin exists yet.
 - **Scope:** how a miner, a wallet or a shop on the same computer talks to a node. None of this is a consensus rule. Nodes talk to each other in another way, the [peer protocol](./p2p-wire.md).
-- **Code:** [`crates/node-rpc`](../crates/node-rpc) is the interface. [`crates/devnet`](../crates/devnet) is a node of the local test network (program `pqr-devnet`). It checks blocks with the node's own rules, which are not admitted yet ([`ARCHITECTURE.md`](../ARCHITECTURE.md) §8), so it is for tests only.
+- **Code:** [`crates/node-rpc`](../crates/node-rpc) is the interface. [`crates/devnet`](../crates/devnet) is a node of the local test network without connections (program `pqr-devnet`), and [`crates/node-cli`](../crates/node-cli) is one that [talks to others](./running-a-node.md) (program `pqr-node`). They check blocks with the node's own rules, which are not admitted yet ([`ARCHITECTURE.md`](../ARCHITECTURE.md) §8), so it is for tests only.
 
 ## 1. Requests
 
@@ -55,7 +55,7 @@ Gives the network, the genesis ID, and the constants that this node's rules real
 
 Gives `genesis_id`, `height`, `tip` (a block ID), the tip's `timestamp` and `n_bits`, `chain_work`, and `pending_transactions`, the number of transactions that wait for a block.
 
-### `getblocktemplate {locking_digest}`
+### `getblocktemplate {locking_digest, coinbase_weight}`
 
 Gives the next block, ready except for its proof of work, with one coinbase output to `locking_digest`:
 
@@ -70,6 +70,12 @@ Gives the next block, ready except for its proof of work, with one coinbase outp
 A miner tries nonces until the header's `pow_hash` ([Wave 2 §2.2](../rfcs/specs/wave2-tier1-consensus.md#22-identity-and-pow)), read with the highest byte first, is not above `target`. The header is the first 144 bytes of the block. Then it sends the block to `submitblock`. It should ask for a new template every few seconds, because the time, the transactions or the parent may have changed.
 
 **Every template has passed the full check of a block, except proof of work, before a miner sees it** (item T1). The node takes the waiting transactions that [pay most](./mempool.md#3-the-order). Each was checked with the same rules when it came. If the check of the whole block still refuses, one of the two is wrong. The node then gives out a block without transactions at once, because mining must go on. At the next call it [finds the transaction to blame](./mempool.md#6-checks), drops it and gives out a block with those before it.
+
+A program that pays several miners at once, such as [`pqr-pool`](./mining-pool.md), puts its own coinbase into the template. It passes the weight of that coinbase as `coinbase_weight`, so that the node leaves room for it: 512 for each output, and the bytes around them. The value is optional and at most 524,488, which is enough for 1,024 outputs. Afterwards both roots in the header must be computed again, and the result passes `checktemplate` before anybody mines on it.
+
+### `checktemplate {block}`
+
+Gives `valid`: whether the block could follow the tip, by every rule except proof of work. It does not look at the clock, so `submitblock` can still answer `too_early`. It stores nothing. `false` does not say why. A block whose parent is not the tip any more is `false` too.
 
 ### `submitblock {block}`
 
@@ -87,7 +93,7 @@ Adds a signed transaction to the ones that wait for a block and gives its `txid`
 
 The node keeps 256 MiB of transactions, mines those first that pay most, and refuses with code `-32002` what its [policy](./mempool.md) does not keep. If the fee is too low, the message names the least one that is enough. A payment that spends a coin of a waiting one replaces it if it [pays enough more](./mempool.md#4-raising-a-fee). Two things follow for wallets:
 
-- A waiting payment is lost when the node stops, when better ones push it out, or after 14 days. One in a block that another chain replaces waits again, unless more than 30 blocks are replaced. A wallet should keep its payments and send them again until they are deep enough.
+- A waiting payment is lost when better ones push it out, or after 14 days. One in a block that another chain replaces waits again, unless more than 30 blocks are replaced. A wallet should keep its payments and send them again until they are deep enough.
 - A payment that is already in a block of the active chain is refused like one whose coins are gone (`-32002`, "it is not valid in the next block"). Look for its `txid` in the blocks. If it is in none, it can still go through later, because a signed payment never expires. A new payment must then spend all of its coins, or both can go through. The test wallet does this with [`send --instead-of`](./wallet-format.md).
 
 ### `getpending {after}`
@@ -98,7 +104,7 @@ One answer holds about 2 MB. If there are more, `next` is a number, and passing 
 
 ### `getfeerate {blocks}`
 
-Gives `rate`, the least that a payment with one input and two outputs has to pay to be mined within this many blocks, in atoms for 1,000 units of weight. It assumes that nothing better comes and that all miners have the same transactions, so it is no promise. A heavier payment can come later. If the waiting transactions leave room, it is the lowest rate that the node accepts.
+Gives `rate`, the least that a payment with one input and two outputs has to pay to be mined within this many blocks, in atoms for 1,000 units of weight. It assumes that nothing better comes and that all miners have the same transactions, so it is no promise. A heavier payment can come later. If the waiting transactions leave room, it is the lowest rate that the node accepts, rounded up to the next step of [`feefilter`](./mempool.md#7-passing-them-on). Other nodes do not hear of a payment below that step.
 
 ### `getblock {height}`
 
@@ -117,6 +123,19 @@ Says how much work protects a payment in this block (item T11):
 The answer is `null` if the block is not in the active chain. The two counts differ when the difficulty has changed: a hundred easy blocks can cost an attacker as much as three of today's. The node gives **no advice** on how much is enough. That depends on the amount, on who the payer is and on what hashing power costs to rent, and the node knows none of these.
 
 Example: at the easiest target, 2^252, a block needs 15 hashes (`floor(2^256 / (2^252 + 1))`). If three blocks of 16 follow, `blocks` is 4 and `work` is 63. `blocks_at_tip_difficulty` is 3, because 63 / 16 is 3.9.
+
+### `getnetworkinfo`
+
+Only `pqr-node` has this method. It says how the node stands with [other nodes](./running-a-node.md):
+
+| Field | Meaning |
+| --- | --- |
+| `listening` | The address that accepts connections, or `null` |
+| `connections` | How many connections there are |
+| `first_sync_done` | Whether the node has looked for the best chain and caught up with it |
+| `synced` | Whether it has caught up with the chains that others have shown it. It stays `true` until more than 16 blocks are missing |
+| `best_header_height` | The height of the best chain by its headers. Its blocks may still be missing |
+| `last_failure` | The last failure of this computer, such as a full disk, or `null` |
 
 ## 4. What a miner should know
 
@@ -147,4 +166,4 @@ The [wallet formats](./wallet-format.md#7-a-wallet-with-a-node) describe the wal
 
 `pqr-devnet rehearse <answer> <directory>` runs the same node on the genesis block of a rehearsed launch. The answer is what the [launch tool](../tools/genesis-beacon/LAUNCH.md#from-the-answer-to-a-node) prints when a launch is ready. The node derives the block itself and stops if it does not have the ID in the answer. Give the wallet that ID.
 
-There is one node, and no connection to others yet. Deleting the directory starts a new chain. `mine` stops after 10,000 blocks and gives up on a block after 100,000 tries, so it is of no use as a real miner. [`AGENTS.md`](../AGENTS.md) §3 item 5 bans longer proof-of-work runs on hosted computers.
+`pqr-devnet` is one node without connections. For several nodes use [`pqr-node`](./running-a-node.md), which has the same interface. Deleting the directory starts a new chain. `mine` stops after 10,000 blocks and gives up on a block after 100,000 tries, so it is of no use as a real miner. [`AGENTS.md`](../AGENTS.md) §3 item 5 bans longer proof-of-work runs on hosted computers.

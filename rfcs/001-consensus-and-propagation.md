@@ -1,8 +1,10 @@
 # RFC-001: Consensus Topology & Block Propagation
 
-- **Status:** Testnet v0 Tier-1 Consensus Baseline Ratified ([`wave2-tier1-consensus.md`](./specs/wave2-tier1-consensus.md) `v5.3`, [`#92`](https://github.com/post-quantum-reserve/core/issues/92)); P2P Transport & Pre-Mainnet Header-MMR Extensions Open
+- **Status:** Testnet v0 Tier-1 Consensus Baseline Ratified ([`wave2-tier1-consensus.md`](./specs/wave2-tier1-consensus.md), [`#92`](https://github.com/post-quantum-reserve/core/issues/92)); P2P Transport Open
 - **Reward Eligibility:** Tier T2 (Benchmarks/Models), Tier T3 (Ratified Extensions), Tier T4 (Executable Red-Team Breaks)
-- **Baseline Anchor:** See [`ARCHITECTURE.md`](../ARCHITECTURE.md) (§3, §5, §6) and [`wave2-tier1-consensus.md`](./specs/wave2-tier1-consensus.md) (`v5.3`, §§1–3, §4.5) for the ratified Testnet v0 consensus baseline; admission into live code still requires [`ARCHITECTURE.md` §8(a)](../ARCHITECTURE.md).
+- **Baseline Anchor:** See [`ARCHITECTURE.md`](../ARCHITECTURE.md) (§3, §5, §6) and [`wave2-tier1-consensus.md`](./specs/wave2-tier1-consensus.md) (§§1–3, §4.5) for the ratified Testnet v0 consensus baseline; admission into live code still requires [`ARCHITECTURE.md` §8(a)](../ARCHITECTURE.md).
+
+> **Explanation, not specification.** This RFC records the problem, the reasons and the open questions. The rules are in the [wave 2 specification](./specs/wave2-tier1-consensus.md) and the locked Lean statements it names. Where this text differs from them, this text is wrong. It is not in the specification manifest (wave 2 §6.1).
 
 ---
 
@@ -10,7 +12,7 @@
 
 An ossified Store of Value L1 cannot rely on post-launch hard forks to fix consensus bugs. We must choose the simplest, most censorship-resistant consensus topology and block-propagation architecture that allows commodity hardware to verify the chain independently.
 
-## Ratified Testnet v0 Tier-1 Consensus Baseline (`wave2` `v5.3` / `#92` — Admission Subject to [`ARCHITECTURE.md` §8](../ARCHITECTURE.md))
+## Ratified Testnet v0 Tier-1 Consensus Baseline (`wave2` / `#92` — Admission Subject to [`ARCHITECTURE.md` §8](../ARCHITECTURE.md))
 
 1. **Linear Nakamoto Heaviest-Work Chain (`T = 120 s`, `W_MAX = B_MAX = 2,097,152`):**
    - BlockDAG topologies and `PoEM` logarithmic fork choice are permanently rejected.
@@ -31,7 +33,6 @@ An ossified Store of Value L1 cannot rely on post-launch hard forks to fix conse
 
 1. **Network Propagation & Censorship Resistance (`#86`):**
    - Zero-EC PQ encrypted P2P transport, `wtxid`-keyed compact-block gossip (`a3_starlink.rs` `70–80 %` fee-spike mempool-overlap simulations), set reconciliation, and eclipse-resistant peer bucketing.
-2. **Optional Pre-Mainnet Header History MMR (`#72`):**
-   - Whether `+32 B` `chain_mmr_root` (`176 B` header, domain tag `0x05` reserved) discharges [`ARCHITECTURE.md` §8(a)](../ARCHITECTURE.md) variable-difficulty FlyClient/ZIP-221 sampling proofs before Mainnet freeze (consensus UTXO state roots are permanently rejected).
+2. **Header History MMR (`#72`): closed.** [Omitted](https://github.com/post-quantum-reserve/core/issues/72#issuecomment-8017617136) by the maintainer on 2026-12-24. The header stays at `144 B`.
 3. **Formal Verification Admission (`ARCHITECTURE.md` §8(a), [`#114`](https://github.com/post-quantum-reserve/core/issues/114)):**
    - Discharge `DomainMerkleSpec.lean` (#56), `CodecSpec.lean` (#87), and the `#114` contextual consensus packages (`AsertSpec.lean`, `ChainSpec.lean`, `SpendSpec.lean`, `WeightSpec.lean`) with standard-axiom Lean 4 proofs and CI Rust ↔ Lean differential vectors.

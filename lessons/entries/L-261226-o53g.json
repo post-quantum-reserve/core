@@ -1,0 +1,13 @@
+{
+  "id": "L-261226-o53g",
+  "date": "2026-12-26",
+  "origin": "#450, #656 and #631 (specification §3.1): three times a phone clock set back dated an Aegis payee, hold or loosening in the past, and each guard on the date left another way",
+  "mistake": "A waiting period was measured from a stored date, and the two clocks that date records (the phone clock and a server's blocks) can both be chosen by someone deceiving the owner.",
+  "rule": "A wait or rolling limit in Aegis ends only once it has also run its full length on the phone's running time, which nobody can set. State::commit marks every new record with that count, so no way of making a record can skip it. Records from before the count wait in full again: the count starts at zero, not at the time since the phone started, and the test for that opens a phone that has been on for weeks. The end shown for a wait comes from the time left on that count, not from the median time past, which is as old as the last sync.",
+  "checks": [
+    "crates/aegis-check/src/timer.rs",
+    "crates/aegis-jni/tests/app_flow.rs",
+    "aegis/android/jni-smoke/promises/Breaks.kt"
+  ],
+  "coverage": "component"
+}

@@ -137,7 +137,7 @@ class LearningTests(unittest.TestCase):
         for body, expected in [("", "failure"), ("Learning: none | Spelling only.", "success"),
                                ("Learning: deferred | Missing issue.", "failure")]:
             gh.body = body
-            result = check_review_passes.evaluate(gh, "post-quantum-reserve/core", 1)
+            result = check_review_passes.evaluate(gh, "continuon-org/core", 1)
             self.assertEqual(result["state"], expected)
             self.assertEqual(bool(result["learning_error"]), expected == "failure")
 
@@ -296,7 +296,7 @@ class CheckReviewPassesCategoryTests(unittest.TestCase):
         spec = "lean/domain-merkle/DomainMerkle/DomainMerkleSpec.lean"
         for path, locked in ((spec, True), (spec.replace("Spec.", "Proofs."), False)):
             with self.subTest(path=path):
-                result = check_review_passes.evaluate(_FakeGitHub([path]), "post-quantum-reserve/core", 1)
+                result = check_review_passes.evaluate(_FakeGitHub([path]), "continuon-org/core", 1)
                 self.assertEqual(result["touches_g1"], locked)
 
     def test_wire_codec_spec_requires_g1_maintainer_review(self) -> None:
@@ -311,18 +311,18 @@ class CheckReviewPassesCategoryTests(unittest.TestCase):
         ):
             with self.subTest(name=name):
                 path = f"lean/wire-codec/{name}"
-                result = check_review_passes.evaluate(_FakeGitHub([path]), "post-quantum-reserve/core", 1)
+                result = check_review_passes.evaluate(_FakeGitHub([path]), "continuon-org/core", 1)
                 self.assertEqual(result["touches_g1"], locked)
 
     def test_public_api_checker_requires_maintainer_pass(self) -> None:
         for path, needed in (("scripts/public_api.py", True), ("scripts/test_public_api.py", False)):
             with self.subTest(path=path):
-                result = check_review_passes.evaluate(_FakeGitHub([path]), "post-quantum-reserve/core", 1)
+                result = check_review_passes.evaluate(_FakeGitHub([path]), "continuon-org/core", 1)
                 self.assertFalse(result["touches_g1"])
                 self.assertEqual(result["needs_maintainer"], needed)
 
     def test_the_script_that_skips_aegis_jobs_requires_maintainer_pass(self) -> None:
-        result = check_review_passes.evaluate(_FakeGitHub(["scripts/aegis_inputs.py"]), "post-quantum-reserve/core", 1)
+        result = check_review_passes.evaluate(_FakeGitHub(["scripts/aegis_inputs.py"]), "continuon-org/core", 1)
         self.assertFalse(result["touches_g1"])
         self.assertTrue(result["in_category"])
         self.assertTrue(result["needs_maintainer"])
@@ -336,7 +336,7 @@ class CheckReviewPassesCategoryTests(unittest.TestCase):
                              ("scripts/test_check_gradle_licences.py", False),
                              ("aegis/android/README.md", False)):
             with self.subTest(path=path):
-                result = check_review_passes.evaluate(_FakeGitHub([path]), "post-quantum-reserve/core", 1)
+                result = check_review_passes.evaluate(_FakeGitHub([path]), "continuon-org/core", 1)
                 self.assertFalse(result["touches_g1"])
                 self.assertEqual(result["in_category"], needed)
                 self.assertEqual(result["needs_maintainer"], needed)
@@ -361,7 +361,7 @@ class CheckReviewPassesCategoryTests(unittest.TestCase):
                              ("aegis/android/network-test/drive.py", True), ("scripts/test_aegis_release_gate.py", False),
                              ("aegis/android/README.md", False)):
             with self.subTest(path=path):
-                result = check_review_passes.evaluate(_FakeGitHub([path]), "post-quantum-reserve/core", 1)
+                result = check_review_passes.evaluate(_FakeGitHub([path]), "continuon-org/core", 1)
                 self.assertFalse(result["touches_g1"])
                 self.assertEqual((result["in_category"], result["needs_maintainer"]), (needed, needed))
         # Every script and list that the workflow's own steps name is covered, and none is stale.
@@ -588,7 +588,7 @@ class CheckReviewPassesCategoryTests(unittest.TestCase):
         ):
             with self.subTest(name=name):
                 path = f"lean/aegis-checker/{name}"
-                result = check_review_passes.evaluate(_FakeGitHub([path]), "post-quantum-reserve/core", 1)
+                result = check_review_passes.evaluate(_FakeGitHub([path]), "continuon-org/core", 1)
                 self.assertEqual(result["touches_g1"], locked)
                 if locked:
                     self.assertTrue(result["in_category"])
@@ -606,7 +606,7 @@ class CheckReviewPassesCategoryTests(unittest.TestCase):
         ):
             with self.subTest(name=name):
                 path = f"lean/consensus-rules/{name}"
-                result = check_review_passes.evaluate(_FakeGitHub([path]), "post-quantum-reserve/core", 1)
+                result = check_review_passes.evaluate(_FakeGitHub([path]), "continuon-org/core", 1)
                 self.assertEqual(result["touches_g1"], locked)
 
     def test_workflow_and_review_checker_lock_the_same_paths(self) -> None:
@@ -662,7 +662,7 @@ class CheckReviewPassesCategoryTests(unittest.TestCase):
         for label, changed_path in newly_covered_cases.items():
             with self.subTest(family=label, path=changed_path):
                 gh = _FakeGitHub([changed_path])
-                result = check_review_passes.evaluate(gh, "post-quantum-reserve/core", 1)
+                result = check_review_passes.evaluate(gh, "continuon-org/core", 1)
                 self.assertTrue(
                     result["in_category"],
                     f"Expected unlabeled PR touching '{changed_path}' to be classified in §1.7 category",
@@ -674,7 +674,7 @@ class CheckReviewPassesCategoryTests(unittest.TestCase):
         for non_cat_path in ("LEDGER.json", "crates/pq-bench/README.md"):
             with self.subTest(path=non_cat_path):
                 gh = _FakeGitHub([non_cat_path])
-                result = check_review_passes.evaluate(gh, "post-quantum-reserve/core", 1)
+                result = check_review_passes.evaluate(gh, "continuon-org/core", 1)
                 self.assertFalse(result["in_category"])
                 self.assertEqual(result["state"], "success")
 

@@ -19,7 +19,7 @@ Choose by what the flaw affects. If you are unsure, report privately.
 | The flaw affects | Report it |
 | --- | --- |
 | Code or specifications that nobody uses with real money yet: the pre-launch Layer 1, simulations, drafts, and Aegis builds not released for real funds | **Publicly.** Open an Issue or PR with your reproducer, tag it for Tier `T4`, and disclose any AI tools used (`Assisted-by:`). |
-| Released software that people use with real money: any Aegis release for real funds and, after launch, the PQR node and wallets | **Privately.** Use [Report a vulnerability](https://github.com/post-quantum-reserve/core/security/advisories/new). |
+| Released software that people use with real money: any Aegis release for real funds and, after launch, the PQR node and wallets | **Privately.** Use [Report a vulnerability](https://github.com/continuon-org/core/security/advisories/new). |
 | An upstream dependency, a signing device or another project | **Privately**, by the same link, so we can coordinate with its maintainers. |
 | A leaked key, password or someone's personal data | **Privately**, by the same link. |
 

@@ -3,7 +3,7 @@ name: lean-rust-formal-parity
 description: Use when writing, editing, or auditing Lean 4 specs, proofs, exported vectors, or Rust consensus crates tied to Lean formalization. Enforces ARCHITECTURE.md section 8 admission rules, G1 Spec-Lock separation, G2 standard-axiom checks, and independent vector parity.
 license: MIT OR Apache-2.0
 metadata:
-  repository: post-quantum-reserve/core
+  repository: continuon-org/core
   version: "1.0"
 ---
 

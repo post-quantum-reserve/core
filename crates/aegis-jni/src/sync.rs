@@ -233,6 +233,7 @@ pub fn sync<L: Link>(
         let stream = Stream { link: &link, out: Vec::new() };
         let mut srv = Electrum::connect(LineTransport::new(stream)).map_err(|e| explain(&e))?;
         let held = store.and_then(|b| ChainSource::decode(b, net, checkpoint, enrollment.clone(), cfg).ok());
+        let reused = held.is_some();
         let mut cs = match held {
             Some(cs) => cs,
             None => ChainSource::init(&mut srv, enrollment.clone(), net, checkpoint, cfg).map_err(|e| explain(&e))?,
@@ -253,21 +254,29 @@ pub fn sync<L: Link>(
             }
         }
         cs.sync(&mut srv, now).map_err(|e| explain(&e))?;
-        let s = cs.snapshot();
-        let origin = ChainOrigin {
-            account: account_tag(&plan.enroll),
-            window: s.window,
+        let encode = |cs: &ChainSource| {
+            let s = cs.snapshot();
+            let origin = ChainOrigin {
+                account: account_tag(&plan.enroll),
+                window: s.window,
+            };
+            let state = s.chain_state(plan.window, Vec::new());
+            let spends = s.spends();
+            // The snapshot's tip is the last header this sync verified.
+            let tip_time = cs.chain().tip().time.into();
+            chain_encode(s, &state, &spends, &origin, tip_time, MAX_SNAPSHOT)
         };
-        let state = s.chain_state(plan.window, Vec::new());
-        let spends = s.spends();
-        // The snapshot's tip is the last header this sync verified.
-        let tip_time = cs.chain().tip().time.into();
         // Before the store is kept, so another server can start without these blocks.
-        let chain = chain_encode(s, &state, &spends, &origin, tip_time, MAX_SNAPSHOT)
-            .ok_or_else(|| explain(&Error::TooMuchData))?;
+        let mut chain = encode(&cs);
+        if chain.is_none() && reused {
+            // An earlier server may have padded the stored transactions.
+            cs.sync_afresh(&mut srv, now).map_err(|e| explain(&e))?;
+            chain = encode(&cs);
+        }
+        let chain = chain.ok_or_else(|| explain(&Error::TooMuchData))?;
         save(&cs)?;
         // As text: parsed again, the snapshot would take many times its size.
-        Ok(format!(r#"{{"chain":{chain},"result":"ok","tip":{}}}"#, s.tip_height))
+        Ok(format!(r#"{{"chain":{chain},"result":"ok","tip":{}}}"#, cs.snapshot().tip_height))
     };
     run().unwrap_or_else(|e| e.to_string())
 }

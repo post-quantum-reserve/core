@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Deterministic repository lint and policy checks for post-quantum-reserve/core (stdlib only)."""
+"""Deterministic repository lint and policy checks for continuon-org/core (stdlib only)."""
 
 from __future__ import annotations
 
@@ -1155,10 +1155,17 @@ def _is_contained_dir(files_root: Path, rel_path_str: str) -> bool:
     return candidate.resolve().is_relative_to(files_root)
 
 
-DISCOVERY_REPO_ORIGIN_PREFIX = "https://github.com/post-quantum-reserve/core/"
-DISCOVERY_RAW_MAIN_PREFIX = "https://raw.githubusercontent.com/post-quantum-reserve/core/main/"
-DISCOVERY_BLOB_MAIN_PREFIX = "https://github.com/post-quantum-reserve/core/blob/main/"
-DISCOVERY_TREE_MAIN_PREFIX = "https://github.com/post-quantum-reserve/core/tree/main/"
+DISCOVERY_REPO_ORIGIN_PREFIX = "https://github.com/continuon-org/core/"
+DISCOVERY_RAW_MAIN_PREFIX = "https://raw.githubusercontent.com/continuon-org/core/main/"
+DISCOVERY_BLOB_MAIN_PREFIX = "https://github.com/continuon-org/core/blob/main/"
+DISCOVERY_TREE_MAIN_PREFIX = "https://github.com/continuon-org/core/tree/main/"
+# The organization was called post-quantum-reserve until 2026-12-26. CI lints a PR with main's copy of
+# this file, so the card can only take the new name once main accepts it. Delete this after that.
+DISCOVERY_OLD_NAME_RE = re.compile(r"^(https://(?:raw\.githubusercontent|github)\.com/)post-quantum-reserve/core/")
+
+
+def _with_current_name(url: object) -> object:
+    return DISCOVERY_OLD_NAME_RE.sub(r"\1continuon-org/core/", url) if isinstance(url, str) else url
 
 
 def has_g2_axioms_exe(lake_text: str) -> bool:
@@ -3349,8 +3356,10 @@ def check_discovery_manifests(files_root: Path) -> list[LintFinding]:
                     )
                 )
 
-        doc_url = card_data.get("documentationUrl")
+        doc_url = _with_current_name(card_data.get("documentationUrl"))
         endpoints = card_data.get("endpoints")
+        if isinstance(endpoints, dict):
+            endpoints = {name: _with_current_name(url) for name, url in endpoints.items()}
         url_checks: list[tuple[str, object]] = [("documentationUrl", doc_url)]
         if not isinstance(endpoints, dict) or not endpoints:
             findings.append(

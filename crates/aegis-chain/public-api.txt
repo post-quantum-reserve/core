@@ -436,6 +436,7 @@ pub fn aegis_chain::wallet::ChainSource::init<S: aegis_chain::source::Source>(&m
 pub fn aegis_chain::wallet::ChainSource::set_window(&mut self, aegis_check::rules::PerChain<u32>) -> core::result::Result<(), aegis_chain::source::Error>
 pub fn aegis_chain::wallet::ChainSource::snapshot(&self) -> &aegis_chain::wallet::Snapshot
 pub fn aegis_chain::wallet::ChainSource::sync<S: aegis_chain::source::Source>(&mut self, &mut S, u64) -> core::result::Result<&aegis_chain::wallet::Snapshot, aegis_chain::source::Error>
+pub fn aegis_chain::wallet::ChainSource::sync_afresh<S: aegis_chain::source::Source>(&mut self, &mut S, u64) -> core::result::Result<&aegis_chain::wallet::Snapshot, aegis_chain::source::Error>
 impl core::clone::Clone for aegis_chain::wallet::ChainSource
 pub fn aegis_chain::wallet::ChainSource::clone(&self) -> Self
 impl core::cmp::Eq for aegis_chain::wallet::ChainSource
@@ -596,6 +597,7 @@ pub fn aegis_chain::wallet::ChainSource::init<S: aegis_chain::source::Source>(&m
 pub fn aegis_chain::wallet::ChainSource::set_window(&mut self, aegis_check::rules::PerChain<u32>) -> core::result::Result<(), aegis_chain::source::Error>
 pub fn aegis_chain::wallet::ChainSource::snapshot(&self) -> &aegis_chain::wallet::Snapshot
 pub fn aegis_chain::wallet::ChainSource::sync<S: aegis_chain::source::Source>(&mut self, &mut S, u64) -> core::result::Result<&aegis_chain::wallet::Snapshot, aegis_chain::source::Error>
+pub fn aegis_chain::wallet::ChainSource::sync_afresh<S: aegis_chain::source::Source>(&mut self, &mut S, u64) -> core::result::Result<&aegis_chain::wallet::Snapshot, aegis_chain::source::Error>
 impl core::clone::Clone for aegis_chain::wallet::ChainSource
 pub fn aegis_chain::wallet::ChainSource::clone(&self) -> Self
 impl core::cmp::Eq for aegis_chain::wallet::ChainSource
@@ -1193,6 +1195,7 @@ pub fn aegis_chain::wallet::ChainSource::init<S: aegis_chain::source::Source>(&m
 pub fn aegis_chain::wallet::ChainSource::set_window(&mut self, aegis_check::rules::PerChain<u32>) -> core::result::Result<(), aegis_chain::source::Error>
 pub fn aegis_chain::wallet::ChainSource::snapshot(&self) -> &aegis_chain::wallet::Snapshot
 pub fn aegis_chain::wallet::ChainSource::sync<S: aegis_chain::source::Source>(&mut self, &mut S, u64) -> core::result::Result<&aegis_chain::wallet::Snapshot, aegis_chain::source::Error>
+pub fn aegis_chain::wallet::ChainSource::sync_afresh<S: aegis_chain::source::Source>(&mut self, &mut S, u64) -> core::result::Result<&aegis_chain::wallet::Snapshot, aegis_chain::source::Error>
 impl core::clone::Clone for aegis_chain::wallet::ChainSource
 pub fn aegis_chain::wallet::ChainSource::clone(&self) -> Self
 impl core::cmp::Eq for aegis_chain::wallet::ChainSource
@@ -1353,6 +1356,7 @@ pub fn aegis_chain::wallet::ChainSource::init<S: aegis_chain::source::Source>(&m
 pub fn aegis_chain::wallet::ChainSource::set_window(&mut self, aegis_check::rules::PerChain<u32>) -> core::result::Result<(), aegis_chain::source::Error>
 pub fn aegis_chain::wallet::ChainSource::snapshot(&self) -> &aegis_chain::wallet::Snapshot
 pub fn aegis_chain::wallet::ChainSource::sync<S: aegis_chain::source::Source>(&mut self, &mut S, u64) -> core::result::Result<&aegis_chain::wallet::Snapshot, aegis_chain::source::Error>
+pub fn aegis_chain::wallet::ChainSource::sync_afresh<S: aegis_chain::source::Source>(&mut self, &mut S, u64) -> core::result::Result<&aegis_chain::wallet::Snapshot, aegis_chain::source::Error>
 impl core::clone::Clone for aegis_chain::wallet::ChainSource
 pub fn aegis_chain::wallet::ChainSource::clone(&self) -> Self
 impl core::cmp::Eq for aegis_chain::wallet::ChainSource
@@ -1933,6 +1937,7 @@ pub fn aegis_chain::wallet::ChainSource::init<S: aegis_chain::source::Source>(&m
 pub fn aegis_chain::wallet::ChainSource::set_window(&mut self, aegis_check::rules::PerChain<u32>) -> core::result::Result<(), aegis_chain::source::Error>
 pub fn aegis_chain::wallet::ChainSource::snapshot(&self) -> &aegis_chain::wallet::Snapshot
 pub fn aegis_chain::wallet::ChainSource::sync<S: aegis_chain::source::Source>(&mut self, &mut S, u64) -> core::result::Result<&aegis_chain::wallet::Snapshot, aegis_chain::source::Error>
+pub fn aegis_chain::wallet::ChainSource::sync_afresh<S: aegis_chain::source::Source>(&mut self, &mut S, u64) -> core::result::Result<&aegis_chain::wallet::Snapshot, aegis_chain::source::Error>
 impl core::clone::Clone for aegis_chain::wallet::ChainSource
 pub fn aegis_chain::wallet::ChainSource::clone(&self) -> Self
 impl core::cmp::Eq for aegis_chain::wallet::ChainSource
@@ -2093,6 +2098,7 @@ pub fn aegis_chain::wallet::ChainSource::init<S: aegis_chain::source::Source>(&m
 pub fn aegis_chain::wallet::ChainSource::set_window(&mut self, aegis_check::rules::PerChain<u32>) -> core::result::Result<(), aegis_chain::source::Error>
 pub fn aegis_chain::wallet::ChainSource::snapshot(&self) -> &aegis_chain::wallet::Snapshot
 pub fn aegis_chain::wallet::ChainSource::sync<S: aegis_chain::source::Source>(&mut self, &mut S, u64) -> core::result::Result<&aegis_chain::wallet::Snapshot, aegis_chain::source::Error>
+pub fn aegis_chain::wallet::ChainSource::sync_afresh<S: aegis_chain::source::Source>(&mut self, &mut S, u64) -> core::result::Result<&aegis_chain::wallet::Snapshot, aegis_chain::source::Error>
 impl core::clone::Clone for aegis_chain::wallet::ChainSource
 pub fn aegis_chain::wallet::ChainSource::clone(&self) -> Self
 impl core::cmp::Eq for aegis_chain::wallet::ChainSource

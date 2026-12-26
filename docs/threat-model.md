@@ -1,4 +1,4 @@
-# Threat Model — post-quantum-reserve/core
+# Threat Model — continuon-org/core
 
 - **Status:** Phase 0 (pre-mainnet, no live funds at risk; Testnet v0 sprint).
 - **Purpose:** Concise, repository-grounded threat model and security review guidance for automated scanners (including Codex Security Review) and human/agent reviewers.

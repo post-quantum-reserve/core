@@ -11,7 +11,7 @@ use aegis_check::rules::{Chain, OutPoint, PerChain, TxOut};
 use aegis_check::state::Method;
 use aegis_check::tx::{self, Tx, TxIn};
 use aegis_jni::app::{address_script, parse_descriptor, parse_setting, App, Sink};
-use aegis_jni::codec::{config_decode, hex, ledger_decode, txid_display, unhex};
+use aegis_jni::codec::{config_decode, hex, ledger_decode, ledger_timer, txid_display, unhex};
 use aegis_check::address::Network;
 use serde_json::{json, Value};
 
@@ -1152,6 +1152,64 @@ fn an_owner_address_past_the_window_is_refused_as_a_payee() {
     assert!(app.state.payees.iter().all(|p| p.name != "Me"));
 }
 
+/// #559: an own address beyond the window in force is refused too, up to the
+/// widest window that can be set (1,000 past the highest used index), on both
+/// chains and for a new address of an existing payee.
+#[test]
+fn an_owner_address_a_later_window_would_reach_is_refused_as_a_payee() {
+    let (mut app, _) = enrolled();
+    let used = PerChain { external: Some(3), internal: None };
+    let e = parse_descriptor(DESCRIPTOR, Network::Mainnet).unwrap();
+    let own = |c: Chain, i: u32| aegis_check::address::address(Network::Mainnet, &e.derive(c, i).unwrap().script).unwrap();
+    let mut add = |name: &str, addr: &str| app.add_payee(&mut Mem::authed(), name, addr, Method::Scanned, DAY, NOW, NOW - 3600, used);
+    for (c, i) in [(Chain::External, 24), (Chain::External, 1003), (Chain::Internal, 20), (Chain::Internal, 999)] {
+        for name in ["Me", "Alice"] {
+            let r = add(name, &own(c, i));
+            assert_eq!(r["error"], "OwnScript", "{c:?} {i}: {r}");
+        }
+    }
+    // The limit §4.2 states: one past it is not recognised.
+    assert_eq!(add("Far receive", &own(Chain::External, 1004))["result"], "ok");
+    assert_eq!(add("Far change", &own(Chain::Internal, 1000))["result"], "ok");
+}
+
+/// #559: a payee that turns out to be the owner's own address (recorded by an
+/// older version, or beyond what the phone could check then) stops every
+/// check and Confirm until it is removed. It used to MATCH as a payment to
+/// somebody else.
+#[test]
+fn a_payee_that_became_an_owner_address_stops_payments_until_removed() {
+    let (mut app, mut m) = enrolled();
+    let own = parse_descriptor(DESCRIPTOR, Network::Mainnet).unwrap().derive(Chain::External, 24).unwrap().script;
+    let mut me = app.state.payees[0].clone();
+    me.name = "Me".into();
+    // As the second address: every one counts, not only the first.
+    me.addresses[0].script = [&[0x00, 0x14][..], &[9; 20]].concat();
+    me.addresses.push(me.addresses[0].clone());
+    me.addresses[1].script = own.clone();
+    app.state.payees.push(me);
+    let (psbt, _) = wallet_psbt(&hex(&own), 50_000, 159);
+    let (alice, _) = wallet_psbt(ALICE_SCRIPT, 50_000, 160);
+    // Not yet derived: the phone cannot know.
+    assert_eq!(app.check(&alice, &chain(NOW), NOW, None)["decision"], "MATCH");
+    // A payment to 0/4 moves the bound to 24.
+    let mut later = chain(NOW);
+    later.highest_used.external = Some(4);
+    for p in [&psbt, &alice] {
+        let v = app.check(p, &later, NOW, None);
+        assert_eq!(v["decision"], "HOLD", "{v}");
+        assert!(v["findings"][0].as_str().unwrap().contains("\u{201c}Me\u{201d}"), "{v}");
+        let c = app.confirm(&mut m, p, &later, NOW, None);
+        assert_ne!(c["result"], "show", "{c}");
+        assert!(app.state.approvals.is_empty());
+    }
+    assert_eq!(app.remove_payee(&mut m, "Me", NOW)["result"], "ok");
+    assert_eq!(app.check(&alice, &later, NOW, None)["decision"], "MATCH");
+    // With the payee gone it is shown as what it is: a transfer to the owner.
+    let v = app.check(&psbt, &later, NOW, None);
+    assert_eq!(v["outputs"][0]["role"], "self", "{v}");
+}
+
 /// DeepSeek on 4ff72d5: an imported snapshot's spends are committed to the
 /// ledger at import, so restoring an older sealed chain copy cannot bring a
 /// replaced payment back.
@@ -2135,8 +2193,16 @@ fn a_key_is_recorded_as_public_only_on_lasting_evidence() {
     assert_eq!(app.observe_chain(&mut m, &invented, NOW)["result"], "ok");
     assert_eq!((app.public_keys.len(), m.writes.len()), (0, writes), "nothing to write");
     assert_eq!(split(&app, &before), (0, 100_000));
-    // The same spend with the address's own key: public for good.
-    let real = history(NOW, &[&funding], &[&spend(&["3000", R0.0])]);
+    // With the address's own key it is still the server's word alone: whoever
+    // has the account's extended public key can write that key.
+    let keyed = history(NOW, &[&funding], &[&spend(&["3000", R0.0])]);
+    assert_eq!(split(&app, &keyed), (60_000, 40_000));
+    assert_eq!(app.observe_chain(&mut m, &keyed, NOW)["result"], "ok");
+    assert_eq!((app.public_keys.len(), m.writes.len()), (0, writes), "nothing to write");
+    // The same spend signed with that key: public for good.
+    let mut signed = spend(&[]);
+    signed.inputs[0].witness = ecdsa::sign(&ecdsa::BIP84_KEY0, &signed, 0, &funding.outputs[0], ecdsa::Scalar::from(7u64));
+    let real = history(NOW, &[&funding], &[&signed]);
     m.fail = true;
     assert_eq!(app.observe_chain(&mut m, &real, NOW)["result"], "error");
     assert!(app.public_keys.is_empty(), "not recorded unless stored");
@@ -2163,7 +2229,7 @@ fn a_key_is_recorded_as_public_only_on_lasting_evidence() {
 }
 
 /// A signed payment that checks out carries its keys, also when no server ever
-/// lists it. A record that cannot be saved does not withhold the payment.
+/// lists it. A record that cannot be saved withholds the payment.
 #[test]
 fn a_checked_signed_payment_makes_its_keys_public() {
     let (mut app, mut m, _, id) = instructed_hold();
@@ -2177,11 +2243,12 @@ fn a_checked_signed_payment_makes_its_keys_public() {
     assert!(app.public_keys.is_empty(), "a refused return proves nothing");
     m.fail = true;
     let r = app.check_signed(&mut m, &id, &signed_return(), None, NOW);
-    assert_eq!((&r["decision"], &r["saved"]), (&Value::from("MATCH"), &Value::from(false)));
-    assert!(r["tx"].is_string() && r["unsaved_note"].is_string() && app.public_keys.is_empty());
+    assert_eq!((&r["decision"], &r["saved"], &r["tampering"]), (&Value::from("HOLD"), &Value::from(false), &Value::from(false)));
+    assert!(!r.to_string().contains(&hex(&signed_return())), "{r}");
+    assert!(r["findings"].as_array().unwrap().len() == 1 && r["advice"].is_string() && app.public_keys.is_empty(), "{r}");
     m.fail = false;
     let r = app.check_signed(&mut m, &id, &signed_return(), None, NOW);
-    assert!(r["saved"] == true && r["unsaved_note"].is_null(), "{r}");
+    assert!(r["decision"] == "MATCH" && r["saved"] == true && r["tx"].is_string(), "{r}");
     let mut app = reopen(&m);
     assert_eq!(app.public_keys, [unhex(R0.1).unwrap(), unhex(R1.1).unwrap()]);
     let v = app.exposure(&c, t);
@@ -2275,15 +2342,43 @@ fn the_public_key_record_is_read_strictly() {
     let (c, _, l) = m.last();
     let c: Value = serde_json::from_slice(c).unwrap();
     let mut l: Value = serde_json::from_slice(l).unwrap();
-    l["public_keys"] = serde_json::json!([R0.1, R1.1]);
+    l["proven_keys"] = serde_json::json!([R0.1, R1.1]);
     assert_eq!(open_docs(&c, &l).unwrap().public_keys, [unhex(R0.1).unwrap(), unhex(R1.1).unwrap()]);
     for bad in [serde_json::json!([R0.1, R0.1]), serde_json::json!(["0g"]), Value::Null] {
-        l["public_keys"] = bad;
+        l["proven_keys"] = bad;
         assert!(open_docs(&c, &l).is_err(), "{l}");
     }
     // A ledger from before the record.
-    l.as_object_mut().unwrap().remove("public_keys");
+    l.as_object_mut().unwrap().remove("proven_keys");
     assert!(open_docs(&c, &l).unwrap().public_keys.is_empty());
+}
+
+/// F-06 of #686: a server could put any own address on the older record,
+/// `public_keys`. It is dropped, and rebuilt from what the chain proves.
+#[test]
+fn a_record_that_a_server_could_have_filled_is_dropped_and_rebuilt() {
+    let (_, m) = enrolled();
+    let (c, _, l) = m.last();
+    let c: Value = serde_json::from_slice(c).unwrap();
+    let mut l: Value = serde_json::from_slice(l).unwrap();
+    l.as_object_mut().unwrap().remove("proven_keys");
+    let e = parse_descriptor(DESCRIPTOR, Network::Mainnet).unwrap();
+    let own: Vec<_> = (0..20).map(|i| e.derive(Chain::External, i).unwrap().script).collect();
+    l["public_keys"] = own.iter().map(|s| hex(s)).collect();
+    let mut app = open_docs(&c, &l).unwrap();
+    // 0/0 was paid and spent from in a block, and 0/1 was paid. The spend is
+    // recorded again, and Receive offers 0/2.
+    let funding = moving(OutPoint { txid: [8; 32], vout: 0 }, vec![], &[(60_000, R0.1)]);
+    let spent = moving(OutPoint { txid: funding.txid(), vout: 0 }, vec![], &[(59_000, ALICE_SCRIPT)]);
+    let chain = history(NOW, &[&funding, &spent], &[]);
+    let mut m = Mem::default();
+    assert_eq!(app.observe_chain(&mut m, &chain, NOW)["result"], "ok");
+    let mut app = reopen(&m);
+    assert_eq!(app.public_keys, [unhex(R0.1).unwrap()]);
+    let r = app.receive(&mut m, Some(&chain), NOW);
+    assert_eq!((&r["result"], &r["index"]), (&Value::from("ok"), &Value::from(2)), "{r}");
+    let written: Value = serde_json::from_slice(&m.last().2).unwrap();
+    assert!(written.get("public_keys").is_none(), "gone for good");
 }
 
 #[test]
@@ -2440,11 +2535,11 @@ fn a_nonce_repeated_from_a_payment_this_phone_checked_is_withheld() {
     let (a, sa, _) = pay_and_sign(&mut app, &mut m, &c, 0, 50_000, [k(5), k(6)], NOW);
     let first = sa.serialize();
 
-    // Nothing is recorded when the write fails, and the result says so.
+    // Nothing is recorded when the write fails, and then nothing is passed on.
     m.fail = true;
     let r = app.check_signed(&mut m, &a, &first, Some(&c), NOW);
     m.fail = false;
-    assert!(r["decision"] == "MATCH" && r["saved"] == false && r["unsaved_note"].as_str().unwrap().contains("nonce"), "{r}");
+    assert!(r["decision"] == "HOLD" && r["saved"] == false && r.get("tx").is_none(), "{r}");
     assert!(app.signed_nonces.is_empty());
 
     for _ in 0..2 {
@@ -3494,4 +3589,303 @@ fn a_shared_change_address_that_is_not_used_explains_nothing() {
     let r = app.redisplay(&mut m, r["txid"].as_str().unwrap(), &chain(NOW), NOW);
     assert_eq!((&r["decision"], &r["shared_change"]), (&json!("REJECT"), &Value::Null), "{r}");
     assert_eq!(r["tampering"], true, "{r}");
+}
+
+// ---------------------------------------------- The phone's running timer (#631)
+
+/// When the clock was set back to: the last honest sync, 26 hours before NOW.
+const BACK: u64 = NOW - 26 * 3600;
+
+/// [`enrolled`] as the app opens it, 40 days after the phone started.
+fn phone() -> (App, Mem) {
+    let (_, mut m) = enrolled();
+    let mut app = started(&m, 0);
+    app.tick(40 * DAY);
+    assert_eq!(app.observe_chain(&mut m, &chain(BACK), BACK)["result"], "ok");
+    (app, m)
+}
+
+/// The app starts again, `uptime` seconds after the phone did.
+fn started(m: &Mem, uptime: u64) -> App {
+    let (c, _, l) = m.last();
+    App::open_at(Some(c), Some(l), uptime).unwrap()
+}
+
+fn setting(s: &str) -> aegis_check::state::Setting {
+    parse_setting(s).unwrap()
+}
+
+/// A waiting payment to Bob, who was added at the same moment.
+fn waiting(app: &mut App, m: &mut Mem, at: u64) -> String {
+    assert_eq!(app.add_payee(m, "Bob", BOB, Method::Scanned, DAY, at, at - 3600, UNUSED)["result"], "ok");
+    let r = app.confirm(m, &wallet_psbt(BOB_SCRIPT, 50_000, 151).0, &chain(at), at, None);
+    assert_eq!(r["result"], "held", "{r}");
+    r["txid"].as_str().unwrap().to_string()
+}
+
+/// The clock set back and a server that hides the newest blocks date a payee
+/// and a hold a day in the past. Both still wait a day on the timer.
+#[test]
+fn a_wait_lasts_a_day_whatever_the_clock_says() {
+    let (mut app, mut m) = phone();
+    let txid = waiting(&mut app, &mut m, BACK);
+    // Ten minutes later the clock and the server are right again.
+    let t = NOW + 600;
+    app.tick(40 * DAY + 600);
+    let s = app.check(&wallet_psbt(BOB_SCRIPT, 40_000, 152).0, &chain(t), t, None);
+    assert_eq!(s["decision"], "WAIT", "{s}");
+    let r = app.release(&mut m, &txid, &chain(t), t);
+    // The timer has 600 s. The chain's median time is an hour behind, which must not show.
+    let end = t + DAY - 600;
+    assert_eq!((&r["result"], &r["release_at"]), (&json!("too_early"), &json!(end)), "{r}");
+    let v = app.view(t, t - 3600);
+    let a = &v["approvals"][0];
+    assert_eq!((&a["release_at"], &a["waited"], &a["left"]), (&json!(end), &json!(600), &json!(DAY - 600)));
+    assert_eq!(v["payees"][1]["addresses"][0]["cooling_until"], end);
+    assert_eq!(v["timer"], "wait");
+    // The last second.
+    let t = NOW + 2 * DAY;
+    app.tick(41 * DAY - 1);
+    assert_eq!(app.release(&mut m, &txid, &chain(t), t)["result"], "too_early");
+    app.tick(41 * DAY);
+    let r = app.release(&mut m, &txid, &chain(t), t);
+    assert_eq!(r["result"], "show", "{r}");
+}
+
+/// The end shown is the real one also when the last sync is old. Switched off
+/// for eight hours, the phone has one hour of the hold behind it after nine.
+#[test]
+fn an_old_sync_does_not_make_the_shown_end_too_early() {
+    let (mut app, mut m) = phone();
+    let id = waiting(&mut app, &mut m, NOW);
+    assert_eq!(app.set_rule(&mut m, setting(r#"{"kind": "fee_cap", "value": 60000}"#), NOW, NOW)["result"], "ok");
+    app.tick(40 * DAY + 3600);
+    assert_eq!(app.save_timer(&mut m)["result"], "ok");
+    let mut app = started(&m, 0);
+    let end = NOW + 32 * 3600;
+    let synced = NOW - 3600; // the median time past of the sync at Confirm
+    for up in [0, 20 * 3600, 23 * 3600 - 1] {
+        app.tick(up);
+        let now = NOW + 9 * 3600 + up;
+        let v = app.view(now, synced);
+        assert_eq!(v["approvals"][0]["release_at"], end, "{up}");
+        assert_eq!(v["payees"][1]["addresses"][0]["cooling_until"], end, "{up}");
+        assert_eq!(v["pending"][0]["at"], end, "{up}");
+        // The same in the summaries and answers, right after a sync.
+        let c = chain(now);
+        assert_eq!(app.check(&wallet_psbt(BOB_SCRIPT, 40_000, 152).0, &c, now, None)["release_time"], end, "{up}");
+        assert_eq!(app.review(&id, &c, now)["release_at"], end, "{up}");
+        let r = app.release(&mut m, &id, &c, now);
+        assert_eq!((&r["result"], &r["release_at"]), (&json!("too_early"), &json!(end)), "{up}");
+        let r = app.confirm(&mut m, &wallet_psbt(BOB_SCRIPT, 50_000, 151).0, &c, now, None);
+        assert_eq!((&r["result"], &r["release_at"]), (&json!("held"), &json!(end)), "{up}");
+    }
+    // Over: the stored end stands, and does not move on with the clock.
+    app.tick(23 * 3600);
+    let v = app.view(end + 5, synced);
+    assert_eq!(v["approvals"][0]["release_at"], NOW + DAY);
+    // Neither a hold that nobody releases nor a loosening that waits only for
+    // the chain needs the count saved every hour.
+    assert_eq!(v["pending"].as_array().unwrap().len(), 1);
+    assert_eq!((&v["approvals"][0]["status"], &v["timer"]), (&json!("held"), &json!("month")));
+}
+
+/// A payment that the trick dates 29 days back, now deep in a block, still
+/// counts for the month, and for a day it is named as an earlier payment.
+#[test]
+fn a_settled_payment_is_neither_forgotten_nor_left_out_early() {
+    let (_, mut m) = enrolled();
+    let mut app = started(&m, 0);
+    app.tick(40 * DAY);
+    let old = NOW - 29 * DAY + 3600;
+    assert_eq!(app.set_rule(&mut m, setting(r#"{"kind": "month_cap", "value": 55000}"#), old, old)["result"], "ok");
+    let r = app.confirm(&mut m, &one_coin(0, 0, 150), &chain(old), old, None);
+    assert_eq!(r["result"], "show", "{r}");
+    let id = r["txid"].as_str().unwrap();
+    let coin = OutPoint { txid: wallet_psbt_with(ALICE_SCRIPT, 50_000, 0, true, 0).2.txid(), vout: 0 };
+    let next = one_coin(1, 1, 150);
+    observe(&mut app, &mut m, &coin, id, NOW);
+    let line = json!([{"name": "Alice", "sats": 30_000, "confirmed_at": old}]);
+    for (up, earlier) in [(41 * DAY - 1, line), (41 * DAY, json!([]))] {
+        app.tick(up);
+        let s = app.check(&next, &chain(NOW), NOW, None);
+        assert_eq!((&s["decision"], &s["earlier"]), (&json!("WAIT"), &earlier), "{s}");
+    }
+    // By its date the month is over. By the timer two days have passed.
+    app.tick(42 * DAY);
+    let t = NOW + 2 * DAY;
+    observe(&mut app, &mut m, &coin, id, t);
+    assert_eq!(app.check(&next, &chain(t), t, None)["decision"], "WAIT");
+}
+
+/// The timer alone ends no wait either.
+#[test]
+fn the_clocks_still_decide_after_a_day_on_the_timer() {
+    let (mut app, mut m) = phone();
+    let txid = waiting(&mut app, &mut m, NOW);
+    app.tick(60 * DAY);
+    let t = NOW + DAY; // on the phone clock; the chain is an hour behind
+    let r = app.release(&mut m, &txid, &chain(t), t);
+    assert_eq!((&r["result"], &r["release_at"]), (&json!("too_early"), &json!(NOW + DAY)), "{r}");
+}
+
+/// The same trick with the wallet's limits: a payment of ten minutes ago must
+/// not count for yesterday or for last month.
+#[test]
+fn a_limit_counts_a_payment_for_its_whole_period() {
+    for (kind, period) in [("day_cap", DAY), ("month_cap", 30 * DAY)] {
+        let (mut app, mut m) = phone();
+        let cap = setting(&format!(r#"{{"kind": "{kind}", "value": 55000}}"#));
+        assert_eq!(app.set_rule(&mut m, cap, BACK, BACK)["result"], "ok");
+        let r = app.confirm(&mut m, &wallet_psbt(ALICE_SCRIPT, 50_000, 151).0, &chain(BACK), BACK, None);
+        assert_eq!(r["result"], "show", "{r}");
+        assert_eq!(app.view(BACK, BACK)["timer"], "wait");
+        let next = wallet_psbt(ALICE_SCRIPT, 5_000, 152).0;
+        // The clocks passed the period long ago.
+        let t = NOW + 40 * DAY;
+        app.tick(40 * DAY + period - 1);
+        let s = app.check(&next, &chain(t), t, None);
+        assert_eq!(s["decision"], "WAIT", "{kind}: {s}");
+        app.tick(40 * DAY + period);
+        let s = app.check(&next, &chain(t), t, None);
+        assert_eq!(s["decision"], "MATCH", "{kind}: {s}");
+        let timer = if period == DAY { json!("month") } else { Value::Null };
+        assert_eq!(app.view(t, t)["timer"], timer);
+    }
+}
+
+/// The same trick with a loosened rule. One that has not waited holds back a
+/// later one, so what the app has in force is always the stored config with
+/// its first loosenings applied, and no unlock is asked for at a Cancel.
+#[test]
+fn a_loosening_waits_a_day_on_the_timer() {
+    let (mut app, mut m) = phone();
+    let set = |app: &mut App, m: &mut Mem, s: &str, t: u64| assert_eq!(app.set_rule(m, setting(s), t, t)["result"], "ok");
+    set(&mut app, &mut m, r#"{"kind": "payment_cap", "value": 40000}"#, BACK);
+    // Due first on the clocks, and asked for last.
+    app.tick(40 * DAY + 100);
+    set(&mut app, &mut m, r#"{"kind": "fee_rate_cap", "value": 80}"#, BACK);
+    app.tick(40 * DAY + 200);
+    set(&mut app, &mut m, r#"{"kind": "fee_cap", "value": 60000}"#, BACK + 60);
+    let caps = |app: &App, t: u64| {
+        let r = &app.view(t, t)["rules"];
+        (r["fee_rate_cap"].as_u64().unwrap(), r["fee_cap"].as_u64().unwrap())
+    };
+    let before = caps(&app, BACK);
+    let t = NOW + 600;
+    assert_eq!(caps(&app, t), before);
+    let v = app.view(t, t);
+    assert_eq!(v["pending"][0]["at"], t + DAY - 100);
+    assert_eq!(v["pending"][1]["at"], t + DAY);
+    app.tick(41 * DAY + 100);
+    assert_eq!(caps(&app, t), (80, before.1));
+    let mut noauth = Mem::default();
+    let t = NOW + DAY;
+    let h = app.confirm(&mut noauth, &wallet_psbt(ALICE_SCRIPT, 50_000, 153).0, &chain(t), t, None);
+    assert_eq!(h["result"], "held", "{h}");
+    app.tick(41 * DAY + 200);
+    assert_eq!(caps(&app, t), (80, 60_000));
+    let c = app.cancel(&mut noauth, h["txid"].as_str().unwrap(), t);
+    assert_eq!(c["result"], "ok", "{c}");
+    let app = started(&noauth, 41 * DAY + 300);
+    assert_eq!(caps(&app, t), (80, 60_000));
+}
+
+/// Two loosenings with their clock dates the other way round: the clocks have
+/// passed the first date, but its day on the timer has not passed.
+#[test]
+fn loosenings_take_effect_in_the_order_of_their_dates() {
+    let (mut app, mut m) = phone();
+    assert_eq!(app.set_rule(&mut m, setting(r#"{"kind": "fee_rate_cap", "value": 80}"#), BACK + 60, BACK + 60)["result"], "ok");
+    app.tick(40 * DAY + 3600);
+    assert_eq!(app.set_rule(&mut m, setting(r#"{"kind": "fee_cap", "value": 60000}"#), BACK, BACK)["result"], "ok");
+    app.tick(41 * DAY);
+    let t = NOW + DAY;
+    let v = app.view(t, t);
+    assert_eq!(v["rules"]["fee_rate_cap"], 50, "it waits for the one due before it");
+    assert!(v["pending"].as_array().unwrap().iter().all(|p| p["at"] == t + 3600), "{v}");
+    app.tick(41 * DAY + 3600);
+    let v = app.view(t, t);
+    assert_eq!((&v["rules"]["fee_rate_cap"], &v["rules"]["fee_cap"]), (&json!(80), &json!(60_000)));
+}
+
+/// A restart, time switched off and a save that failed lose time. None adds any.
+#[test]
+fn a_restart_only_lengthens_a_wait() {
+    let (mut app, mut m) = phone();
+    let txid = waiting(&mut app, &mut m, NOW);
+    app.tick(40 * DAY + 10 * 3600);
+    let r = app.save_timer(&mut Mem { fail: true, ..Mem::default() });
+    assert_eq!(r["result"], "error", "{r}");
+    // Saving it needs no unlock.
+    let writes = m.writes.len();
+    m.auth = false;
+    assert_eq!(app.save_timer(&mut m), json!({"result": "ok", "saved": true}));
+    assert_eq!(m.writes.len(), writes + 1);
+    // Half an hour that is never saved, then switched off for three days.
+    app.tick(40 * DAY + 10 * 3600 + 1800);
+    let t = NOW + 4 * DAY;
+    let mut app = started(&m, 60);
+    let left = DAY - 10 * 3600 - 60;
+    assert_eq!(app.view(t, t)["approvals"][0]["left"], left);
+    // A reading that jumps back within one run is an error, and adds nothing.
+    app.tick(30);
+    app.tick(60);
+    app.tick(59 + left);
+    assert_eq!(app.release(&mut m, &txid, &chain(t), t)["result"], "too_early");
+    app.tick(60 + left);
+    assert_eq!(app.release(&mut m, &txid, &chain(t), t)["result"], "show");
+}
+
+/// Cancel and Confirm again, or remove and add again, start a new wait.
+#[test]
+fn a_new_record_of_the_same_thing_waits_anew() {
+    let (mut app, mut m) = phone();
+    app.set_rule(&mut m, setting(r#"{"kind": "payment_cap", "value": 40000}"#), BACK, BACK);
+    let psbt = wallet_psbt(ALICE_SCRIPT, 50_000, 151).0;
+    let id = app.confirm(&mut m, &psbt, &chain(BACK), BACK, None)["txid"].as_str().unwrap().to_string();
+    app.add_payee(&mut m, "Bob", BOB, Method::Scanned, DAY, BACK, BACK - 3600, UNUSED);
+    app.tick(42 * DAY);
+    assert_eq!(app.cancel(&mut m, &id, BACK)["result"], "ok");
+    assert_eq!(app.remove_payee(&mut m, "Bob", BACK)["result"], "ok");
+    assert_eq!(app.confirm(&mut m, &psbt, &chain(BACK), BACK, None)["result"], "held");
+    app.add_payee(&mut m, "Bob", BOB, Method::Scanned, DAY, BACK, BACK - 3600, UNUSED);
+    let t = NOW + 600;
+    assert_eq!(app.release(&mut m, &id, &chain(t), t)["result"], "too_early");
+    assert_eq!(app.check(&wallet_psbt(BOB_SCRIPT, 30_000, 152).0, &chain(t), t, None)["decision"], "WAIT");
+}
+
+/// A ledger from before the timer: every record waits its length once more,
+/// and nothing else changes.
+#[test]
+fn records_from_before_the_timer_wait_once_more() {
+    let (mut app, mut m) = enrolled();
+    let txid = waiting(&mut app, &mut m, NOW - 2 * DAY);
+    assert_eq!(ledger_timer(&m.last().2).unwrap(), None);
+    // The phone has been on for weeks: none of that counts, however long ago it began.
+    let mut app = started(&m, 40 * DAY);
+    assert_eq!(app.view(NOW, NOW)["approvals"][0]["left"], DAY);
+    app.tick(41 * DAY - 1);
+    assert_eq!(app.release(&mut m, &txid, &chain(NOW), NOW)["result"], "too_early");
+    app.tick(41 * DAY);
+    assert_eq!(app.release(&mut m, &txid, &chain(NOW), NOW)["result"], "show");
+}
+
+#[test]
+fn the_timer_is_stored_whole_and_read_strictly() {
+    let (mut app, mut m) = phone();
+    waiting(&mut app, &mut m, NOW);
+    assert_eq!(app.set_rule(&mut m, setting(r#"{"kind": "fee_cap", "value": 60000}"#), NOW, NOW)["result"], "ok");
+    let ledger = &m.last().2;
+    let stored = ledger_timer(ledger).unwrap();
+    assert_eq!(stored, app.state.timer);
+    let timer = stored.unwrap();
+    assert_eq!((timer.payees.len(), timer.approvals.len(), timer.loosenings.len()), (2, 1, 1));
+    // A mark later than the count would never have waited.
+    for (key, value) in [("count", json!(5)), ("uptime", json!(-1)), ("payees", json!([{"script": "00"}])), ("loosenings", Value::Null)] {
+        let mut v: Value = serde_json::from_slice(ledger).unwrap();
+        v["timer"][key] = value;
+        assert!(ledger_timer(v.to_string().as_bytes()).is_err(), "{key}");
+        assert!(App::open_at(Some(&m.last().0), Some(v.to_string().as_bytes()), 1).is_err(), "{key}");
+    }
 }
