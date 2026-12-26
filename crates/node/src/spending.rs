@@ -111,7 +111,7 @@ impl spend::Coins for Coins<'_> {
     }
 }
 
-fn key(outpoint: &codec::OutPoint) -> OutPoint {
+pub(crate) fn key(outpoint: &codec::OutPoint) -> OutPoint {
     OutPoint {
         txid: outpoint.txid,
         vout: outpoint.vout,

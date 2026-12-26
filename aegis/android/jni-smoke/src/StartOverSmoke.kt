@@ -112,7 +112,7 @@ private fun backupFaults(desc: String) {
     }
 }
 
-/** An unconfirmed spend that carries its key, imported while the ledger cannot
+/** An unconfirmed signed spend that carries its key, imported while the ledger cannot
  * be written, is still recorded before the next snapshot, without it, replaces
  * it (§4.6). */
 private fun lostRecord() {
@@ -120,10 +120,14 @@ private fun lostRecord() {
     // Receive address 0 of the BIP 84 test account, and its key.
     val script = "0014c0cebcd6c3d3ca8c75dc5ec62ebe55330ef910e2"
     val key = "0330d54fd0dd420a6e5f8d3624f5f3482cae350f79d5f0753bf5beef9c2d91af3c"
+    // Its signature of the spend below: without one that verifies, an unconfirmed
+    // spend proves nothing and records nothing.
+    val signature = "3044022066e5728aedb2612185aa3070a4cdb148a576885b3e664dd2a360687a543829e8" +
+        "0220073aff283459f6bebde0660949c13137802d1f13f5a7c8fa27a9530994b821c301"
     fun outputs(sats: Long) = "01" + le(sats, 8) + "16" + script
     val funding = le(2, 4) + "01" + "11".repeat(32) + le(0, 4) + "00" + "fdffffff" + outputs(60_000) + le(0, 4)
     val txid = hex(hash(unhex(funding)))
-    val spend = le(2, 4) + "0001" + "01" + txid + le(0, 4) + "00" + "fdffffff" + outputs(59_000) + "020130" + "21" + key + le(0, 4)
+    val spend = le(2, 4) + "0001" + "01" + txid + le(0, 4) + "00" + "fdffffff" + outputs(59_000) + "0247" + signature + "21" + key + le(0, 4)
     fun chain(pending: List<String>) = JSONObject().put("tip", 200).put("mtp", Aegis.now() - 3600).put("synced_at", Aegis.now())
         .put("highest_used", JSONObject().put("external", 0).put("internal", JSONObject.NULL))
         .put("used", JSONArray().put(script)).put("utxos", JSONArray()).put("confirmations", JSONArray()).put("spends", JSONArray())

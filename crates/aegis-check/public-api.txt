@@ -924,6 +924,7 @@ pub fn aegis_check::signed::check_signed(&aegis_check::signed::Approved, &[u8]) 
 pub fn aegis_check::signed::check_signed_with_history(&aegis_check::signed::Approved, &[u8], &[aegis_check::signed::SignedNonce], core::option::Option<&[aegis_check::signed::EarlierTx<'_>]>) -> aegis_check::signed::SignedCheck
 pub fn aegis_check::signed::ecdsa_verify(&[u8], &[u8; 32], &[u8]) -> bool
 pub fn aegis_check::signed::schnorr_verify(&[u8], &[u8], &[u8]) -> bool
+pub fn aegis_check::signed::signed_p2wpkh_spend(&aegis_check::tx::Tx, usize, &aegis_check::rules::TxOut) -> bool
 pub fn aegis_check::signed::strict_der(&[u8]) -> core::option::Option<(&[u8], &[u8])>
 pub fn aegis_check::signed::unsigned_tx(&aegis_check::rules::Psbt) -> aegis_check::tx::Tx
 pub mod aegis_check::state

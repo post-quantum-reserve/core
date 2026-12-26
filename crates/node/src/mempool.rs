@@ -13,11 +13,14 @@ use crate::fs::ArchiveFs;
 use crate::index::{CoinChanges, UtxoIndex};
 use crate::pool::{Left, Payment, Pool, Refusal, MAX_CLUSTER, MEMORY};
 use crate::rules::sha3;
+use crate::saved::Saved;
 use crate::template::TemplateRules;
 use core_types::codec::{txid, BaseTx, Block, OutPoint, Transaction, Wire};
 use core_types::Hash32;
 use std::collections::HashSet;
 use std::fmt;
+use std::io;
+use std::path::PathBuf;
 
 /// Seconds that a transaction waits at most.
 pub const MAX_AGE: u64 = 14 * 24 * 3_600;
@@ -26,11 +29,21 @@ pub const MAX_LOST_BLOCKS: usize = 30;
 /// Memory for transactions that wait for their parent to be mined again, in bytes.
 pub const ASIDE_MEMORY: usize = 16 << 20;
 
+/// How many blocks after the next one a transaction can wait for ([`Refused::Early`]). Wallets write
+/// the height of the next block into a payment, and this node may not have the newest one.
+pub const EARLY: u64 = 2;
+
 /// Why a transaction does not wait.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refused {
-    /// It cannot be in the next block. It may become valid later, or be in a block already.
+    /// It cannot be in the next block. It may become valid later.
     Invalid,
+    /// It spends an output that the node does not know, or one that a block has spent already.
+    Unknown,
+    /// It is not valid in the next block, but in one of the [`EARLY`] blocks after that.
+    Early,
+    /// A signature is wrong, and all else is right.
+    Signature,
     /// It is valid, but the node does not keep it.
     Unwanted(Refusal),
     /// It is kept until a transaction that it depends on is in a block again.
@@ -46,7 +59,9 @@ impl From<Refusal> for Refused {
 impl fmt::Display for Refused {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Refused::Invalid => f.write_str("it is not valid in the next block"),
+            Refused::Invalid | Refused::Unknown | Refused::Early | Refused::Signature => {
+                f.write_str("it is not valid in the next block")
+            }
             Refused::Unwanted(refusal) => refusal.fmt(f),
             Refused::Aside => {
                 f.write_str("it waits until the transaction that it spends is in a block again")
@@ -79,6 +94,13 @@ pub struct Mempool {
     aside: Vec<Aside>,
     /// Whether `aside` has to be tried again.
     retry: bool,
+    /// The `wtxid` of what the blocks contain that joined last.
+    mined: Vec<Hash32>,
+    /// The file for a restart, if there is one.
+    saved: Option<Saved>,
+    /// Whether the file lacks something: transactions are back from lost blocks, or a write failed.
+    has_unsaved: bool,
+    save_failure: Option<String>,
     /// The latest time that a caller has given. A clock can go back, and this does not.
     now: u64,
 }
@@ -96,13 +118,90 @@ impl Mempool {
             tip,
             aside: Vec::new(),
             retry: false,
+            mined: Vec::new(),
+            saved: None,
+            has_unsaved: false,
+            save_failure: None,
             now: 0,
         }
+    }
+
+    /// Keeps the transactions in this file from now on, and brings back those that are in it. The next
+    /// call that takes the store checks them, except for their signatures: this node has done that,
+    /// and the file has checksums. They keep the times at which they came, and the relay announces
+    /// them with all that waits.
+    ///
+    /// The file also has transactions that have left since. Each one came after all those before it,
+    /// so of two that spend the same coin only the later one can still wait. The rules for a
+    /// replacement must not decide this again: the older one may have left for another reason, for
+    /// example its age, before the newer one came.
+    ///
+    /// Call this right after [`Mempool::new`], or what waits already is not in the file.
+    pub fn keep_in(&mut self, path: impl Into<PathBuf>) -> io::Result<()> {
+        let (saved, txs) = Saved::open(path)?;
+        let mut spent = HashSet::new();
+        let payments = txs.iter().rev().filter_map(|(tx, since)| {
+            let payment = Payment::new(sha3, tx, 0)?;
+            let is_last = payment.spends.iter().all(|coin| !spent.contains(coin));
+            spent.extend(payment.spends.iter().copied());
+            is_last.then_some(Aside {
+                at: 0,
+                payment,
+                since: *since,
+            })
+        });
+        let mut payments: Vec<_> = payments.collect();
+        payments.reverse();
+        self.aside.extend(payments);
+        self.retry = true;
+        self.saved = Some(saved);
+        Ok(())
+    }
+
+    /// Why the file for a restart could not be written. The mempool works without it, and tries again
+    /// when the chain changes. `None` once that has worked.
+    pub fn save_failure(&self) -> Option<&str> {
+        self.save_failure.as_deref()
+    }
+
+    /// Adds a transaction to the file. After an error the file lacks it, and has to be written anew.
+    fn save(&mut self, payment: &Payment) {
+        let added = self.saved.as_mut();
+        if let Some(Err(e)) = added.map(|saved| saved.add(&payment.bytes, self.now)) {
+            self.save_failure = Some(e.to_string());
+            self.has_unsaved = true;
+        }
+    }
+
+    /// Writes the file anew if it lacks something or has too much that is of no use.
+    fn tidy_file(&mut self) {
+        let Some(mut saved) = self.saved.take() else {
+            return;
+        };
+        let aside = self.aside.iter().map(|a| (&a.payment, a.since));
+        let waiting = self.pool.with_times().into_iter().chain(aside);
+        let bytes = waiting.clone().map(|(p, _)| p.bytes.len() as u64).sum();
+        if self.has_unsaved || saved.is_wasteful(bytes) {
+            match saved.replace(waiting.map(|(p, since)| (&p.bytes[..], since))) {
+                Ok(()) => {
+                    self.has_unsaved = false;
+                    self.save_failure = None;
+                }
+                Err(e) => self.save_failure = Some(e.to_string()),
+            }
+        }
+        self.saved = Some(saved);
     }
 
     /// The transactions that can be in the next block, as of the last call that took the store.
     pub fn pool(&self) -> &Pool {
         &self.pool
+    }
+
+    /// The `wtxid` of each transaction in the blocks that joined the active chain when it changed
+    /// last. None after a reorganization.
+    pub fn mined(&self) -> &[Hash32] {
+        &self.mined
     }
 
     /// How many transactions wait, with those kept aside until their parent is mined again.
@@ -152,11 +251,12 @@ impl Mempool {
             return Ok(Err(refusal.into()));
         }
         if store.resume_block(before)?.add(tx)?.is_none() {
-            return Ok(Err(Refused::Invalid));
+            return Ok(Err(Refused::Signature));
         }
         let added = self.pool.add(payment.clone(), self.now);
         if let Ok(left) = &added {
             self.forget_aside(&payment, left);
+            self.save(&payment);
         }
         Ok(added.map_err(Refused::from))
     }
@@ -165,15 +265,8 @@ impl Mempool {
     /// what has `left` for it. The sender has chosen `new` since then, so the old one must not come
     /// back and replace it.
     fn forget_aside(&mut self, new: &Payment, left: &Left) {
-        let mut gone: HashSet<_> = left.replaced.iter().chain(&left.evicted).copied().collect();
-        self.aside.retain(|Aside { payment, .. }| {
-            let mut spends = payment.spends.iter();
-            let goes = spends.any(|coin| gone.contains(&coin.txid) || new.spends.contains(coin));
-            if goes {
-                gone.insert(payment.txid);
-            }
-            !goes
-        });
+        let gone = left.replaced.iter().chain(&left.evicted).copied().collect();
+        drop_rivals(&mut self.aside, gone, |coin| new.spends.contains(coin));
     }
 
     /// Takes out a transaction that the full check of a block has refused, and all that depends on
@@ -190,11 +283,11 @@ impl Mempool {
         now: u64,
     ) -> Result<(), StoreError> {
         self.now = self.now.max(now);
-        let oldest = self.now.saturating_sub(MAX_AGE);
         if store.tip() != self.tip {
             let joined = store.active_height(&self.tip)?;
             // Many blocks are faster to check against than to read.
             let joined = joined.filter(|height| store.height() - height <= MAX_LOST_BLOCKS as u64);
+            self.mined.clear();
             match joined {
                 Some(height) => {
                     let mut blocks = Vec::new();
@@ -204,21 +297,28 @@ impl Mempool {
                         }
                     }
                     for (_, block) in blocks {
+                        self.mined.extend(block.iter().map(|p| p.wtxid));
                         let block = block.iter().map(|p| (p.txid, &p.spends[..]));
                         self.pool.confirm(block);
                     }
                 }
-                None => self.start_again(lost(store, self.tip)?),
+                None => {
+                    self.start_again(lost(store, self.tip)?);
+                    self.has_unsaved = true;
+                }
             }
             self.tip = store.tip();
             self.retry = true;
         }
+        // Before the others come back, so that nothing too old takes their place.
+        let oldest = self.now.saturating_sub(MAX_AGE);
+        self.pool.expire(oldest);
+        self.aside.retain(|aside| aside.since >= oldest);
         if self.retry {
             self.bring_back(store)?;
             self.retry = false;
+            self.tidy_file();
         }
-        self.pool.expire(oldest);
-        self.aside.retain(|aside| aside.since >= oldest);
         Ok(())
     }
 
@@ -269,6 +369,10 @@ impl Mempool {
             }
         }
         self.pool.make_room(self.now);
+        // One from a lost block can spend a coin of one that was aside already.
+        drop_rivals(&mut still, HashSet::new(), |coin| {
+            self.pool.spender(coin).is_some()
+        });
         // The oldest go first. What depends on them is not valid at the next try.
         let mut memory: usize = still.iter().map(|aside| aside.payment.memory()).sum();
         still.retain(|Aside { payment, .. }| {
@@ -335,8 +439,23 @@ impl Mempool {
             }
         }
         let before = next.into_changes();
-        let fee = store.resume_block(before.clone())?.add_unsigned(tx)?;
-        Ok(fee.map(|fee| (fee, before)).ok_or(Refused::Invalid))
+        let mut next = store.resume_block(before.clone())?;
+        if let Some(fee) = next.add_unsigned(tx)? {
+            return Ok(Ok((fee, before)));
+        }
+        if let BaseTx::Spend(spend) = tx.base() {
+            for input in spend.inputs.as_slice() {
+                if !next.has_coin(&input.prevout)? {
+                    return Ok(Err(Refused::Unknown));
+                }
+            }
+        }
+        let is_early = next.later(EARLY).add_unsigned(tx)?.is_some();
+        Ok(Err(if is_early {
+            Refused::Early
+        } else {
+            Refused::Invalid
+        }))
     }
 
     /// Adds the waiting transaction `txid` to `found`, after all that it depends on. `false` if
@@ -355,6 +474,28 @@ impl Mempool {
         found.push(payment);
         found.len() < MAX_CLUSTER
     }
+}
+
+/// Takes out what spends a coin that is `taken` or comes from a transaction that is `gone`, and all
+/// that depends on it. Of two in `aside` that spend the same coin the first one stays. Parents are
+/// first.
+fn drop_rivals(
+    aside: &mut Vec<Aside>,
+    mut gone: HashSet<Hash32>,
+    taken: impl Fn(&OutPoint) -> bool,
+) {
+    let mut spent = HashSet::new();
+    aside.retain(|Aside { payment, .. }| {
+        let mut spends = payment.spends.iter();
+        let goes =
+            spends.any(|coin| gone.contains(&coin.txid) || taken(coin) || spent.contains(coin));
+        if goes {
+            gone.insert(payment.txid);
+        } else {
+            spent.extend(payment.spends.iter().copied());
+        }
+        !goes
+    });
 }
 
 fn decode(payment: &Payment) -> Result<Transaction, StoreError> {
