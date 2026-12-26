@@ -208,7 +208,7 @@ Each sub-digest is computed once per `Spend` and shared by all of its inputs; `i
 - **Formal invariants for `EmissionSpec.lean` (G1-locked) & verification boundary (`#84`, `#113`):**
   - **Genesis & strict cap:** `scheduledSupplyAfter 0 = 0`, `subsidyAtHeight 0 = 0`, and `scheduledSupplyAfter h < MAX_SUPPLY_CAP` for all `h : Nat` (within `u64`, `scheduledSupplyAfter u64::MAX = 2_099_999_999_999_700`, leaving `300` atoms permanently unmined below `C`).
   - **Cumulative monotonicity & telescoping:** `h₁ ≤ h₂ → scheduledSupplyAfter h₁ ≤ scheduledSupplyAfter h₂` (discharges `u64` non-underflow on `S(h) − S(h − 1)` in Rust/Aeneas) and `∑_{i=1}^h subsidyAtHeight i = scheduledSupplyAfter h`.
-  - **1-atom almost-monotonicity (do NOT assert strict `Antitone subsidy`):** `1 ≤ h₁ → h₁ ≤ h₂ → subsidyAtHeight h₂ ≤ subsidyAtHeight h₁ + 1`. Integer flooring produces `+1`-atom (`10⁻⁸ PQR`) bumps starting at `h = 19_736_007` (Year `75.05`, `11_040_097 → 11_040_098`); downstream explorers and tests must treat `+1`-atom increases as valid.
+  - **1-atom almost-monotonicity (do NOT assert strict `Antitone subsidy`):** `1 ≤ h₁ → h₁ ≤ h₂ → subsidyAtHeight h₂ ≤ subsidyAtHeight h₁ + 1`. Integer flooring produces `+1`-atom (`10⁻⁸ CTN`) bumps starting at `h = 19_736_007` (Year `75.05`, `11_040_097 → 11_040_098`); downstream explorers and tests must treat `+1`-atom increases as valid.
   - **Exact dyadic milestones (`n = 1..=14`, since `C = 21 · 2¹⁴ · 5¹⁴`):** `scheduledSupplyAfter (K * (2^n − 1)) = C − C / 2^n` (`n = 15` differs by `0.5` atom due to flooring).
   - **Tail and finite plateaus (no explicit terminal clamp):** the unrounded curve `C · h / (h + K)` approaches `C` and never reaches it. Integer flooring and bounded height still end positive subsidies at finite heights. Rewrite the floor exactly as `scheduledSupplyAfter(h) = C − ⌈C · K / (h + K)⌉`:
     - **First `0`-atom block after genesis:** `h = 74_311_696_405` (Year `282,575.47`). From there, per-block subsidies alternate irregularly between `0` and `1` atom.
@@ -221,7 +221,7 @@ Each sub-digest is computed once per `Spend` and shared by all of its inputs; `i
   | `h` | `subsidyAtHeight(h)` (atoms) | `scheduledSupplyAfter(h)` (atoms) | Milestone / Boundary |
   | --- | --- | --- | --- |
   | `0` | `0` | `0` | Genesis (`0%` premine) |
-  | `1` | `798_539_509` | `798_539_509` | First subsidy block (`~7.9854 PQR`) |
+  | `1` | `798_539_509` | `798_539_509` | First subsidy block (`~7.9854 CTN`) |
   | `2` | `798_538_902` | `1_597_078_411` | Second subsidy block |
   | `1_314_900` | `354_906_674` | `700_000_000_000_000` | Year 5 (`1/3` of cap) |
   | `2_629_800` | `199_634_992` | `1_050_000_000_000_000` | Year 10, `n = 1` (`50%`) |
@@ -289,7 +289,7 @@ Genesis randomness mixes two independent future sources. The genesis is unpredic
    - An attacker who breaks or controls drand learns the genesis only once `H_btc` is public. That is typically 5 h before launch `[estimate]`. Bitcoin nodes reject timestamps more than 2 h ahead of their clock, so it is at most 8 h, unless a miner wins with a secret fork of 6 or more blocks.
    - The miner of `H_btc` sees its hash about one Bitcoin block earlier than everyone else, and still cannot predict the drand round.
 8. **What a Bitcoin miner can influence:** only whether and when the launch happens, not who gains from it.
-   - Every genesis value is equally hard to mine on, so changing the selected block (by timestamps, or by withholding a block) gives no advantage in PQR mining. It moves the time the hash is known, within the bounds of step 7.
+   - Every genesis value is equally hard to mine on, so changing the selected block (by timestamps, or by withholding a block) gives no advantage in CTN mining. It moves the time the hash is known, within the bounds of step 7.
    - A miner can try to force an abort with old timestamps, withheld blocks and secret forks. Old timestamps alone cost nothing but rarely work: a miner with 30 % of Bitcoin's hashrate that publishes every block it finds and only backdates them aborts about 0.015 % of launches `[estimate]` ([review of #521](https://github.com/post-quantum-reserve/core/pull/521#pullrequestreview-6479649290)). It cannot remove honest blocks from the chain, so the median stays behind the threshold only while at least 6 of the last 11 blocks carry timestamps before it. The best strategy also withholds blocks and orphans honest ones, which costs Bitcoin blocks (below). An abort gains the attacker no coins and only delays the launch, by at least the step 5 notice, but it can be tried again at the next launch.
    - **Odds of a forced abort per launch `[estimate]`**, for the best strategy found by an optimal-strategy calculation that treats block propagation as instant. The range covers how often honest miners build on the attacker's block in a tie (never to half the time), and whether the attacker prepared a lead. The calculation is described in the [review of #507](https://github.com/post-quantum-reserve/core/pull/507#pullrequestreview-6476640756), and a second solver with the same model agreed in the [review of #513](https://github.com/post-quantum-reserve/core/pull/513#pullrequestreview-6478075666). The programs are not in the repository yet (#95):
 

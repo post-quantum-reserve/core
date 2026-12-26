@@ -743,7 +743,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = _CleanArgumentParser(
         prog="archive_check.py",
         description=(
-            "Check a PQR format-v2 append-only block archive offline with an "
+            "Check a Continuon format-v2 append-only block archive offline with an "
             "independent stdlib-only reader."
         ),
     )

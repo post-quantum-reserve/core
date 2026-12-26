@@ -114,7 +114,7 @@ Consensus code (anything in `crates/node/` or workspace dependencies deciding bl
 
 - With the current inputs of [`a1_rental.rs`](../crates/adversary-sim/src/a1_rental.rs), a dedicated chip does about 315 times the hashes per watt of an RTX 4090 GPU and about 56 times those of a tuned FPGA miner `[estimate]`. Published FPGA figures range widely and give a lead of roughly 30 to 180 times over an FPGA `[estimate]`. None of these rates is measured on our proof of work yet: the GPU row has no source, and the chip and FPGA rows are derived from miners for other coins. Measuring the GPU rate is part of #95. An operator with `M` times the hashrate of all other miners finds about `M / (M + 1)` of the blocks if it mines honestly `[computed]`. Once `M > 1` it can ignore rival blocks and take all of them.
 - The proof-of-work rule is public, so chip design can start as soon as the rule is final. It need not wait for the launch.
-- Tari is a recent parallel. Its mainnet [went live on 6 May 2025](https://github.com/tari-project/universe/blob/main/CHANGELOG.md), and one maker [announced the first dedicated chip](https://www.goldshell.com/goldshell-to-launch-the-first-asic-miner-for-tari-xtm) for its SHA3-based mining lane in September 2025. That machine cannot mine PQR, whose proof of work has a BLAKE3 step. The example shows how soon chips can follow a launch. It does not show that one farm captured them.
+- Tari is a recent parallel. Its mainnet [went live on 6 May 2025](https://github.com/tari-project/universe/blob/main/CHANGELOG.md), and one maker [announced the first dedicated chip](https://www.goldshell.com/goldshell-to-launch-the-first-asic-miner-for-tari-xtm) for its SHA3-based mining lane in September 2025. That machine cannot mine CTN, whose proof of work has a BLAKE3 step. The example shows how soon chips can follow a launch. It does not show that one farm captured them.
 
 **What limits it, and what does not.**
 
@@ -122,7 +122,7 @@ Consensus code (anything in `crates/node/` or workspace dependencies deciding bl
 | --- | --- |
 | ASERT difficulty (`T = 120 s`, half-life 172,800 s) | Keeps total issuance near schedule: when an operator with `M` times everyone else's hashrate joins and stays, about `1,440 · log2(M + 1)` blocks are brought forward in total `[computed]`. It does not change the operator's share of blocks. |
 | Conservative `GENESIS_NBITS` (`F_safety ≥ 10`) | Limits early blocks at launch. No effect on share. |
-| `BLAKE3` step in the proof of work | Stops chips built for plain SHA3-256 coins from mining PQR. It does not stop a chip built for PQR. |
+| `BLAKE3` step in the proof of work | Stops chips built for plain SHA3-256 coins from mining CTN. It does not stop a chip built for Continuon. |
 | Open RTL, FPGA and GPU kernels before launch (#95) | The main mitigation, not yet built. It lowers the design cost for a second supplier and narrows the gap between private and public miners. It does not give anyone foundry capacity or an equal place in the queue. |
 
 **Residual risk.** Consensus cannot prevent this or reliably detect it, because an operator can spread its blocks over many `miner_tag` values and addresses. How many coins are exposed depends on how long the lead lasts and on the emission schedule (#126).

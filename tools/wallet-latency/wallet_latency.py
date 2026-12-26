@@ -1,4 +1,4 @@
-"""Two synthetic wallets, actual SLH-DSA, modeled delivery. No PQR node or network."""
+"""Two synthetic wallets, actual SLH-DSA, modeled delivery. No Continuon node or network."""
 
 import argparse
 import csv

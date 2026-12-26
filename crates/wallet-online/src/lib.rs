@@ -50,7 +50,7 @@ Every command takes --port <n>, the node's port (19332 if absent). The first thr
 the number of unused addresses to search after the last used one (20 if absent, and never fewer).
 The first three also keep what they have read of the chain in <wallet>.scan, so that the next one is
 fast. It holds no secret key, but shows the wallet's coins. Without it they read the chain again.
-Amounts are in PQR, such as 0.05. The other wallet commands, such as new and backup, are in
+Amounts are in CTN, such as 0.05. The other wallet commands, such as new and backup, are in
 pqr-wallet.
 ";
 

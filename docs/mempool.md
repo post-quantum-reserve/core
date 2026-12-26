@@ -153,7 +153,7 @@ These are working defaults that Claude chose. Each can change in a release, befo
 
 | Choice | Default | What the testnet should show |
 | --- | --- | --- |
-| Lowest rate | 1,000 | Nothing about the price, because test coins have none. At this rate a full block pays 0.021 PQR, against a subsidy of almost 8 PQR at the start, so **the lowest rate does not deter spam while the coin is cheap.** The weight limit of blocks still bounds the damage. The default needs a second look before Mainnet and again when the price is known |
+| Lowest rate | 1,000 | Nothing about the price, because test coins have none. At this rate a full block pays 0.021 CTN, against a subsidy of almost 8 CTN at the start, so **the lowest rate does not deter spam while the coin is cheap.** The weight limit of blocks still bounds the damage. The default needs a second look before Mainnet and again when the price is known |
 | Heaviest relayed transaction (OPEN-6) | 265,000 of weight and 262,144 bytes | How often exchanges and pools reach it, and how long such transactions take to spread |
 | Smallest output | 7,930 atoms | Whether wallets produce smaller change. It follows the lowest rate |
 | Cluster size | 8 | How many payments are refused for it. 16 would still be exact, at 256 times the work or more for the largest clusters |

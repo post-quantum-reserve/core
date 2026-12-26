@@ -208,7 +208,7 @@ class TestHandWorkedBoundsAndSimulations(unittest.TestCase):
             self.assertLess(latest["overall_min_diff_pct"], -0.355)
             self.assertGreater(latest["overall_min_diff_pct"], -0.3637)
 
-            # Subsidy at height 64,800 by hand: C*K/(h+K)^2 = 7.606 PQR per extra block.
+            # Subsidy at height 64,800 by hand: C*K/(h+K)^2 = 7.606 CTN per extra block.
             per_block = lat_coins / latest["extra_blocks"]["mean"]
             self.assertAlmostEqual(per_block, 7.606, delta=0.03)
             miner = latest["dishonest_miner_extra_coins_pqr"]["mean"]

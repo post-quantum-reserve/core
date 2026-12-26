@@ -1,12 +1,12 @@
 # Using the project's names
 
-The code is free to copy, change and sell under `MIT OR Apache-2.0`. The names are separate. This page covers **Post-Quantum Reserve**, **PQR**, **Continuon** and **Continuon Aegis**, so that people can tell what they are running and who made it.
+The code is free to copy, change and sell under `MIT OR Apache-2.0`. The names are separate. This page covers **Continuon**, the coin's unit **CTN**, **Continuon Aegis** and the names used until December 2026, **Post-Quantum Reserve** and **PQR**, so that people can tell what they are running and who made it.
 
 ## You can, without asking
 
 - Say truthfully that your work supports, is compatible with, is based on or is a fork of ours.
 - Use the names in articles, research, reviews, price listings and teaching.
-- Write an independent PQR node, wallet or miner, and say that it works with PQR. It must follow the published rules.
+- Write an independent Continuon node, wallet or miner, and say that it works with Continuon. It must follow the published rules.
 - Share unmodified copies of our releases under their original names.
 
 ## Please don't
@@ -14,7 +14,7 @@ The code is free to copy, change and sell under `MIT OR Apache-2.0`. The names a
 - Use the names, or ones easily confused with them, for a different coin, network, company or app.
 - Publish a modified version of our app under our name. Give it your own name, icon and Android application ID, and sign it with your own key.
 - Suggest that we made, reviewed or endorse something when we did not.
-- Offer PQR for sale before launch. No coin exists yet, and there is no token, sale, airdrop or presale.
+- Offer CTN for sale before launch. No coin exists yet, and there is no token, sale, airdrop or presale.
 
 ## If the rules split
 

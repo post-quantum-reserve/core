@@ -13,7 +13,7 @@ python3 -m unittest discover -s scripts -p 'test_funding_research.py'
 ## Schedules
 
 462 rows cover two calendars, K of 10, 15 or 25 nominal years, seven policies
-and eleven anniversaries. A year is 262,980 blocks. Supply uses whole PQR as
+and eleven anniversaries. A year is 262,980 blocks. Supply uses whole CTN as
 the display unit and assumes full claims with no burns. The capped path uses
 the existing integer frontier function. Floating point tails are research
 approximations. They override no protocol rule.

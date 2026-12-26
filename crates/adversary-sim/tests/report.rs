@@ -564,7 +564,7 @@ fn binary_exits_nonzero_with_message_on_bad_flags_and_matches_default_markdown()
     assert_eq!(ok_out.stdout, expected_md.as_bytes());
     // Line count: 113 lines for the six older tables, plus 11 for A1c (2 blank lines, a
     // heading, 2 header lines, 6 rows).
-    //   Anchor lines, starting with `# Post-Quantum Reserve — Adversary Simulation Report`
+    //   Anchor lines, starting with `# Continuon — Adversary Simulation Report`
     //   Row 1 (Cold-Start 1 MW RTX 4090): units = 20_000/7 ≈ 2857, 6-block = 1_600/7 ≈ $229, 1h = 8_000/7 ≈ $1143
     //   Row 21 (Mature 100 MW ASIC): units = 250_000, 6-block = $1000, 1h = $5000, sunk = 250_000 * $1_431 = $357750000
     //   A1c row 3 (Cold-Start 100 MW): 25_000 FPGAs + 150_000 RTX 4090s + 550_000/63 ≈ 8730 H100s, 1h = 7_242_500/63 ≈ $114960, 6-block ≈ $22992

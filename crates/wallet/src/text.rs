@@ -151,7 +151,7 @@ const ATOMS_PER_COIN: u64 = 100_000_000;
 /// An amount in whole coins with all eight decimals.
 pub fn coins_text(atoms: u64) -> String {
     let (coins, rest) = (atoms / ATOMS_PER_COIN, atoms % ATOMS_PER_COIN);
-    format!("{coins}.{rest:08} PQR")
+    format!("{coins}.{rest:08} CTN")
 }
 
 /// Reads an amount in coins, such as `12` or `0.005`, and returns it in atoms. It takes digits and

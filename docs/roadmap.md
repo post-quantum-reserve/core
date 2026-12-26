@@ -163,4 +163,4 @@ These are research goals, not promises. None delays Testnet v0 or Mainnet, and n
 3. **Attack it first.** New cryptography is published with its assumptions, code and a public request to break it, and holds no real money until it has survived outside review.
 4. **Look again every six months.** Each row is continued, changed or stopped on the evidence, and negative results are published too. The first review is due in June 2027.
 
-In public text, call these research goals. "We plan to research money that unlocks when a fact is proved" is accurate. "PQR has witness encryption" is not.
+In public text, call these research goals. "We plan to research money that unlocks when a fact is proved" is accurate. "Continuon has witness encryption" is not.

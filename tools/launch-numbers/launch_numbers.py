@@ -296,7 +296,7 @@ def subsidy_at_height(h: int) -> int:
 
 
 def atoms_to_coins_decimal(atoms: int) -> Decimal:
-    """Convert exact integer atoms to exact Decimal coins (1 PQR = 10^8 atoms)."""
+    """Convert exact integer atoms to exact Decimal coins (1 CTN = 10^8 atoms)."""
     _require_exact_int(atoms, "atoms")
     with localcontext() as ctx:
         ctx.prec = 50
@@ -1289,8 +1289,8 @@ def build_report(
             "spec_location": "§6.2 bullet 2",
             "spec_value": "S(4,784) ≈ 38.1 k coins (0.18 %), < 3 d",
             "recomputed_value": (
-                f"S({excess_10x['fast_blocks_ceil']}) = {excess_10x['scheduled_supply_at_fast_blocks_k_coins']} k PQR "
-                f"({excess_10x['share_of_max_supply_pct_2dp']} %, {excess_10x['scheduled_supply_at_fast_blocks_coins']} PQR)"
+                f"S({excess_10x['fast_blocks_ceil']}) = {excess_10x['scheduled_supply_at_fast_blocks_k_coins']} k CTN "
+                f"({excess_10x['share_of_max_supply_pct_2dp']} %, {excess_10x['scheduled_supply_at_fast_blocks_coins']} CTN)"
             ),
             "agrees": (
                 excess_10x["fast_blocks_ceil"] == 4_784
@@ -1309,8 +1309,8 @@ def build_report(
             "spec_location": "§6.2 bullet 2",
             "spec_value": "S(14,351) ≈ 114.0 k coins (0.54 %), < 3 d",
             "recomputed_value": (
-                f"S({excess_1000x['fast_blocks_ceil']}) = {excess_1000x['scheduled_supply_at_fast_blocks_k_coins']} k PQR "
-                f"({excess_1000x['share_of_max_supply_pct_2dp']} %, {excess_1000x['scheduled_supply_at_fast_blocks_coins']} PQR)"
+                f"S({excess_1000x['fast_blocks_ceil']}) = {excess_1000x['scheduled_supply_at_fast_blocks_k_coins']} k CTN "
+                f"({excess_1000x['share_of_max_supply_pct_2dp']} %, {excess_1000x['scheduled_supply_at_fast_blocks_coins']} CTN)"
             ),
             "agrees": (
                 excess_1000x["fast_blocks_ceil"] == 14_351
@@ -1379,8 +1379,8 @@ def build_report(
             "spec_value": "−4,642 blocks, 0 excess coins",
             "recomputed_value": (
                 f"{cold_hard_10x['horizon_block_delta']:+,d} blocks, "
-                f"0 excess coins (net vs plan {cold_hard_10x['horizon_net_delta_k_coins']} k PQR = "
-                f"{cold_hard_10x['horizon_net_delta_coins']} PQR)"
+                f"0 excess coins (net vs plan {cold_hard_10x['horizon_net_delta_k_coins']} k CTN = "
+                f"{cold_hard_10x['horizon_net_delta_coins']} CTN)"
             ),
             "agrees": cold_hard_10x["horizon_block_delta"] == -4_642,
             "explaining_assumption": (
@@ -1394,7 +1394,7 @@ def build_report(
             "spec_value": "+4,784 blocks (≈ +37.8 k coins)",
             "recomputed_value": (
                 f"{cold_easy_10x['horizon_block_delta']:+,d} blocks "
-                f"(+{cold_easy_10x['horizon_net_delta_k_coins']} k PQR = +{cold_easy_10x['horizon_net_delta_coins']} PQR)"
+                f"(+{cold_easy_10x['horizon_net_delta_k_coins']} k CTN = +{cold_easy_10x['horizon_net_delta_coins']} CTN)"
             ),
             "agrees": (
                 cold_easy_10x["horizon_block_delta"] == 4_784
@@ -1402,8 +1402,8 @@ def build_report(
             ),
             "explaining_assumption": (
                 "Spec uses asymptotic t -> inf block surplus ceil(1440*log2(10)) = +4,784 and "
-                "S(10,080+4,784) − S(10,080) = +37,842.38 PQR (≈ +37.8 k); at finite t = 14 d, "
-                "+4,769 blocks (+37,723.95 PQR ≈ +37.7 k, 99.7 % of asymptote) have completed."
+                "S(10,080+4,784) − S(10,080) = +37,842.38 CTN (≈ +37.8 k); at finite t = 14 d, "
+                "+4,769 blocks (+37,723.95 CTN ≈ +37.7 k, 99.7 % of asymptote) have completed."
             ),
         },
     ]

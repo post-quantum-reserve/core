@@ -12,7 +12,7 @@ use std::process::ExitCode;
 use zeroize::Zeroizing;
 
 pub const USAGE: &str = "\
-pqr-wallet: test wallet for the PQR testnet. Pre-launch: no coin exists yet.
+pqr-wallet: test wallet for the Continuon testnet. Pre-launch: no coin exists yet.
 
   new <wallet> --network testnet|regtest --genesis <id>
       Makes a wallet file with a new seed.

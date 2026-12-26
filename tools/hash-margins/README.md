@@ -1,6 +1,6 @@
 # L1 500-Year Hash Security Bounds (`tools/hash-margins`)
 
-Offline, zero-dependency Python 3 calculator that recomputes the 500-year hash security margins of the Continuon / PQR Layer 1 (`SHA3-256` protocol commitments and the `BLAKE3`-inside-`SHA3-256` `pow_hash` Proof of Work) using exact integer / rational arithmetic (`int`, `fractions.Fraction`) and 100-digit `decimal.Decimal` logarithms, relying strictly on generic query/birthday/Grover bounds and published proofs. Notes `000094` and `000095` are cited from [anthropics/crypto-notes](https://github.com/anthropics/crypto-notes) at commit `a9d52cd52f439085d5bcb306a8c318cd258878e9`; "proved" means proved in the note, with its authors' Lean proofs, which were not rebuilt here.
+Offline, zero-dependency Python 3 calculator that recomputes the 500-year hash security margins of the Continuon Layer 1 (`SHA3-256` protocol commitments and the `BLAKE3`-inside-`SHA3-256` `pow_hash` Proof of Work) using exact integer / rational arithmetic (`int`, `fractions.Fraction`) and 100-digit `decimal.Decimal` logarithms, relying strictly on generic query/birthday/Grover bounds and published proofs. Notes `000094` and `000095` are cited from [anthropics/crypto-notes](https://github.com/anthropics/crypto-notes) at commit `a9d52cd52f439085d5bcb306a8c318cd258878e9`; "proved" means proved in the note, with its authors' Lean proofs, which were not rebuilt here.
 
 ## Usage
 
@@ -35,7 +35,7 @@ The tool never opens a network connection and rejects malformed or untrusted `--
 
 3. **Joint quantum bound of the SHA-3 family (`anthropics/crypto-notes` Note `000094`):**
    - Theorem 1.1 / Theorem 10.4 and Corollary 10.7 (§10.4) prove in the **quantum ideal-permutation indifferentiability model** (superposition forward/inverse queries to a uniform random `1600`-bit permutation `φ, φ⁻¹` and superposition sponge hash queries, single-stage game with one stateful quantum adversary and no permutation-dependent advice, counting total real-world `φ, φ⁻¹` calls `q`) that any collection of distinct SHA-3 / SHAKE / cSHAKE functions is jointly indifferentiable from independent random oracles with distinguisher advantage at most `15 * q * sqrt((q + 4) / 2^c)`, where `c` is the smallest capacity in use `[proved]`:
-     - **`c = 512` bits** (current PQR L1: `SHA3-256` has `c = 512` in FIPS 202 Table 4, and `SLH-DSA-SHAKE-128s` uses `SHAKE256` with `c = 512` in FIPS 205 §11.1): **`2^167.3`** queries for advantage `<= 1/2` rounded down (matching Note `000094` Table 1; exact root `2^167.4` to nearest tenth; inner-collision attack ceiling `c / 3 = 170.7`).
+     - **`c = 512` bits** (current Continuon L1: `SHA3-256` has `c = 512` in FIPS 202 Table 4, and `SLH-DSA-SHAKE-128s` uses `SHAKE256` with `c = 512` in FIPS 205 §11.1): **`2^167.3`** queries for advantage `<= 1/2` rounded down (matching Note `000094` Table 1; exact root `2^167.4` to nearest tenth; inner-collision attack ceiling `c / 3 = 170.7`).
      - **`c = 256` bits** (if `SHAKE128` / `cSHAKE128` were ever added alongside `SHA3-256` / `SHAKE256`): **`2^82.0`** queries for advantage `<= 1/2` rounded down (matching Note `000094` Table 1; exact root `2^82.1` to nearest tenth; inner-collision attack ceiling `c / 3 = 85.3`).
 
 4. **Quantum collisions and memory (`anthropics/crypto-notes` Note `000095`):**

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Recompute the 500-year hash security bounds of the Continuon / PQR Layer 1.
+"""Recompute the 500-year hash security bounds of the Continuon Layer 1.
 
 Sources (generic costs and published proofs only):
 - rfcs/specs/wave2-tier1-consensus.md (v5.4): sections 2.1-2.3, 3.1-3.3, 4.1-4.5, 5, 8
@@ -1203,7 +1203,7 @@ def format_markdown_report(report: dict[str, Any]) -> str:
     )
 
     lines: list[str] = []
-    lines.append(f"Continuon / PQR Layer-1 Hash Security Bounds ({q1['years']}-Year Horizon)")
+    lines.append(f"Continuon Layer-1 Hash Security Bounds ({q1['years']}-Year Horizon)")
     lines.append("===============================================================")
     lines.append("")
     lines.append("Summary Table (every figure marked as generic, proved + model, computed, or assumed)")
@@ -1303,7 +1303,7 @@ def format_markdown_report(report: dict[str, Any]) -> str:
         "phi^-1 calls; simulator gate overhead is O~(T^2 (r + c)) when composing with computational assumptions)."
     )
     lines.append(
-        f"- Smallest capacity c = 512 bits (PQR L1 today: SHA3-256 has c = 512 in FIPS 202 Table 4, and "
+        f"- Smallest capacity c = 512 bits (Continuon L1 today: SHA3-256 has c = 512 in FIPS 202 Table 4, and "
         f"SLH-DSA-SHAKE-128s uses SHAKE256 with c = 512 in FIPS 205 section 11.1): for advantage <= 1/2, "
         f"log2(q) = {q3_512['log2_floor_1dp']} rounded down (Note 000094 Table 1) / {q3_512['log2_nearest_1dp']} "
         f"to nearest tenth (matching inner-collision attack c/3 = {q3_512['inner_collision_attack_log2_1dp']}) [proved]."

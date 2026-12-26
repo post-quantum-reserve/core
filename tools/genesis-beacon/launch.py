@@ -858,7 +858,7 @@ class _CleanArgumentParser(argparse.ArgumentParser):
 def _build_parser() -> _CleanArgumentParser:
     parser = _CleanArgumentParser(
         prog="launch.py",
-        description="Calculate and verify PQR Mainnet genesis beacon inputs offline (stdlib only).",
+        description="Calculate and verify Continuon Mainnet genesis beacon inputs offline (stdlib only).",
     )
     subparsers = parser.add_subparsers(dest="subcommand", required=True)
 

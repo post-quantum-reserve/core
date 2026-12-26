@@ -1,4 +1,4 @@
-# Contributing to Post-Quantum Reserve
+# Contributing to Continuon
 
 ## What is open before launch?
 

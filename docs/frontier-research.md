@@ -1,4 +1,4 @@
-# What could change PQR’s design decisions?
+# What could change Continuon’s design decisions?
 
 Research notes, 12 December 2026 · [Baseline e64e8b9](https://github.com/continuon-org/core/tree/e64e8b9805d1382f37cc91be413afe77da046a07) · Pre-launch: no coin exists yet.
 
@@ -6,7 +6,7 @@ Start with **what an heir can establish**. A missing authorization rule could ma
 
 ## 1. What survives a wallet vendor or a signature scheme?
 
-[Study #156](https://github.com/post-quantum-reserve/core/issues/156) feeds [the century exercise](https://github.com/post-quantum-reserve/core/pull/131) and [wallet reconstruction](https://github.com/post-quantum-reserve/core/issues/144). The [Bitcoin demonstration](https://github.com/Roasbeef/bip32-pq-zkp) proves knowledge of a derivation leading to a specific Taproot output. Its proposed use for recovery relies on Bitcoin adopting a different authorization rule. It supplies no derivation standard or alternative spend path for PQR.
+[Study #156](https://github.com/post-quantum-reserve/core/issues/156) feeds [the century exercise](https://github.com/post-quantum-reserve/core/pull/131) and [wallet reconstruction](https://github.com/post-quantum-reserve/core/issues/144). The [Bitcoin demonstration](https://github.com/Roasbeef/bip32-pq-zkp) proves knowledge of a derivation leading to a specific Taproot output. Its proposed use for recovery relies on Bitcoin adopting a different authorization rule. It supplies no derivation standard or alternative spend path for Continuon.
 
 First pass under [Wave 2 §§4.2–4.4](../rfcs/specs/wave2-tier1-consensus.md), assuming an otherwise valid transaction and independently replayed history. These are predictions for synthetic cases, pending independent reconstruction.
 
@@ -27,11 +27,11 @@ The two Testnet schemes are alternatives **across outputs**. One output binds on
 
 [Study #157](https://github.com/post-quantum-reserve/core/issues/157) concerns [#103 Stage 1](https://github.com/post-quantum-reserve/core/pull/103) and [#104](https://github.com/post-quantum-reserve/core/issues/104). Three frequently compared proofs have different jobs.
 
-| Reference | What the source describes | What a PQR comparison must add |
+| Reference | What the source describes | What a Continuon comparison must add |
 | --- | --- | --- |
 | [Bitcoin state proof, November 2026](https://delvingbitcoin.org/t/a-stark-proof-of-bitcoins-utxo-set-at-block-972-500-with-circuits-proven-in-lean/3070) | Headers from genesis, state replay from a pinned snapshot at 935,000 through 972,500, with scripts and signatures omitted | Separate initial trust, state access, signatures, contextual rules and tip selection |
-| [Ethereum PQ devnets](https://pq.ethereum.org/plan/) | Aggregating hash-based XMSS validator attestations | Measure the different messages, keys and both PQR SLH-DSA schemes |
-| [Bitcoin block-wide aggregation proposal](https://delvingbitcoin.org/t/block-wide-signature-aggregation-via-snarks/2875) | Compact evidence about transaction signatures | Specify exactly which witness bytes are covered and how they bind to the selected PQR header |
+| [Ethereum PQ devnets](https://pq.ethereum.org/plan/) | Aggregating hash-based XMSS validator attestations | Measure the different messages, keys and both Continuon SLH-DSA schemes |
+| [Bitcoin block-wide aggregation proposal](https://delvingbitcoin.org/t/block-wide-signature-aggregation-via-snarks/2875) | Compact evidence about transaction signatures | Specify exactly which witness bytes are covered and how they bind to the selected Continuon header |
 
 ### Reproduce the first estimate
 
@@ -88,7 +88,7 @@ For matched windows and quality, report customer revenue net of discounts less a
 | [x402](https://www.coinbase.com/en-gb/developer-platform/discover/launches/x402), [AP2](https://cloud.google.com/blog/products/ai-machine-learning/announcing-agents-to-payments-ap2-protocol), [MPP](https://mpp.dev/blog/sessions-improved) | For [#155](https://github.com/post-quantum-reserve/core/issues/155), identify the last authorization that actually releases funds if a buyer disappears. Compare identical tasks on an incumbent rail under #151. |
 | [BitVM3](https://bitvm.org/bitvm3.pdf) and [a STARK bridge study](https://delvingbitcoin.org/t/toward-efficient-post-quantum-bitcoin-bridges/3079) | Under #155 identify which setup, contest window, data and enforcement conditions the example needs. For [#154](https://github.com/post-quantum-reserve/core/issues/154) test whether the buyer still obtains the record. |
 | [Tachyon](https://seanbowe.com/blog/tachyaction-at-a-distance/), [ERC-7984](https://eips.ethereum.org/EIPS/eip-7984) and [Zama](https://docs.zama.org/protocol/zama-protocol-litepaper) | Under #144 R3 record what disappears with the delivery service, data store or decryption parties. Keep private applications external. |
-| [Bittensor subnet emissions](https://www.bittensor.com/docs/concepts/emissions) | Compare a voluntary funding experiment only if it reports external service demand independently of rewards. Market-directed issuance conflicts with PQR’s [pure PoW policy](../CONSTITUTION.md). |
+| [Bittensor subnet emissions](https://www.bittensor.com/docs/concepts/emissions) | Compare a voluntary funding experiment only if it reports external service demand independently of rewards. Market-directed issuance conflicts with Continuon’s [pure PoW policy](../CONSTITUTION.md). |
 | [Quantum one-shot signatures](https://arxiv.org/abs/2510.10899) and [circuit study](https://arxiv.org/abs/2606.23612) | Revisit for #156 when a complete demonstrator accounts for the outstanding obfuscation requirements and custody over time. A consumed signing state raises a distinct backup question. |
 
 ## Recording a result

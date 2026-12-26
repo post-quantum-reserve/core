@@ -20,7 +20,7 @@ Consider a payment of 30,000 satoshis with a 1,000 satoshi fee. The owner has se
 
 [Try the three cases on paper](trial.md) · [Read the decision rules](#decision-rules) · [Review the proof target](#verification-plan)
 
-> **Research only.** This folder defines an experiment with synthetic data. No Aegis software, custody service, hardware support or checked proof ships here. PQR is pre-launch. No coin exists yet. Aegis requires no new asset, account, hosted service, protocol change or Testnet dependency.
+> **Research only.** This folder defines an experiment with synthetic data. No Aegis software, custody service, hardware support or checked proof ships here. Continuon is pre-launch. No coin exists yet. Aegis requires no new asset, account, hosted service, protocol change or Testnet dependency.
 
 ## 2027 target
 

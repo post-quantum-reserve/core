@@ -208,6 +208,6 @@ fn amounts_have_one_reading() {
     ] {
         assert_eq!(atoms_from_text(text), None, "{text}");
     }
-    assert_eq!(coins_text(1_050_000_007), "10.50000007 PQR");
-    assert_eq!(coins_text(99), "0.00000099 PQR");
+    assert_eq!(coins_text(1_050_000_007), "10.50000007 CTN");
+    assert_eq!(coins_text(99), "0.00000099 CTN");
 }

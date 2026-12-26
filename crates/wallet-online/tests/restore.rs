@@ -244,7 +244,7 @@ fn a_restored_wallet_finds_its_coins_and_pays() {
     };
     for (rate, fee) in [(5_000, "0.00084500"), (100_000, "0.01690000")] {
         let (output, _, _) = asks(rate);
-        assert!(output.contains(&format!("Fee      {fee} PQR")), "{output}");
+        assert!(output.contains(&format!("Fee      {fee} CTN")), "{output}");
     }
     let rising = serve(Arc::new(Rising(service.clone())));
     let port = rising.port().to_string();
@@ -258,7 +258,7 @@ fn a_restored_wallet_finds_its_coins_and_pays() {
         let mut output = Vec::new();
         wallet_online::run(&args, &mut &b""[..], &mut output).unwrap_err();
         let output = String::from_utf8(output).unwrap();
-        assert!(output.contains(&format!("Fee      {fee} PQR")), "{output}");
+        assert!(output.contains(&format!("Fee      {fee} CTN")), "{output}");
     }
     let (output, error, signed) = asks(100_001);
     assert!(output.is_empty() && !signed, "{output}");
@@ -271,7 +271,7 @@ fn a_restored_wallet_finds_its_coins_and_pays() {
     let early = dir.file("early");
     let payment = ["send", &restored, &to, "10", "--out", &early, "--yes"];
     let sent = online(&payment);
-    assert!(sent.contains("Fee      0.00016900 PQR"), "{sent}");
+    assert!(sent.contains("Fee      0.00016900 CTN"), "{sent}");
     let payment = ["send", &restored, &to, "10.5", "--out", &first];
     let sent = at(
         node,
@@ -284,12 +284,12 @@ fn a_restored_wallet_finds_its_coins_and_pays() {
     // It spends the two largest coins, which are the oldest ones.
     let change = coins[0] + coins[1] - 1_050_033_800;
     for line in [
-        format!("Pays     10.50000000 PQR to {to}"),
+        format!("Pays     10.50000000 CTN to {to}"),
         format!(
             "Change   {} back to this wallet, shake change key 2",
             coins_text(change)
         ),
-        "Leaves   10.50033800 PQR in total, with 1 payment(s)".into(),
+        "Leaves   10.50033800 CTN in total, with 1 payment(s)".into(),
         "Type yes to sign: Signed.".into(),
     ] {
         assert!(sent.lines().any(|l| l == line), "{line}\n{sent}");
@@ -403,16 +403,16 @@ fn a_restored_wallet_finds_its_coins_and_pays() {
         assert!(error.contains(part), "{error}");
     }
 
-    // All coins but one PQR, also the far one, with the default fee and without a question. The fee
+    // All coins but one CTN, also the far one, with the default fee and without a question. The fee
     // is for three inputs and two outputs.
     let all = coins_text(1_050_000_000 + 1_100_000_000 + far - 100_000_000);
-    let all = all.trim_end_matches(" PQR");
+    let all = all.trim_end_matches(" CTN");
     let to = address(&restored, &["--index", "2"]);
     let options = ["--out", &last, "--gap", "21", "--scheme", "sha2", "--yes"];
     let sent = online(&[&["send", &other, &to, all][..], &options].concat());
     for line in [
-        "Change   0.99975170 PQR back to this wallet, sha2 change key 0",
-        "Fee      0.00024830 PQR",
+        "Change   0.99975170 CTN back to this wallet, sha2 change key 0",
+        "Fee      0.00024830 CTN",
     ] {
         assert!(sent.lines().any(|l| l == line), "{sent}");
     }
@@ -674,7 +674,7 @@ fn a_saved_scan_changes_only_the_speed() {
     offline(&[&["new", &me][..], &network].concat(), "");
     let (empty, read) = at(one, "balance", &me);
     assert!(
-        empty.contains("Mined    0.00000000 PQR in 0 coin(s)"),
+        empty.contains("Mined    0.00000000 CTN in 0 coin(s)"),
         "{empty}"
     );
     assert_eq!(read, 8);

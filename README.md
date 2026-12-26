@@ -1,22 +1,24 @@
-# Post-Quantum Reserve (PQR)
+# Continuon (CTN)
 
 [![CI Verification Gates](https://github.com/continuon-org/core/actions/workflows/ci-gates.yml/badge.svg)](https://github.com/continuon-org/core/actions/workflows/ci-gates.yml)
 [![Lean 4](https://img.shields.io/badge/Lean_4-v4.36.0_(0_sorry)-5319E7.svg)](./lean/formalization.yaml)
 [![License](https://img.shields.io/badge/License-MIT_OR_Apache--2.0-0E8A16.svg)](./deny.toml)
 [![Open in GitHub Codespaces](https://img.shields.io/badge/Codespaces-Rust_%2B_Lean_4_Ready-1D76DB?logo=github)](https://codespaces.new/continuon-org/core)
 
-> **A pre-launch proof-of-work project with a 21 million PQR cap, no premine, hash-based signatures and Lean 4 proofs for selected prototype properties.**
+> **A pre-launch proof-of-work project with a 21 million CTN cap, no premine, hash-based signatures and Lean 4 proofs for selected prototype properties.**
 
 > [!NOTE]
-> **Pre-launch. No coin exists yet.** There is no token, sale, airdrop or presale, and there never will be one. PQR will only come into existence by mining after Mainnet launches. The design is still open and changes through public [RFCs](./rfcs/README.md). Anyone offering PQR today is not us.
+> **Pre-launch. No coin exists yet.** There is no token, sale, airdrop or presale, and there never will be one. CTN will only come into existence by mining after Mainnet launches. The design is still open and changes through public [RFCs](./rfcs/README.md). Anyone offering CTN today is not us.
+>
+> **New name.** This project was called Post-Quantum Reserve (PQR) until December 2026. Some program and file names still say `pqr`.
 
 ## What It Is
 
-Post-Quantum Reserve (PQR) is designed for long-term saving. The design uses hash-based signatures (NIST FIPS 205 SLH-DSA) and freezes the base layer after launch, with no admin keys, on-chain governance or smart contracts.
+Continuon (CTN) is designed for long-term saving. The design uses hash-based signatures (NIST FIPS 205 SLH-DSA) and freezes the base layer after launch, with no admin keys, on-chain governance or smart contracts.
 
 | | |
 | --- | --- |
-| **Supply** | 21,000,000 PQR maximum, never exceeded. 1 PQR = 10⁸ atoms. |
+| **Supply** | 21,000,000 CTN maximum, never exceeded. 1 CTN = 10⁸ atoms. |
 | **Issuance** | 100% to proof-of-work miners. No premine, founder, foundation or treasury allocation. Block 0 pays nothing. |
 | **Schedule** | Half in the first decade, half of what remains in twice the time (75% by year 30, 87.5% by year 70, 93.75% by year 150). [Details](./docs/monetary-policy.md). |
 | **Signatures** | Hash-based `SLH-DSA-128s` across two hash families (SHA-2 and Keccak). No elliptic curves anywhere in consensus. |
@@ -34,8 +36,8 @@ Post-Quantum Reserve (PQR) is designed for long-term saving. The design uses has
 
 ## Why It Exists
 
-1. **Quantum computers threaten today's savings coins.** Bitcoin and most other coins secure ownership with elliptic-curve signatures, which a large quantum computer could break. Moving existing coins to safe signatures needs coordinated upgrades that may take years. PQR uses hash-based signatures from block 1, so there is nothing to migrate.
-2. **AI changes who can attack and who can review.** AI speeds up both finding weaknesses and writing code faster than people can check it. PQR answers by keeping the base layer small, proving its rules mechanically, and freezing it after launch so that nobody, human or AI, can capture governance.
+1. **Quantum computers threaten today's savings coins.** Bitcoin and most other coins secure ownership with elliptic-curve signatures, which a large quantum computer could break. Moving existing coins to safe signatures needs coordinated upgrades that may take years. Continuon uses hash-based signatures from block 1, so there is nothing to migrate.
+2. **AI changes who can attack and who can review.** AI speeds up both finding weaknesses and writing code faster than people can check it. Continuon answers by keeping the base layer small, proving its rules mechanically, and freezing it after launch so that nobody, human or AI, can capture governance.
 3. **Fair from the first block.** Nobody gets coins without mining them. The schedule pays early miners less than Bitcoin did at the same age (9.1% of the 21 million maximum in year 1, versus 12.5% for Bitcoin) and leaves real issuance for people who arrive decades later.
 
 ## How Decisions Are Made

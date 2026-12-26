@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Model how false block timestamps affect ASERT-2d difficulty and PQR issuance.
+"""Model how false block timestamps affect ASERT-2d difficulty and CTN issuance.
 
 Implements Wave 2 Tier-1 consensus timestamp, n_bits, ASERT-2d, and Expanding
 Frontier emission rules directly from rfcs/specs/wave2-tier1-consensus.md
@@ -1083,8 +1083,8 @@ def render_markdown_report(report: dict[str, Any]) -> str:
         f"mean `{hon['blocks']['mean']:.1f}` blocks (spread `{hon['blocks']['min']:.0f}..{hon['blocks']['max']:.0f}`, "
         f"sd `{hon['blocks']['sd']:.1f}`), mean block time `{hon['avg_block_time_s']['mean']:.3f} s` "
         f"(spread `{hon['avg_block_time_s']['min']:.3f}..{hon['avg_block_time_s']['max']:.3f} s`), "
-        f"mean supply `{hon['coins_pqr']['mean']:,.2f} PQR` "
-        f"(spread `{hon['coins_pqr']['min']:,.2f}..{hon['coins_pqr']['max']:,.2f} PQR`)."
+        f"mean supply `{hon['coins_pqr']['mean']:,.2f} CTN` "
+        f"(spread `{hon['coins_pqr']['min']:,.2f}..{hon['coins_pqr']['max']:,.2f} CTN`)."
     )
     lines.append(
         f"- **Constant `±900 s` target bound (§3.3.1, `H = 172,800 s`) [computed]:** "
@@ -1104,7 +1104,7 @@ def render_markdown_report(report: dict[str, Any]) -> str:
     )
     lines.append("")
     lines.append(
-        "| Share | Plan | Avg block time (Δ vs honest) | Difficulty Δ vs honest `[worst drop .. worst rise]` | Extra / missing chain coins (PQR) | Dishonest miner coin Δ (PQR) | Dishonest block share (Δ vs hash share) |"
+        "| Share | Plan | Avg block time (Δ vs honest) | Difficulty Δ vs honest `[worst drop .. worst rise]` | Extra / missing chain coins (CTN) | Dishonest miner coin Δ (CTN) | Dishonest block share (Δ vs hash share) |"
     )
     lines.append("| --- | --- | --- | --- | --- | --- | --- |")
 
@@ -1139,7 +1139,7 @@ def render_markdown_report(report: dict[str, Any]) -> str:
     fp = maj["forward_predated_30d"]
     sc = maj["stateless_consensus_limits"]
     lines.append(
-        f"| {maj_pct} Majority Scenario (no `local_clock + 900` check) | Blocks in {maj_days} d (`{maj['nominal_honest_blocks']:,}` nominal) | Avg block time | Reported time after {maj_days} d | Difficulty range vs genesis | Coins vs {maj_days} d nominal (PQR) |"
+        f"| {maj_pct} Majority Scenario (no `local_clock + 900` check) | Blocks in {maj_days} d (`{maj['nominal_honest_blocks']:,}` nominal) | Avg block time | Reported time after {maj_days} d | Difficulty range vs genesis | Coins vs {maj_days} d nominal (CTN) |"
     )
     lines.append("| --- | --- | --- | --- | --- | --- |")
     lines.append(

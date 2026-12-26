@@ -129,14 +129,14 @@ fn signing_shows_the_request_and_asks() {
     let expected = format!(
         "\
 Network  testnet, genesis {GENESIS}
-Pays     30.00000000 PQR to {}
-Change   22.49000000 PQR back to this wallet, shake change key 0
-Burns    0.00000001 PQR for ever, with the data \"6869\"
-Fee      0.01000000 PQR
-Spends   52.50000001 PQR from 2 input(s)
+Pays     30.00000000 CTN to {}
+Change   22.49000000 CTN back to this wallet, shake change key 0
+Burns    0.00000001 CTN for ever, with the data \"6869\"
+Fee      0.01000000 CTN
+Spends   52.50000001 CTN from 2 input(s)
 Valid    from height 1000
 Valid    once every input has its required age, at most 720 blocks
-Leaves   30.01000001 PQR in total, with 1 payment(s)
+Leaves   30.01000001 CTN in total, with 1 payment(s)
 ",
         wallet::text::Address {
             network: wallet::keys::Network::Testnet,
@@ -229,15 +229,15 @@ fn a_regtest_request_is_shown_and_signed() {
     let expected = format!(
         "\
 Network  regtest, genesis {}
-Change   0.00000004 PQR back to this wallet, sha2 change key 300
-Pays     0.00000002 PQR to {PAYEE}
-Change   0.00000005 PQR back to this wallet, shake change key 1
-Pays     0.00000001 PQR to {PAYEE}
-Fee      0.00000000 PQR
-Spends   0.00000012 PQR from 2 input(s)
+Change   0.00000004 CTN back to this wallet, sha2 change key 300
+Pays     0.00000002 CTN to {PAYEE}
+Change   0.00000005 CTN back to this wallet, shake change key 1
+Pays     0.00000001 CTN to {PAYEE}
+Fee      0.00000000 CTN
+Spends   0.00000012 CTN from 2 input(s)
 Valid    from height 1
 Valid    once every input has its required age, at most 9 blocks
-Leaves   0.00000003 PQR in total, with 2 payment(s)
+Leaves   0.00000003 CTN in total, with 2 payment(s)
 ",
         "05".repeat(32)
     );

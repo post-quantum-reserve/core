@@ -1,9 +1,9 @@
-# Writing style for PQR docs
+# Writing style for Continuon docs
 
 A short word list for README, RFC and docs prose. Spec text and code keep their exact terms.
 
 **Use**
-- "PQR" for the coin, and "atoms" (10⁻⁸ PQR) only in technical text.
+- "Continuon" for the project, the network and its software. "CTN" for the coin and for amounts, and "atoms" (10⁻⁸ CTN) only in technical text.
 - "21 million maximum" (not "21M hard cap that will be reached").
 - "Pre-launch: no coin exists yet" anywhere money is mentioned before Mainnet.
 - "Hash-based signatures" before "SLH-DSA-128s" for general readers.

@@ -465,7 +465,7 @@ pub fn render_markdown(report: &SimulationReport) -> String {
 
     let _ = writeln!(
         out,
-        "# Post-Quantum Reserve — Adversary Simulation Report (`crates/adversary-sim`)"
+        "# Continuon — Adversary Simulation Report (`crates/adversary-sim`)"
     );
     let _ = writeln!(out);
     let _ = writeln!(
