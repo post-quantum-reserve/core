@@ -389,12 +389,21 @@ def clean_tree(pkg: Path, mods: list[Path], root: Path) -> tuple[Path, dict[str,
     return clean / pkgs[0].name, clean_env(LEAN_PATH=f"{lean}/lib/lean{os.pathsep}{lib}")
 
 
+def needs_audit(pkg: Path) -> bool:
+    """Whether the package must have an Axioms.lean: all under lean/ but the one with statements only."""
+    pkg = pkg.resolve()
+    return pkg.parent == REPO / "lean" and pkg.name != "open-challenges"
+
+
 def judge(pkg: Path, libs: list[Path], exes: list[Path], paranoid: bool) -> int:
     """Replay the package and run its Axioms.lean, both on a clean tree."""
     with tempfile.TemporaryDirectory() as d:
         clean, env = clean_tree(pkg, libs + exes, Path(d).resolve())
         code = replay(clean, env, libs, exes, paranoid)
-        if code == 0 and (clean / "Axioms.lean").is_file():
+        if not (clean / "Axioms.lean").is_file():
+            if needs_audit(pkg):
+                raise ValueError("no Axioms.lean in the package's own folder, so nothing checks its axioms")
+        elif code == 0:
             axioms = subprocess.run(["lean", "--run", "Axioms.lean"], cwd=clean, env=env, text=True,
                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
             code = axioms.returncode
@@ -406,9 +415,9 @@ def judge(pkg: Path, libs: list[Path], exes: list[Path], paranoid: bool) -> int:
 def compare_vectors(pkg: Path, root: Path) -> int:
     """Run the package's programs that print test vectors, and compare each with its file.
 
-    They run on their own copy of the sources, in a sandbox that can write only there. A program
-    may import only locked files and VECTOR_SOURCES. So no proof file, whose code runs when it is
-    built, can change what a program prints.
+    Each runs on its own copy of the sources, in a sandbox that can write only there. A program may
+    import only locked files and VECTOR_SOURCES. So no proof file, whose code runs when it is built,
+    and no other program can change what a program prints.
     """
     vectors = VECTORS.get(pkg.resolve().name, {})
     programs = {lean_name(exe["name"])[-1]: lean_name(exe.get("root", exe["name"]))
@@ -424,18 +433,19 @@ def compare_vectors(pkg: Path, root: Path) -> int:
         if path.is_symlink():  # perhaps into .lake, where a proof can write when it is built
             raise ValueError(f"{path.relative_to(REPO)} is a symlink")
     pkgs = [pkg.resolve(), *dependencies(pkg)]
-    copy_sources(pkgs, root)
-    closure_of(pkgs, root, list(programs.values()), g1_patterns() + VECTOR_SOURCES,
-               "but a program that prints vectors may import only locked files and other files of "
-               "test values: a proof could change what it prints")
-    lean = os.path.realpath(lean_prefix(root / pkg.resolve().name))
-    sandbox = ["bwrap", "--unshare-all", "--die-with-parent", "--dev", "/dev", "--proc", "/proc",
-               "--tmpfs", "/tmp", "--ro-bind", "/usr", "/usr", "--symlink", "usr/bin", "/bin",
-               "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64",
-               "--ro-bind", lean, lean, "--bind", str(root), str(root),
-               "--chdir", str(root / pkg.resolve().name)]
     code = 0
     for name, file in vectors.items():
+        tree = root / name
+        copy_sources(pkgs, tree)
+        closure_of(pkgs, tree, [programs[name]], g1_patterns() + VECTOR_SOURCES,
+                   "but a program that prints vectors may import only locked files and other files of "
+                   "test values: a proof could change what it prints")
+        cwd = tree / pkgs[0].name
+        lean = os.path.realpath(lean_prefix(cwd))
+        sandbox = ["bwrap", "--unshare-all", "--die-with-parent", "--dev", "/dev", "--proc", "/proc",
+                   "--tmpfs", "/tmp", "--ro-bind", "/usr", "/usr", "--symlink", "usr/bin", "/bin",
+                   "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64",
+                   "--ro-bind", lean, lean, "--bind", str(tree), str(tree), "--chdir", str(cwd)]
         done = subprocess.run([*sandbox, f"{lean}/bin/lake", "exe", name], stdout=subprocess.PIPE,
                               stderr=subprocess.PIPE, env=clean_env(PATH=f"{lean}/bin:/usr/bin"))
         committed = (REPO / "vectors" / file).read_bytes()

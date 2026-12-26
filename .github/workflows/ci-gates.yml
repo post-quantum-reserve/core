@@ -349,6 +349,13 @@ jobs:
           scripts/install_lean.sh "$RUNNER_TEMP/lean"
           echo "$RUNNER_TEMP/lean/bin" >> "$GITHUB_PATH"
 
+      # First, because these audits are not G1-locked and the next steps build the PR's proofs, whose
+      # code could repair an audit that the PR has gutted.
+      - name: Test that the audits under verification/ refuse false proofs
+        env:
+          LEAN_CHECK_REQUIRE_LAKE: "1"
+        run: python3 -I scripts/test_axiom_audits.py -v AxiomAuditTests.test_verification_packages
+
       - name: Run Lake-backed proof inventory tests
         env:
           LEAN_CHECK_REQUIRE_LAKE: "1"

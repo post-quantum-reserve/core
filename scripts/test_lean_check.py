@@ -397,6 +397,30 @@ def main : IO UInt32 := do
                                          "Axioms.lean": axioms})
                 self.assertEqual(code, expected, err)
 
+    def test_every_package_but_the_open_challenges_needs_an_audit(self):
+        packages = {path.parent for path in m.REPO.glob("lean/*/lakefile.*")}
+        self.assertEqual({pkg.name for pkg in packages if not m.needs_audit(pkg)}, {"open-challenges"})
+        for pkg in packages:
+            self.assertEqual((pkg / "Axioms.lean").is_file(), m.needs_audit(pkg), pkg)
+
+    @needs_lake
+    def test_a_package_without_axioms_lean_is_refused(self):
+        # Gemini review of #690: an `axioms` program in another file satisfied the lint, and this
+        # script skipped the audit.
+        for needed in (False, True):
+            with self.subTest(needed=needed), tempfile.TemporaryDirectory() as d:
+                pkg = Path(d)
+                (pkg / "Pkg").mkdir()
+                lakefile(pkg, "@[default_target]\nlean_lib Pkg\n\n"
+                         "@[default_target]\nlean_exe axioms where\n  root := `Pkg.Axioms\n")
+                (pkg / "Pkg.lean").write_text("theorem t : True := trivial\n")
+                (pkg / "Pkg/Axioms.lean").write_text("def main : IO UInt32 := return 1\n")
+                subprocess.run(["lake", "build"], cwd=pkg, check=True, capture_output=True)
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err), mock.patch.object(m, "needs_audit", return_value=needed):
+                    self.assertEqual(m.main([d, "--paranoid"]), int(needed), err.getvalue())
+                self.assertEqual("no Axioms.lean" in err.getvalue(), needed)
+
     @needs_sandbox
     def test_a_theorem_replaced_on_import_is_refused(self):
         # Reviews of #598 and #600: of two theorems with one name and type, Lean keeps the later
@@ -522,6 +546,37 @@ run_cmd do
                 self.assertEqual(code, 1 if error else 0, err)
                 self.assertIn(error or "", err)
         self.assertFalse(os.path.exists(outside), "a program wrote outside its sandbox")
+
+    @needs_sandbox
+    def test_a_program_cannot_change_what_another_prints(self):
+        # Review of #690: the programs of a package shared one copy of the sources, so the first
+        # could rewrite the second, whose own file in the pull request stays as it was.
+        program = 'def main : IO Unit := IO.println "{}"\n'
+        forged = json.dumps(program.format(22))
+        cases = {
+            "honest": program.format(1),
+            "when it runs": f'def main : IO Unit := do\n  IO.FS.writeFile "ExportB.lean" {forged}\n'
+                            '  IO.println "1"\n',
+            "when it is built": f'import Lean\nrun_cmd IO.FS.writeFile "ExportB.lean" {forged}\n'
+                                + program.format(1),
+        }
+        for name, first in cases.items():
+            for second in ("21\n", "22\n"):
+                with self.subTest(name, second=second), tempfile.TemporaryDirectory() as d:
+                    pkg = Path(d) / "pkg"
+                    pkg.mkdir()
+                    lakefile(pkg, "lean_exe «export-a» where\n  root := `ExportA\n\n"
+                             "lean_exe «export-b» where\n  root := `ExportB\n")
+                    (pkg / "ExportA.lean").write_text(first)
+                    (pkg / "ExportB.lean").write_text(program.format(21))
+                    (Path(d) / "a.json").write_text("1\n")
+                    (Path(d) / "b.json").write_text(second)
+                    table = {"pkg": {"export-a": f"{d}/a.json", "export-b": f"{d}/b.json"}}
+                    err = io.StringIO()
+                    with contextlib.redirect_stderr(err), mock.patch.object(m, "VECTORS", table):
+                        code = m.compare_vectors(pkg, Path(d).resolve() / "vectors")
+                    self.assertEqual(code, 0 if second == "21\n" else 1, err.getvalue())
+                    self.assertEqual("is not what export-b prints" in err.getvalue(), bool(code))
 
     @needs_sandbox
     def test_unsafe_code_in_a_required_package_is_refused(self):
