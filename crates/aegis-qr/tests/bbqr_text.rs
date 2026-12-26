@@ -31,7 +31,7 @@
 //! ```
 
 use aegis_qr::bbqr::{self, BbqrDecoder, BbqrError, Encoding, FileType};
-use aegis_qr::{ScanError, Scanner};
+use aegis_qr::{Payload, Progress, ScanError, Scanner};
 
 /// Coldcard documentation example: combined BIP 84 account 0 descriptor.
 const WPKH_COMBINED: &str = "wpkh([0f056943/84h/0h/0h]xpub6CaWStGvcXqM8BH3Grg4Ae1SrRhXPN67Sr3HJoEZLmz51QaR9a7wSD5gRBVtTSH7mKsfoAEScB8jRPsWX1VBayBFYKUNwG7JqhWczbq4U99/<0;1>/*)#l07d6h6y";
@@ -214,4 +214,51 @@ fn text_decoder_keeps_its_kind_after_a_finished_series_fails_to_decode() {
         td.result().unwrap(),
         &(FileType::Text, WPKH_TWO_LINE.as_bytes().to_vec())
     );
+}
+
+/// Python: `z = zlib.compressobj(9, zlib.DEFLATED, -10)` over `b"psbt\xff" + bytes(3000)`,
+/// then unpadded Base32: a stream that inflates to far more than twice its size.
+const ZEROS_Z: &str = "5XAUCEIAAACAAMCZEVYEO73KPBWKXTWZAAAABXR3";
+
+#[test]
+fn a_compressed_file_ends_where_its_last_frame_ends() {
+    // #686, F-34: bytes after the end of the deflate stream were dropped
+    // without a word.
+    let mut psbt = b"psbt\xff".to_vec();
+    psbt.extend([0u8; 3000]);
+    let mut d = BbqrDecoder::new();
+    d.receive(&format!("B$ZP0100{ZEROS_Z}")).unwrap();
+    assert_eq!(d.result(), Some(&(FileType::Psbt, psbt)));
+
+    let raw = aegis_qr::text::base32_decode(ZEROS_Z).unwrap();
+    for extra in [&b"\0"[..], b"more bytes"] {
+        let text = aegis_qr::text::base32_encode(&[&raw[..], extra].concat());
+        let r = BbqrDecoder::new().receive(&format!("B$ZP0100{text}"));
+        assert_eq!(r, Err(BbqrError::Inflate), "{extra:?}");
+    }
+    let cut = aegis_qr::text::base32_encode(&raw[..raw.len() - 1]);
+    let r = BbqrDecoder::new().receive(&format!("B$ZP0100{cut}"));
+    assert_eq!(r, Err(BbqrError::Inflate));
+}
+
+#[test]
+fn a_frame_of_another_file_starts_the_scan_again() {
+    // #686, F-34: after a mismatch the scanner kept the first file's frame and
+    // put the second file's next frame behind it.
+    let file = |n: u8| [&b"psbt\xff"[..], &[n; 35]].concat();
+    let (a, b) = (file(1), file(2));
+    let split = |f: &[u8]| bbqr::split(f, FileType::Psbt, Encoding::Base32, 40).unwrap();
+    let (fa, fb) = (split(&a), split(&b));
+    assert_eq!((fa.len(), fb.len()), (2, 2));
+    let mut s = Scanner::new();
+    assert!(matches!(
+        s.receive(&fa[0]),
+        Ok(Progress::Incomplete { received: 1, .. })
+    ));
+    assert_eq!(s.receive(&fb[0]), Err(ScanError::Bbqr(BbqrError::Mismatch)));
+    assert!(matches!(
+        s.receive(&fb[1]),
+        Ok(Progress::Incomplete { received: 1, .. })
+    ));
+    assert_eq!(s.receive(&fb[0]), Ok(Progress::Complete(Payload::Psbt(b))));
 }
