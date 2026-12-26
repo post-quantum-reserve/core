@@ -3635,8 +3635,8 @@ fn a_wait_lasts_a_day_whatever_the_clock_says() {
     let s = app.check(&wallet_psbt(BOB_SCRIPT, 40_000, 152).0, &chain(t), t, None);
     assert_eq!(s["decision"], "WAIT", "{s}");
     let r = app.release(&mut m, &txid, &chain(t), t);
-    // The chain's median time is an hour behind here, and the timer has 600 s.
-    let end = t - 3600 + DAY - 600;
+    // The timer has 600 s. The chain's median time is an hour behind, which must not show.
+    let end = t + DAY - 600;
     assert_eq!((&r["result"], &r["release_at"]), (&json!("too_early"), &json!(end)), "{r}");
     let v = app.view(t, t - 3600);
     let a = &v["approvals"][0];
@@ -3650,6 +3650,72 @@ fn a_wait_lasts_a_day_whatever_the_clock_says() {
     app.tick(41 * DAY);
     let r = app.release(&mut m, &txid, &chain(t), t);
     assert_eq!(r["result"], "show", "{r}");
+}
+
+/// The end shown is the real one also when the last sync is old. Switched off
+/// for eight hours, the phone has one hour of the hold behind it after nine.
+#[test]
+fn an_old_sync_does_not_make_the_shown_end_too_early() {
+    let (mut app, mut m) = phone();
+    let id = waiting(&mut app, &mut m, NOW);
+    assert_eq!(app.set_rule(&mut m, setting(r#"{"kind": "fee_cap", "value": 60000}"#), NOW, NOW)["result"], "ok");
+    app.tick(40 * DAY + 3600);
+    assert_eq!(app.save_timer(&mut m)["result"], "ok");
+    let mut app = started(&m, 0);
+    let end = NOW + 32 * 3600;
+    let synced = NOW - 3600; // the median time past of the sync at Confirm
+    for up in [0, 20 * 3600, 23 * 3600 - 1] {
+        app.tick(up);
+        let now = NOW + 9 * 3600 + up;
+        let v = app.view(now, synced);
+        assert_eq!(v["approvals"][0]["release_at"], end, "{up}");
+        assert_eq!(v["payees"][1]["addresses"][0]["cooling_until"], end, "{up}");
+        assert_eq!(v["pending"][0]["at"], end, "{up}");
+        // The same in the summaries and answers, right after a sync.
+        let c = chain(now);
+        assert_eq!(app.check(&wallet_psbt(BOB_SCRIPT, 40_000, 152).0, &c, now, None)["release_time"], end, "{up}");
+        assert_eq!(app.review(&id, &c, now)["release_at"], end, "{up}");
+        let r = app.release(&mut m, &id, &c, now);
+        assert_eq!((&r["result"], &r["release_at"]), (&json!("too_early"), &json!(end)), "{up}");
+        let r = app.confirm(&mut m, &wallet_psbt(BOB_SCRIPT, 50_000, 151).0, &c, now, None);
+        assert_eq!((&r["result"], &r["release_at"]), (&json!("held"), &json!(end)), "{up}");
+    }
+    // Over: the stored end stands, and does not move on with the clock.
+    app.tick(23 * 3600);
+    let v = app.view(end + 5, synced);
+    assert_eq!(v["approvals"][0]["release_at"], NOW + DAY);
+    // Neither a hold that nobody releases nor a loosening that waits only for
+    // the chain needs the count saved every hour.
+    assert_eq!(v["pending"].as_array().unwrap().len(), 1);
+    assert_eq!((&v["approvals"][0]["status"], &v["timer"]), (&json!("held"), &json!("month")));
+}
+
+/// A payment that the trick dates 29 days back, now deep in a block, still
+/// counts for the month, and for a day it is named as an earlier payment.
+#[test]
+fn a_settled_payment_is_neither_forgotten_nor_left_out_early() {
+    let (_, mut m) = enrolled();
+    let mut app = started(&m, 0);
+    app.tick(40 * DAY);
+    let old = NOW - 29 * DAY + 3600;
+    assert_eq!(app.set_rule(&mut m, setting(r#"{"kind": "month_cap", "value": 55000}"#), old, old)["result"], "ok");
+    let r = app.confirm(&mut m, &one_coin(0, 0, 150), &chain(old), old, None);
+    assert_eq!(r["result"], "show", "{r}");
+    let id = r["txid"].as_str().unwrap();
+    let coin = OutPoint { txid: wallet_psbt_with(ALICE_SCRIPT, 50_000, 0, true, 0).2.txid(), vout: 0 };
+    let next = one_coin(1, 1, 150);
+    observe(&mut app, &mut m, &coin, id, NOW);
+    let line = json!([{"name": "Alice", "sats": 30_000, "confirmed_at": old}]);
+    for (up, earlier) in [(41 * DAY - 1, line), (41 * DAY, json!([]))] {
+        app.tick(up);
+        let s = app.check(&next, &chain(NOW), NOW, None);
+        assert_eq!((&s["decision"], &s["earlier"]), (&json!("WAIT"), &earlier), "{s}");
+    }
+    // By its date the month is over. By the timer two days have passed.
+    app.tick(42 * DAY);
+    let t = NOW + 2 * DAY;
+    observe(&mut app, &mut m, &coin, id, t);
+    assert_eq!(app.check(&next, &chain(t), t, None)["decision"], "WAIT");
 }
 
 /// The timer alone ends no wait either.

@@ -416,7 +416,7 @@ impl State {
     }
 
     /// The date from which the rules count the payee address.
-    pub fn address_from(&self, a: &PayeeAddress, clocks: Clocks) -> u64 {
+    fn address_from(&self, a: &PayeeAddress, clocks: Clocks) -> u64 {
         clocks.rule().since(a.added_at, self.address_waited(a))
     }
 
@@ -425,7 +425,7 @@ impl State {
     pub fn pending_from(&self, clocks: Clocks) -> Vec<(u64, &Setting)> {
         let own = |p: &(u64, Setting)| {
             let left = LOOSEN_DELAY.saturating_sub(self.loosening_waited(p));
-            p.0.max(clocks.rule().after(left))
+            p.0.max(clocks.shown_after(left))
         };
         self.pending
             .iter()
@@ -442,15 +442,14 @@ impl State {
         self.waited(txid) >= DAY
     }
 
-    /// Whether a payment is on hold, a payee is cooling off, a loosening is
-    /// pending or a payment counts for the daily limits. A restart then costs
-    /// what the timer has counted since the last save.
+    /// Whether the timer still has a payee's cooling-off, a loosening or a day
+    /// of the daily limits to count, which covers every hold. A restart then
+    /// costs what the timer has counted since the last save.
     pub fn waiting(&self) -> bool {
-        !self.pending.is_empty()
-            || self
-                .approvals
-                .iter()
-                .any(|a| a.status == Status::Held || self.counts_within(a, DAY))
+        self.pending
+            .iter()
+            .any(|p| self.loosening_waited(p) < LOOSEN_DELAY)
+            || self.approvals.iter().any(|a| self.counts_within(a, DAY))
             || self.payees.iter().any(|e| {
                 e.addresses
                     .iter()
@@ -482,26 +481,43 @@ impl State {
         } else {
             0
         };
-        let cooling = self
-            .payees
+        Some((waited, cap.max(self.cooling_left(p))))
+    }
+
+    /// The seconds of cooling-off left on the timer for the payees `p` pays.
+    fn cooling_left(&self, p: &Psbt) -> u64 {
+        self.payees
             .iter()
             .flat_map(|e| e.addresses.iter().map(move |x| (e, x)))
             .filter(|(_, x)| p.outputs.iter().any(|o| o.txout.script == x.script))
-            .map(|(e, x)| {
-                e.cooling_off
-                    .max(DAY)
-                    .saturating_sub(self.address_waited(x))
-            })
+            .map(|(e, x)| self.address_left(e, x))
             .max()
-            .unwrap_or(0);
-        Some((waited, cap.max(cooling)))
+            .unwrap_or(0)
     }
 
-    /// When the hold of `p` can end at the earliest, for the screens.
-    pub fn hold_end(&self, p: &Psbt, clocks: Clocks) -> Option<u64> {
-        let a = self.approval(&p.txid)?;
-        let left = self.hold_timer(p).map_or(0, |(_, left)| left);
-        Some(a.release_at.max(clocks.rule().after(left)))
+    fn address_left(&self, e: &PayeeEntry, a: &PayeeAddress) -> u64 {
+        e.cooling_off
+            .max(DAY)
+            .saturating_sub(self.address_waited(a))
+    }
+
+    /// When the wait of `p`, on hold or not confirmed yet, can end at the
+    /// earliest, for the screens: `end`, which the rules gave, or later if the
+    /// timer has longer to run ([`Clocks::shown_after`]). The rules do not read
+    /// it.
+    pub fn wait_end(&self, p: &Psbt, end: u64, clocks: Clocks) -> u64 {
+        let left = self
+            .hold_timer(p)
+            .map_or_else(|| self.cooling_left(p), |(_, left)| left);
+        end.max(clocks.shown_after(left))
+    }
+
+    /// When the cooling-off of `a`, an address of `e`, can end at the earliest,
+    /// for the screens.
+    pub fn cooling_until(&self, e: &PayeeEntry, a: &PayeeAddress, clocks: Clocks) -> u64 {
+        a.added_at
+            .saturating_add(e.cooling_off.max(DAY))
+            .max(clocks.shown_after(self.address_left(e, a)))
     }
 
     pub(crate) fn commit<S: Store>(

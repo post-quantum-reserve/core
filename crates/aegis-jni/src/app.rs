@@ -1176,9 +1176,10 @@ impl App {
         }
         // Show the state Confirm will act on: Confirm records the chain's
         // spends first, which can void approvals and free cap headroom.
+        let clocks = Clocks::new(now, chain.chain.mtp);
         let mut st = self.state.clone();
         if !chain.spends.is_empty()
-            && st.observe_spends(&mut Preview, &chain.spends, Clocks::new(now, chain.chain.mtp)).is_err()
+            && st.observe_spends(&mut Preview, &chain.spends, clocks).is_err()
         {
             return hold("The chain's spends cannot be applied.");
         }
@@ -1213,7 +1214,10 @@ impl App {
         if let Some(why) = st.already_on_chain(&chain.spends, &p.txid, typed.as_ref()) {
             return hold(why);
         }
-        let s = summarize(&ctx, &p, self.network());
+        let mut s = summarize(&ctx, &p, self.network());
+        s.release_time = s.release_time.map(|end| {
+            u64::try_from(end).map_or(end, |end| st.settled(clocks).wait_end(&p, end, clocks).into())
+        });
         let relay_error = (s.decision == Decision::Matched)
             .then(|| signing_qr(&ctx, psbt, &chain.txs).err())
             .flatten();
@@ -1581,12 +1585,17 @@ impl App {
         if v["decision"] == "WAIT" {
             if let (Ok(p), Ok(ext)) = (decoded(&extra.psbt), self.external(chain, now, a.intended.clone())) {
                 v["release_at"] = match self.state.clone().release(&mut Preview, ext, &p) {
-                    Err(StateError::TooEarly { release_at }) => json!(release_at),
+                    Err(StateError::TooEarly { release_at }) => json!(self.wait_end(&p, release_at, Clocks::new(now, chain.chain.mtp))),
                     _ => Value::Null,
                 };
             }
         }
         v
+    }
+
+    /// [`State::wait_end`] under the rules in force.
+    fn wait_end(&self, p: &Psbt, end: u64, clocks: Clocks) -> u64 {
+        self.state.settled(clocks).wait_end(p, end, clocks)
     }
 
     /// Release requires a live hold even if the UI began unlocking earlier.
@@ -1791,9 +1800,10 @@ impl App {
             // committing or reserving them again.
             Action::Confirm { .. } | Action::Redisplay => st.confirm(c, ext, &p),
         });
+        let shown = |end| self.wait_end(&p, end, Clocks::new(now, chain.chain.mtp));
         match result {
             Ok(Confirmed::Held { txid, release_at }) => json!({
-                "result": "held", "txid": txid_display(&txid), "release_at": release_at,
+                "result": "held", "txid": txid_display(&txid), "release_at": shown(release_at),
             }),
             Ok(Confirmed::Show(q)) => match prepared {
                 Some(bytes) if q.txid == p.txid => json!({
@@ -1807,6 +1817,7 @@ impl App {
                         let fs = fs.clone();
                         explain_shared_change(state_err(e, n), &ctx, &p, &fs, n)
                     }
+                    StateError::TooEarly { release_at } => state_err(StateError::TooEarly { release_at: shown(*release_at) }, n),
                     _ => state_err(e, n),
                 };
                 if v["result"] == "refused" {
@@ -2121,7 +2132,7 @@ impl App {
                     "script": hex(&a.script),
                     "usable": script_kind(&a.script).standard(),
                     "added_at": a.added_at,
-                    "cooling_until": st.address_from(a, clocks).saturating_add(e.cooling_off.max(aegis_check::rules::DAY)),
+                    "cooling_until": st.cooling_until(e, a, clocks),
                     "method": match a.method { Method::Scanned => "scanned", Method::TypedAndConfirmed => "typed" },
                 })).collect::<Vec<_>>(),
             })).collect::<Vec<_>>(),
@@ -2134,7 +2145,7 @@ impl App {
                     "txid": txid_display(&a.txid),
                     "status": codec::status_name(a.status),
                     "confirmed_at": a.confirmed_at,
-                    "release_at": held.as_ref().and_then(|p| st.hold_end(p, clocks)).unwrap_or(a.release_at),
+                    "release_at": held.as_ref().map_or(a.release_at, |p| st.wait_end(p, a.release_at, clocks)),
                     "waited": timer.map(|t| t.0),
                     "left": timer.map(|t| t.1),
                     "debit": a.debit,
