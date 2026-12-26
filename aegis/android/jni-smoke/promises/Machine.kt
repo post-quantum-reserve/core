@@ -716,7 +716,9 @@ class Machine(private val open: Set<Break>, private val log: (String) -> Unit = 
     /** One tap on the reminder: no sync, no unlock. */
     fun cancel(txid: String): JSONObject {
         val chained = w.confirmations(txid) > 0
-        val left = model.copy(payments = model.payments + (txid to model.payments.getValue(txid).copy(at = At.CANCELLED)))
+        // One that the phone knows is on chain counts on, whatever the app answers.
+        val p = model.payments.getValue(txid)
+        val left = model.copy(payments = model.payments + (txid to if (p.at == At.HELD) p.copy(at = At.CANCELLED) else p))
         val healthy = !Disk.armed
         val r = ask("cancel", left, { Aegis.ledger { h, s -> Native.appCancel(h, s, txid, Aegis.now()) } })
         if (healthy && !chained) must(2, r.optString("result") == "ok") { "a waiting payment cannot be cancelled: $r" }
