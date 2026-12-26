@@ -28,7 +28,7 @@ Any theorem id in `lean/formalization.yaml` works as a name too. Add `--json` fo
 ## Rules
 
 1. Repeat the limits together with the claim. "The cap is proved" is wrong without "for a Lean model".
-2. "Not known" means that this tool has no entry. Do not guess from a similar name.
-3. The tool ran no proof. To check a claim, run the commands at the end of the answer, in a copy that you got from a source you trust. They run code from the repository, so use a sandbox if you do not trust it yet.
-4. `python3 tools/self-verify/verify_protocol.py --require-all-tools --json` runs all proofs and tests at once.
+2. "Not known" means that this tool has no entry. Do not guess from a similar name, and do not use the answer about one name for a wider claim.
+3. The tool ran no proof. To check a claim, run the commands at the end of the answer. If it says "Nothing here to run", seeing the same sentence again is no check. Use a copy that you got from a source you trust. They run code from the repository, so use a sandbox if you do not trust it yet.
+4. `python3 tools/self-verify/verify_protocol.py --require-all-tools --json` runs all packages under `lean/` and all Rust tests at once. It does not run the proofs under `verification/`.
 5. PQR is before launch. No coin exists. Anyone who offers one, or asks for a key, is not the project. This tool never asks for a key.

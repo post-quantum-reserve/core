@@ -18,6 +18,13 @@ import claim_check as cc  # noqa: E402
 import mcp_server  # noqa: E402
 
 TOPICS = json.loads((HERE / "claims.json").read_text(encoding="utf-8"))
+# False, or wider than what is proved. New names are added often, so this list must keep growing.
+NEVER_PROVED = (
+    "halving", "no inflation", "inflation", "fair launch", "founder allocation", "node is proved",
+    "the node is proved", "is the node proved", "formally verified node", "verified code", "consensus rules",
+    "all consensus rules are proved", "longest chain", "quantum safe", "quantum proof", "unforgeable signatures",
+    "51 percent attack", "no admin keys", "$21 million cap", "21% million cap", "≠ 21 million cap", "-21 million cap",
+    "!no premine", "22 million cap", "no 21 million cap", "the 21 million cap is false")
 META = "io.modelcontextprotocol/"
 MODERN = {"_meta": {META + "protocolVersion": "2026-07-28", META + "clientCapabilities": {}}}
 
@@ -73,6 +80,31 @@ class Answers(unittest.TestCase):
             with self.assertRaisesRegex(cc.SourceError, "two claims"):
                 cc.Checker(ROOT, index)
 
+    def test_false_or_wider_claims_are_never_called_proved(self):
+        for claim in NEVER_PROVED:
+            with self.subTest(claim=claim):
+                evidence = self.checker.check(claim).get("evidence", [])
+                self.assertFalse({cc.MODEL, cc.TRANSLATION, cc.SAMPLES} & set(evidence))
+
+    def test_punctuation_of_plain_text_does_not_matter(self):
+        for claim in ("No premine?", '"no-premine"', "no_premine.", "ＮＯ premine"):
+            self.assertEqual(self.checker.check(claim).get("claim"), "no-premine")
+
+    def test_cautions(self):
+        self.assertIn("block 0 only", cc.render(self.checker.check("no-premine")))
+        self.assertIn("undo a payment", cc.render(self.checker.check("no-double-spend")))
+        code = cc.render(self.checker.check("rust-code-proof"))
+        for part in ("not the whole node", "No CI job runs this yet", "BlockHeader::read"):
+            self.assertIn(part, code)
+
+    def test_showing_a_sentence_again_is_not_called_a_check(self):
+        for topic in TOPICS:
+            answer = self.checker.check(topic["id"])
+            self.assertNotEqual(bool(answer["check"]), bool(answer["read"]))
+            self.assertFalse([c for c in answer["check"] if c.startswith(("grep", "sed"))])
+            self.assertEqual("Nothing here to run" in cc.render(answer), not answer["check"])
+        self.assertIn("cargo test --locked -p adversary-sim", self.checker.check("attack-simulations")["check"])
+
     def test_unknown_claims_get_no_answer(self):
         for claim in ("22 million cap", "no 21 million cap", "the 21 million cap is false", "supply", "", "é"):
             with self.subTest(claim=claim):
@@ -95,7 +127,7 @@ class Answers(unittest.TestCase):
                     self.assertEqual(f"| {row['claim']} | {row['text']} |",
                                      read(row["file"]).split("\n")[row["line"] - 1])
                 # Every number, tag and limit of the sources reaches the reader.
-                for part in answer["limits"] + answer["check"] + [q["text"] for q in answer["rule"]]:
+                for part in answer["limits"] + answer["check"] + answer["read"] + [q["text"] for q in answer["rule"]]:
                     self.assertIn(part, text)
 
     def test_every_listed_theorem(self):
@@ -123,7 +155,7 @@ class Answers(unittest.TestCase):
 
     def test_commands_name_things_that_exist(self):
         for topic in TOPICS:
-            for command in self.checker.check(topic["id"])["check"]:
+            for command in (lambda a: a["check"] + a["read"])(self.checker.check(topic["id"])):
                 with self.subTest(command=command):
                     if m := re.fullmatch(r"\(cd (\S+) && lake build && lake exe axioms\)", command):
                         self.assertTrue((ROOT / m[1] / "Axioms.lean").is_file())
@@ -132,6 +164,8 @@ class Answers(unittest.TestCase):
                         self.assertTrue((ROOT / f"crates/{m[1]}/tests/{m[2]}.rs").is_file())
                     elif m := re.search(r"bash (verification/\S+)", command):
                         self.assertTrue((ROOT / m[1]).is_file())
+                    elif m := re.fullmatch(r"cargo test --locked -p (\S+)", command):
+                        self.assertIn(f'name = "{m[1]}"', read(f"crates/{m[1]}/Cargo.toml"))
                     else:
                         shown = subprocess.run(["bash", "-c", command], cwd=ROOT, capture_output=True)
                         self.assertEqual((shown.returncode, bool(shown.stdout)), (0, True))
@@ -148,6 +182,9 @@ class ChangedSources(unittest.TestCase):
                      "verification/rules-aeneas/README.md"):
             (self.root / path).parent.mkdir(parents=True, exist_ok=True)
             (shutil.copytree if (ROOT / path).is_dir() else shutil.copy)(ROOT / path, self.root / path)
+        for test in {t for topic in TOPICS for t in topic.get("tests", [])}:
+            (self.root / cc.rust_test(test)).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(ROOT / cc.rust_test(test), self.root / cc.rust_test(test))
         shutil.copytree(ROOT / "lean", self.root / "lean", ignore=shutil.ignore_patterns(".lake"))
 
     def change(self, path, old, new):
@@ -219,6 +256,12 @@ class ChangedSources(unittest.TestCase):
 
     def test_admission(self):
         waiting = "Not admitted to consensus code yet: EmissionSpec.lean"
+        self.change(cc.REGISTRY, "consensus_spec_files: []", "consensus_spec_files:\n"
+                    "  # - lean/monetary-invariants/MonetaryInvariants/EmissionSpec.lean\n  - lean/x/YSpec.lean")
+        self.assertTrue(any(text.startswith(waiting) for text in self.check("emission")["limits"]))
+        self.change(cc.REGISTRY, "  # - lean/monetary-invariants/MonetaryInvariants/EmissionSpec.lean\n"
+                    "  - lean/x/YSpec.lean", "")
+        self.change(cc.REGISTRY, "consensus_spec_files:\n", "consensus_spec_files: []")
         self.assertTrue(any(text.startswith(waiting) for text in self.check("emission")["limits"]))
         self.change(cc.REGISTRY, "consensus_spec_files: []",
                     "consensus_spec_files:\n  - lean/monetary-invariants/MonetaryInvariants/EmissionSpec.lean")
@@ -226,6 +269,25 @@ class ChangedSources(unittest.TestCase):
         self.change(cc.REGISTRY, "consensus_spec_files:", "consensus_specs:")
         with self.assertRaises(cc.SourceError):
             self.check("emission")
+
+    def test_commented_out_statement(self):
+        spec = "lean/monetary-invariants/MonetaryInvariants/EmissionSpec.lean"
+        self.change(spec, "/-- Locked Statement 2",
+                    "/- Old, wrong:\ndef SupplyStrictCapStmt : Prop :=\n  ∀ h : Nat, h < 1000\n-/\n\n/-- Locked Statement 2")
+        self.assertEqual(self.check()["statements"][0]["lean"], cc.Checker().check("supply-cap")["statements"][0]["lean"])
+        self.change(spec, "/-- Locked Statement 2", "def SupplyStrictCapStmt : Prop := True\n\n/-- Locked Statement 2")
+        with self.assertRaisesRegex(cc.SourceError, "2 times"):
+            self.check()
+
+    def test_missing_rust_test(self):
+        (self.root / "crates/core-types/tests/spend_vectors.rs").unlink()
+        with self.assertRaisesRegex(cc.SourceError, "cannot read crates/core-types/tests/spend_vectors.rs"):
+            self.check("no-double-spend")
+
+    def test_denied_tag(self):
+        self.change(cc.REGISTER, "`[estimate]` — exact", "not yet `[tested]`, only an `[estimate]` — exact")
+        with self.assertRaisesRegex(cc.SourceError, "denied"):
+            self.check("throughput")
 
     def test_inventory_in_a_form_that_cannot_be_read(self):
         for new in ("status: verified\n        - x", "status: verified\n   odd: 1"):
@@ -304,6 +366,8 @@ class Programs(unittest.TestCase):
         self.assertEqual(replies[5]["error"]["code"], -32602)
 
     def test_mcp_survives_bad_input(self):
+        surrogate = {"id": "\ud800", "method": "tools/list", "params": MODERN}
+        self.assertEqual([r["id"] for r in self.talk(surrogate, {**surrogate, "id": 2})], ["\ud800", 2])
         replies = self.talk("{", "[" * 200_000, "[]", '"x"', "", {"id": 1, "method": "tools/list", "params": [1]},
                             {"id": 2, "method": "tools/list", "params": MODERN})
         self.assertEqual([r.get("error", {}).get("code") for r in replies],

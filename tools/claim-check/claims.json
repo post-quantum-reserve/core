@@ -37,8 +37,7 @@
       "issuance",
       "issuance schedule",
       "block reward",
-      "subsidy",
-      "halving"
+      "subsidy"
     ],
     "rule": [
       {
@@ -65,9 +64,7 @@
     "id": "no-premine",
     "aliases": [
       "premine",
-      "zero premine",
-      "fair launch",
-      "founder allocation"
+      "zero premine"
     ],
     "rule": [
       {
@@ -77,19 +74,20 @@
     ],
     "theorems": [
       "genesis_zero",
-      "valid_genesis_exact"
+      "valid_genesis_exact",
+      "valid_block_exact"
     ],
+    "caution": "The first two theorems cover block 0 only. None shows that nobody mines in private before the public launch. The launch procedure (wave 2 section 6.1) is meant to prevent that.",
     "tests": [
       "core-types/emission_vectors",
       "core-types/valid_block_vectors"
     ]
   },
   {
-    "id": "no-inflation",
+    "id": "no-hidden-inflation",
     "aliases": [
       "value conservation",
-      "inflation",
-      "no hidden inflation"
+      "hidden inflation"
     ],
     "rule": [
       {
@@ -122,6 +120,7 @@
       "spend_no_double_spend",
       "spend_input_provenance"
     ],
+    "caution": "This is about the blocks of one chain. A reorganization can replace blocks and so undo a payment.",
     "tests": [
       "core-types/spend_vectors"
     ]
@@ -154,8 +153,7 @@
     "aliases": [
       "quantum resistant",
       "post quantum",
-      "quantum computers",
-      "quantum proof"
+      "post quantum signatures"
     ],
     "rule": [
       {
@@ -182,7 +180,6 @@
     "id": "signatures",
     "aliases": [
       "signature scheme",
-      "post quantum signatures",
       "hash based signatures",
       "slh dsa"
     ],
@@ -304,7 +301,6 @@
     "id": "fork-choice",
     "aliases": [
       "most work chain",
-      "longest chain",
       "heaviest chain",
       "best chain"
     ],
@@ -340,8 +336,7 @@
     "id": "block-validity",
     "aliases": [
       "valid block",
-      "block rules",
-      "consensus rules"
+      "block rules"
     ],
     "rule": [
       {
@@ -419,12 +414,6 @@
       "shake256"
     ],
     "evidence_row": "`SHA3-256`, `SHAKE256`, and `SHA-256`",
-    "rule": [
-      {
-        "path": "rfcs/specs/wave2-tier1-consensus.md",
-        "text": "Every protocol `SHA3-256` input is non-empty and starts with a unique tag byte."
-      }
-    ],
     "tests": [
       "crypto-diff/differential"
     ]
@@ -433,10 +422,7 @@
     "id": "rust-code-proof",
     "aliases": [
       "rust proof",
-      "node is proved",
-      "is the node proved",
-      "formally verified node",
-      "verified code"
+      "proofs of the rust rule code"
     ],
     "rule": [
       {
@@ -455,7 +441,7 @@
       },
       {
         "path": "verification/rules-aeneas/README.md",
-        "text": "in `codec.rs` | `headerCodec` in `CodecSpec.lean`: accepts the same bytes, reads the same fields, leaves the same bytes unread"
+        "text": "`BlockHeader::read` in `codec.rs` | `headerCodec` in `CodecSpec.lean`: accepts the same bytes, reads the same fields, leaves the same bytes unread"
       },
       {
         "path": "verification/rules-aeneas/README.md",
@@ -466,18 +452,15 @@
         "text": "`expand` and `compress` in `asert.rs`, which the header reader uses | `expand`, `canonicalNBits` and `compress` in `CodecSpec.lean`"
       }
     ],
+    "caution": "This covers only the functions named below, not the whole node.",
     "run": [
-      "bash verification/rules-aeneas/install.sh /tmp/rules-tools",
+      "bash verification/rules-aeneas/install.sh /tmp/rules-tools  # downloads about 5 GB",
       "PATH=/tmp/rules-tools/bin:$PATH bash verification/rules-aeneas/check.sh"
     ],
     "limits": [
       {
-        "path": "ARCHITECTURE.md",
-        "text": "Until every row is proved, say which functions are."
-      },
-      {
-        "path": "ARCHITECTURE.md",
-        "text": "They never say \"the node is proved\"."
+        "path": "verification/rules-aeneas/README.md",
+        "text": "**No CI job runs this yet**, so `Generated.lean` can fall behind the Rust."
       },
       {
         "path": "verification/rules-aeneas/README.md",
@@ -553,11 +536,13 @@
   {
     "id": "attack-simulations",
     "aliases": [
-      "51 percent attack",
       "rental attack",
       "orphan rate",
       "partition recovery"
     ],
-    "evidence_row": "Orbit/LEO orphan rate"
+    "evidence_row": "Orbit/LEO orphan rate",
+    "run": [
+      "cargo test --locked -p adversary-sim"
+    ]
   }
 ]
