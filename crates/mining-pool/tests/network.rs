@@ -4,9 +4,9 @@
 mod common;
 mod parts;
 
-use common::{created, owner, spend, Twist, FEE, NOW};
+use common::{owner, FEE, NOW};
 use core_types::asert::expand;
-use core_types::codec::{pow_context, Block, NBits, Timestamp, Transaction, Wire};
+use core_types::codec::{pow_context, Block, NBits, Timestamp, Wire};
 use core_types::emission::subsidy_at_height;
 use core_types::u256::U256;
 use core_types::weight::W_MAX;
@@ -25,7 +25,7 @@ use node_rpc::client::{call, CallError};
 use node_rpc::hex::Hex;
 use node_rpc::jsonrpc::{result, Params, RpcError, Service};
 use node_rpc::mining::solve;
-use parts::{mine_program, node_with, serve, start_node, ticking, Place};
+use parts::{fill, mine_alone, mine_program, node_with, serve, start_node, ticking, Place};
 use serde_json::value::RawValue;
 use serde_json::{json, Value};
 use std::net::SocketAddr;
@@ -242,8 +242,9 @@ fn bad_shares_are_refused() {
     // Only the one that the first job pays.
     assert_eq!(net.pool.info().unwrap().miners, 1);
     assert_eq!(net.submit(work.job, payee, good).unwrap()["shares"], 1);
-    let again = refused(net.submit(work.job, payee, good));
-    assert_eq!(again, "it was sent before");
+    // A miner whose connection broke sends a share again. It counts once.
+    assert_eq!(net.submit(work.job, payee, good).unwrap()["shares"], 1);
+    assert_eq!(net.pool.info().unwrap().shares, 1);
     // Sixteen jobs count. The next one pushes the first one out.
     let fresh = |miner: &mut Miner| miner.search(&checked.header, &checked.target).unwrap();
     for _ in 0..15 {
@@ -324,15 +325,6 @@ fn a_lost_block_did_not_pay() {
     assert_eq!(report.faults, [""; 0]);
     assert_eq!((report.blocks_found, report.blocks_active), (14, 13));
     assert!(net.height() == 15 && net.block(11) != lost);
-}
-
-/// The node's own block, with its proof of work.
-fn mine_alone(node: SocketAddr) -> Block {
-    let params = json!({ "locking_digest": Hex(owner()) });
-    let template: Value = call(node, "getblocktemplate", params).unwrap();
-    let mut bytes = decode(&template["block"]).encode();
-    assert!(solve(&mut bytes, &common::target(&template), 100_000));
-    Block::decode(&bytes).unwrap()
 }
 
 /// A miner can send a block to the network and say nothing to the pool. The block has paid credits,
@@ -676,22 +668,6 @@ fn many_payees_and_fees() {
     assert_eq!(fees, 8 * 20 * FEE, "every fee went to the miners");
     assert!(most > RULES.usual_payees, "{most}");
     assert_eq!(net.audit().faults, [""; 0]);
-}
-
-/// Puts eight payments of weight 262,232 each on the node's waiting list. Seven fit into a block.
-fn fill(node: SocketAddr) {
-    let mut coins = Vec::new();
-    for _ in 0..(720 + 264) {
-        let block = mine_alone(node);
-        coins.extend(created(&block.txs.as_slice()[0]));
-        let params = json!({ "block": Hex(block.encode()) });
-        let _: Value = call(node, "submitblock", params).unwrap();
-    }
-    for part in coins[..264].chunks(33) {
-        let tx: Transaction = spend(part, 20 * FEE, 1, Twist::default());
-        let params = json!({ "transaction": Hex(tx.encode()) });
-        let _: Value = call(node, "sendtransaction", params).unwrap();
-    }
 }
 
 /// The node leaves as much room for the coinbase as it is asked for, and judges the changed block.
@@ -1501,8 +1477,8 @@ struct Meanwhile {
 
 impl Service for Meanwhile {
     fn call(&self, method: &str, params: Params<'_>) -> Result<Box<RawValue>, RpcError> {
-        // The program asks for the network, before it copies the log, and again after that.
-        if method == "getpoolinfo" && self.questions.fetch_add(1, Ordering::SeqCst) == 2 {
+        // The program asks for the network, and again before it copies the log.
+        if method == "getpoolinfo" && self.questions.fetch_add(1, Ordering::SeqCst) == 1 {
             let mut other = Miner::new(serve(self.pool.clone()), [1; 32], 3, [0; 7]);
             while other.step().unwrap().block.is_none() {}
             let (at, node, dir) = (*PORT.lock().unwrap(), self.node, self.dir.clone());
@@ -1621,6 +1597,7 @@ fn shares_cannot_wait_for_the_next_block() {
         genesis_id: Hex(GENESIS_ID),
         rules: RULES,
         random: Hex([0; 16]),
+        key: None,
     };
     let mut forged = Forged::new(format!("{}\n", serde_json::to_string(&first).unwrap()));
     let mark = forged.mark();
@@ -1661,6 +1638,7 @@ fn a_job_cannot_be_written_down_later() {
         genesis_id: Hex(GENESIS_ID),
         rules: RULES,
         random: Hex([0; 16]),
+        key: None,
     };
     let start = format!("{}\n", serde_json::to_string(&first).unwrap());
     let mark = Forged::new(start.clone()).mark();
@@ -2213,8 +2191,8 @@ fn a_share_can_come_after_its_block() {
 
         let accepted = net.submit(work.job, [1; 32], block.header.nonce).unwrap();
         assert_eq!(accepted, json!({ "shares": jobs + 1, "block": "active" }));
-        let again = refused(net.submit(work.job, [1; 32], block.header.nonce));
-        assert_eq!(again, "the job is out of date");
+        let again = net.submit(work.job, [1; 32], block.header.nonce).unwrap();
+        assert_eq!(again, json!({ "shares": jobs + 1, "block": null }));
     }
 }
 
@@ -2674,10 +2652,25 @@ fn the_parent_is_that_of_the_job() {
     let context = pow_context(&sha3, &expected.header);
     let log = parse_all(&net.log());
     assert_eq!(parent["job"], json!(log.job_of(&context)));
+    // If the node now has another block at that height, the pool says nothing instead of something wrong.
+    let split = Split::new("parent-changes");
+    let net = &split.net;
+    mine_and_send(net.node);
+    mine_and_send(split.other);
+    net.pool.refresh().unwrap();
+    let work = net.pool.work(&[1; 32]).unwrap();
+    let info: Value = call(split.other, "getchaininfo", json!({})).unwrap();
+    let at = json!({ "height": info["height"] });
+    let rival: Value = call(split.other, "getblock", at).unwrap();
+    let params = json!({ "block": rival["block"], "prefer": true });
+    let sent: Value = call(net.node, "submitblock", params).unwrap();
+    assert_eq!(sent["status"], "active");
+    let parent: Value = call(net.at, "getparentblock", json!({ "job": work.job })).unwrap();
+    assert_eq!(parent, Value::Null);
 }
 
 /// After a new start, the pool's node goes back to the block that it had first. The pool has it take
-/// the pool's own one again, but never against more work.
+/// the pool's own one again, but only once.
 #[test]
 fn the_pool_keeps_its_block_after_a_new_start() {
     let split = Split::new("keeps");
@@ -2695,12 +2688,13 @@ fn the_pool_keeps_its_block_after_a_new_start() {
     net.pool.refresh().unwrap();
     assert_eq!(tip_of(net.node), kept);
     assert_eq!(net.audit().faults, [""; 0]);
+    // Somebody else on this node may have the same wish. The pool gives in, else the tip would change
+    // at each look.
     let params = json!({ "block": Hex(foreign.encode()), "prefer": true });
     let _: Value = call(net.node, "submitblock", params).unwrap();
-    mine_and_send(net.node);
-    let more = tip_of(net.node);
+    let last = tip_of(net.node);
     net.pool.refresh().unwrap();
-    assert_eq!(tip_of(net.node), more);
+    assert_eq!(tip_of(net.node), last);
 }
 
 /// Two blocks of the pool at once, when the node has somebody else's: one of them is the pool's choice,

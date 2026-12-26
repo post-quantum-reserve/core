@@ -6,7 +6,7 @@
 
 One miner alone waits long for a block. A pool shares the reward of each block among all who worked, so that each is paid little and often. Most pools receive the reward themselves and owe it to their miners. If such a pool is robbed, seized or dishonest, the coins are gone.
 
-**Here every block pays its whole reward, fees included, to the miners directly, in its coinbase transaction.** The pool has no key and no address. It never holds a coin, not even between two blocks.
+**Here every block pays its whole reward, fees included, to the miners directly, in its coinbase transaction.** The pool has no address, and its only key [signs jobs](./mining-pool-remote.md) and can move no coin. It never holds a coin, not even between two blocks.
 
 ## 1. What the operator can and cannot do
 
@@ -211,7 +211,7 @@ Between two blocks of others, the miner takes the pool's choice. An operator who
 
 In tests with real programs, the pool and its miners used nodes of their own. With all miners in the pool, 24 of 325 solved blocks were lost and nobody stopped. With somebody else finding about two blocks in five, 25 to 32 of about 380 were lost, and no program blamed the pool `[measured, four runs]`. An earlier version stopped at the first tie.
 
-Which of two equal chains a node follows is not part of consensus, so no rule of the chain changes. After a restart, a node goes back to the block that it stored first. A miner's node changes again with the next job. The pool has its own node take the pool's block again before it makes the next job, unless the pool itself has started again too.
+Which of two equal chains a node follows is not part of consensus, so no rule of the chain changes. After a restart, a node goes back to the block that it stored first. A miner's node changes again with the next job. The pool has its own node take the pool's block again before it makes the next job, once for each block, unless the pool itself has started again too. Two pools that share a node would otherwise take it from each other in a tie.
 
 **When a share solves the block, the program sends the block to its own node at the same moment as the share goes to the pool.** It does not wait for the pool's answer.
 
@@ -258,7 +258,7 @@ What a pool can do is count. Work worth *U* blocks finds no block with a probabi
 
 **Before the public testnet:**
 
-- **Connections from outside.** It listens only on the same computer, on the node's simple interface, with eight connections. A protocol for remote miners needs encryption, limits for each sender, and new jobs pushed to miners instead of fetched.
+- **Connections from outside** are a first version with a [page of its own](./mining-pool-remote.md). They have not been used over the internet yet, and they are not encrypted.
 - **Honest refusals.** `mine` calls it a fault if the pool refuses a share as too late while the miner's own node still has the same tip, or if the block of a refused share is in the chain later. With a node of its own for each, a block reaches one of them first now and then, and one of two blocks at the same height can win late. A few such refusals must be allowed, and a block that the miner's node has and the pool's node does not have yet is no fault of the audit. The two limits for late shares and for jobs behind the tip are for the local network. With a block every two minutes, both can be much lower. A share for a job that is more than 16 jobs old is refused as well, although the tip is the same. That takes about 80 seconds, which the test miner never needs.
 - **A tie that a miner waits out.** If a miner's node has a block of the pool and the pool's node has somebody else's at the same height, this miner has no work until the next block (section 7). That happens when the pool gets the other block first and then refuses the share for its own as too late. The same happens if somebody copies the pool's tag into a block that is then tied, or if a tie is longer than one block. It is rare with two minutes between blocks, but `mine` counts the time as time without a job on the tip.
 - **One log for all miners.** A miner cannot tell whether others are shown the same log (section 7). The latest digests must stand where all miners see the same, for example with several people who audit the pool.
@@ -299,7 +299,7 @@ target/release/pqr-pool account <address>
 target/release/pqr-pool audit
 ```
 
-The pool and the miners can also use different nodes, each with [`pqr-node`](./running-a-node.md). `run` and `mine` take the port of the node as their last value.
+The pool and the miners can also use different nodes, each with [`pqr-node`](./running-a-node.md). `mine` takes the port of the node as its last value, and `run` after its own port. [Miners on other computers](./mining-pool-remote.md#6-trying-it) can connect too.
 
 `mine` can run several times at once, with different addresses. A few blocks are then `side_branch`: a block takes about 15 hashes here, so two miners can find one at the same height. With three miners at once, 125 of 129 blocks were in the chain `[measured, one run]`.
 

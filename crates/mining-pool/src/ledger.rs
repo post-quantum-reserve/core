@@ -35,6 +35,10 @@ pub enum Entry {
         genesis_id: Hex<Hash32>,
         rules: Rules,
         random: Hex<[u8; 16]>,
+        /// The key that signs jobs for miners on other computers ([`crate::sign`]). Older logs have
+        /// none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key: Option<Hex<Hash32>>,
     },
     /// A new miner, by the locking digest that it is paid at. The first one has number 0.
     Miner(Hex<Hash32>),
@@ -132,6 +136,7 @@ pub struct Ledger {
     genesis_id: Hash32,
     /// Whether the first line was there.
     named: bool,
+    key: Option<Hash32>,
     book: Book,
     miners: Vec<Hash32>,
     numbers: HashMap<Hash32, Miner>,
@@ -144,9 +149,15 @@ pub struct Ledger {
 
 /// The digest after the line with `entry`, which covers all lines so far. `last` is the one before,
 /// or zeros. A line is hashed as the pool writes it, without the end of the line.
-fn next_head(last: &Hash32, entry: &Entry) -> Result<Hash32, Fault> {
+pub(crate) fn next_head(last: &Hash32, entry: &Entry) -> Result<Hash32, Fault> {
     let line = serde_json::to_vec(entry).map_err(|_| Fault::Unwritable)?;
-    Ok(sha3(TAG_LOG, &[&last[..], &line].concat()))
+    Ok(line_head(last, &line))
+}
+
+/// The same for the bytes of a line, without its end. An entry can be spelled in many ways, for example
+/// with more spaces, and only the pool's own spelling has the digest that its jobs commit to.
+pub(crate) fn line_head(last: &Hash32, line: &[u8]) -> Hash32 {
+    sha3(TAG_LOG, &[&last[..], line].concat())
 }
 
 impl Ledger {
@@ -155,6 +166,7 @@ impl Ledger {
             rules,
             genesis_id: *genesis_id,
             named: false,
+            key: None,
             book: Book::default(),
             miners: Vec::new(),
             numbers: HashMap::new(),
@@ -162,6 +174,10 @@ impl Ledger {
             numbers_of_jobs: HashMap::new(),
             heads: Vec::new(),
         }
+    }
+
+    pub fn genesis_id(&self) -> &Hash32 {
+        &self.genesis_id
     }
 
     pub fn book(&self) -> &Book {
@@ -182,6 +198,11 @@ impl Ledger {
 
     pub fn jobs(&self) -> &[Job] {
         &self.jobs
+    }
+
+    /// The key of the first line.
+    pub fn key(&self) -> Option<&Hash32> {
+        self.key.as_ref()
     }
 
     /// The digest of the first line, once it is there.
@@ -205,6 +226,12 @@ impl Ledger {
     /// The number of the job with this `pow_context`.
     pub fn job_of(&self, context: &Hash32) -> Option<u32> {
         self.numbers_of_jobs.get(context).copied()
+    }
+
+    /// Whether the log has this share already.
+    pub fn has_share(&self, job: u32, nonce: &Hash32) -> bool {
+        let job = self.jobs.get(job as usize);
+        job.is_some_and(|job| job.seen.contains(nonce))
     }
 
     /// Checks work for `job` by whoever is paid at `payee`. Returns the header, and whether it is a
@@ -287,12 +314,16 @@ impl Ledger {
         }
         match entry {
             Entry::Pool {
-                genesis_id, rules, ..
+                genesis_id,
+                rules,
+                key,
+                ..
             } => {
                 if (genesis_id.0, rules) != (self.genesis_id, &self.rules) {
                     return Err(Fault::Name);
                 }
                 self.named = true;
+                self.key = key.as_ref().map(|key| key.0);
             }
             Entry::Miner(payee) => {
                 if self.numbers.contains_key(&payee.0) {

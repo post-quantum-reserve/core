@@ -298,6 +298,7 @@ impl Operator {
             genesis_id: Hex(GENESIS_ID),
             rules: RULES,
             random: Hex(std::array::from_fn(|i| (seed >> (i % 8 * 8)) as u8)),
+            key: None,
         }));
         state.number(OPERATOR);
         if policy.free > 0 {

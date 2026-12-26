@@ -5,7 +5,10 @@ use mining_pool::audit::{audit, chain_height, copy_log, Seen, MOST_LOG_BYTES, MO
 use mining_pool::book::Rules;
 use mining_pool::miner::Miner;
 use mining_pool::pool::{AccountInfo, Pool, PoolInfo};
+use mining_pool::proxy::Proxy;
+use mining_pool::remote::{Limits, Remote};
 use mining_pool::share::BLOCK_UNITS;
+use mining_pool::sign::PoolKey;
 use node_rpc::client::call;
 use node_rpc::hex::Hex;
 use node_rpc::server::Server;
@@ -14,7 +17,7 @@ use serde_json::json;
 use std::error::Error;
 use std::fs::File;
 use std::io::ErrorKind;
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::{Ipv4Addr, SocketAddr, TcpListener};
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -28,6 +31,12 @@ test network, whose coins have no value. Pre-launch: no coin exists yet.
 
   run <directory> [port] [node port]
       Runs a pool that keeps its log in the directory. It needs a running node (pqr-devnet run).
+  run <directory> <port> <node port> <address:port>
+      The same, and miners on other computers can connect at the last address. It prints the pool's
+      name, which they need.
+  connect <directory> <name>@<host:port> [port]
+      Connects to a pool on another computer, checks what it sends, and looks like a pool on this
+      one. The directory keeps a copy of the pool's log. Then use mine and audit with this port.
   mine <address> <count> [port] [node port]
       Finds up to 10,000 shares for the address (rpqr1...). Then it looks for them in the pool's
       log, and audits the same copy of it.
@@ -53,21 +62,27 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let done = match args[..] {
-        ["run", dir] => run(dir, POOL_PORT, NODE_PORT),
-        ["run", dir, port] => number(port).and_then(|p| run(dir, p, NODE_PORT)),
-        ["run", dir, port, node] => number(port).and_then(|p| run(dir, p, number(node)?)),
-        ["mine", to, count] => number(count).and_then(|n| mine(to, n, POOL_PORT, NODE_PORT)),
+        ["run", dir] => run(dir, POOL_PORT, NODE_PORT, None),
+        ["run", dir, port] => number(port).and_then(|p| run(dir, p, NODE_PORT, None)),
+        ["run", dir, port, node] => number(port).and_then(|p| run(dir, p, number(node)?, None)),
+        ["run", dir, port, node, open] => {
+            number(port).and_then(|p| run(dir, p, number(node)?, Some(open)))
+        }
+        ["connect", dir, pool] => connect(dir, pool, POOL_PORT),
+        ["connect", dir, pool, port] => number(port).and_then(|p| connect(dir, pool, p)),
+        ["mine", to, count] => {
+            number(count).and_then(|n| fair(POOL_PORT, mine(to, n, POOL_PORT, NODE_PORT)))
+        }
         ["mine", to, count, port] => {
-            number(count).and_then(|n| mine(to, n, number(port)?, NODE_PORT))
+            number(count).and_then(|n| fair(number(port)?, mine(to, n, number(port)?, NODE_PORT)))
         }
-        ["mine", to, count, port, node] => {
-            number(count).and_then(|n| mine(to, n, number(port)?, number(node)?))
-        }
+        ["mine", to, count, port, node] => number(count)
+            .and_then(|n| fair(number(port)?, mine(to, n, number(port)?, number(node)?))),
         ["account", of] => account(of, POOL_PORT),
         ["account", of, port] => number(port).and_then(|p| account(of, p)),
-        ["audit"] => check(POOL_PORT, NODE_PORT),
-        ["audit", port] => number(port).and_then(|p| check(p, NODE_PORT)),
-        ["audit", port, node] => number(port).and_then(|p| check(p, number(node)?)),
+        ["audit"] => fair(POOL_PORT, check(POOL_PORT, NODE_PORT)),
+        ["audit", port] => number(port).and_then(|p| fair(p, check(p, NODE_PORT))),
+        ["audit", port, node] => number(port).and_then(|p| fair(p, check(p, number(node)?))),
         _ => Err(USAGE.into()),
     };
     match done {
@@ -88,7 +103,7 @@ fn local(port: u16) -> SocketAddr {
     (Ipv4Addr::LOCALHOST, port).into()
 }
 
-fn run(dir: &str, port: u16, node: u16) -> Result<()> {
+fn run(dir: &str, port: u16, node: u16, open: Option<&str>) -> Result<()> {
     let pool = Arc::new(Pool::open(Path::new(dir), local(node), Rules::DEFAULT)?);
     let server = Server::bind(local(port))?;
     let info = pool.info()?;
@@ -98,9 +113,36 @@ fn run(dir: &str, port: u16, node: u16) -> Result<()> {
         info.shares,
         info.blocks_found
     );
+    if let Some(open) = open {
+        let listener = TcpListener::bind(open)?;
+        let at = listener.local_addr()?;
+        let remote = Remote::new(
+            pool.clone(),
+            PoolKey::open(Path::new(dir))?,
+            Limits::DEFAULT,
+        )?;
+        remote.serve(listener)?;
+        let name = node_rpc::hex::encode(remote.log());
+        println!("Miners on other computers can connect to {name}@{at}");
+    }
     let maker = pool.clone();
     std::thread::spawn(move || keep_up_to_date(&maker));
     server.serve(pool)
+}
+
+fn connect(dir: &str, pool: &str, port: u16) -> Result<()> {
+    let name = pool.split_once('@');
+    let name = name.and_then(|(name, at)| Some((node_rpc::hex::decode(name)?, at)));
+    let name = name.and_then(|(name, at)| Some((<[u8; 32]>::try_from(name).ok()?, at)));
+    let (log, at) = name.ok_or("a pool is its name of 64 digits, @, its host, : and its port")?;
+    let proxy = Proxy::open(Path::new(dir), at.to_owned(), log)?;
+    let server = Server::bind(local(port))?;
+    proxy.start()?;
+    println!(
+        "Test network only: these coins have no value.\nThe pool at {at} is on {} now.",
+        server.address()?
+    );
+    server.serve(proxy)
 }
 
 /// Makes a new job at each new tip, and every few seconds.
@@ -140,6 +182,24 @@ fn digest_of(address: &str, port: u16) -> Result<[u8; 32]> {
 #[derive(Deserialize)]
 struct ChainInfo {
     tip: Hex<[u8; 32]>,
+}
+
+/// Nobody can change a pool's jobs or its log on the way, but they can change its other answers, and hold
+/// back all of them. So a problem with a pool on another computer needs a second look.
+fn fair(port: u16, done: Result<()>) -> Result<()> {
+    let problem = match done {
+        Ok(()) => return Ok(()),
+        Err(problem) => problem,
+    };
+    let far: std::result::Result<bool, _> = call(local(port), "isremote", json!({}));
+    if far.is_ok_and(|far| far) {
+        return Err(format!(
+            "{problem}\nThe pool is on another computer. Somebody on the way can cause this too, by \
+             holding back what it sends. Try again on another connection before you blame the pool."
+        )
+        .into());
+    }
+    Err(problem)
 }
 
 fn mine(to: &str, count: u16, port: u16, node: u16) -> Result<()> {
@@ -226,6 +286,7 @@ fn balance(atoms: i64) -> String {
 struct Copied {
     height: u64,
     earlier: Option<Seen>,
+    info: PoolInfo,
     log: String,
     /// Programs in one directory copy, check and remember the log one after the other. Otherwise the
     /// slower one would forget what the faster one saw.
@@ -243,10 +304,11 @@ impl Copied {
         };
         let height = chain_height(local(node))?;
         // Before it answers, the pool looks for blocks that a miner sent to the node itself.
-        let _: PoolInfo = call(local(port), "getpoolinfo", json!({}))?;
+        let info: PoolInfo = call(local(port), "getpoolinfo", json!({}))?;
         Ok(Self {
             height,
             earlier,
+            info,
             log: copy_log(local(port), MOST_LOG_BYTES, MOST_LOG_TIME)?,
             _turn: turn,
         })
@@ -270,7 +332,7 @@ fn check(port: u16, node: u16) -> Result<()> {
 }
 
 fn judge(copy: &Copied, port: u16, node: u16) -> Result<()> {
-    let info: PoolInfo = call(local(port), "getpoolinfo", json!({}))?;
+    let info = &copy.info;
     let report = audit(info.rules, &copy.log, local(node), copy.height)?;
     println!(
         "Rules: {:?}\n{} shares, {} of them on blocks outside the chain.\n\
