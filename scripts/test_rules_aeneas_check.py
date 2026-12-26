@@ -61,9 +61,11 @@ case "$*" in
     echo "HOME is $HOME" >&2
     grep CapEff /proc/self/status >&2
     mkdir -p .lake/build
-    for file in "$0" Axioms.lean RulesAeneas.lean .lake/packages/x ../../lean/wire-codec/x ../../lean/x .lake/build/x; do
-      ! { echo changed >> "$file"; } 2> /dev/null || echo "WROTE $file" >&2
-    done ;;
+    if [ -z "${NO_SANDBOX-}" ]; then
+      for file in "$0" Axioms.lean RulesAeneas.lean .lake/packages/x ../../lean/{wire-codec/,}x .lake/build/x; do
+        ! { echo changed >> "$file"; } 2> /dev/null || echo "WROTE $file" >&2
+      done
+    fi ;;
 esac
 """
 # `lean --print-prefix` names the folder of the stand-ins.
@@ -77,10 +79,11 @@ from pathlib import Path
 names = [re.findall(r"^(?:public )?import (.+)$", Path(p).read_text("utf-8"), re.M) for p in sys.argv[2:]]
 print(json.dumps({"imports": [{"errors": [], "result": {"imports": [{"module": n} for n in ns]}} for ns in names]}))
 """
-# Only for a machine without bubblewrap. It runs the program after the options.
+# It runs the program after the options, so that these tests do the same on a machine without bubblewrap. Only the one
+# about the sandbox needs the real one.
 BWRAP = """#!/usr/bin/env bash
 while [ "$1" != -- ]; do shift; done
-exec "${@:2}"
+NO_SANDBOX=1 exec "${@:2}"
 """
 
 
@@ -127,13 +130,11 @@ class Check(unittest.TestCase):
         self.write(self.release, (REPO_ROOT / self.release).read_text(encoding="utf-8"))
         self.tools = self.tmp / "tools" / "bin"
         self.tools.mkdir(parents=True)
-        scripts = {"cargo": CARGO, "charon": CHARON, "aeneas": AENEAS, "lake": LAKE, "lean": LEAN}
+        scripts = {"cargo": CARGO, "charon": CHARON, "aeneas": AENEAS, "lake": LAKE, "lean": LEAN, "bwrap": BWRAP}
         if REAL_LEAN:
             (self.tools / "read-imports").symlink_to(REAL_LEAN)
         else:
             scripts["read-imports"] = IMPORTS
-        if not REAL_BWRAP:
-            scripts["bwrap"] = BWRAP
         for name, script in scripts.items():
             path = self.tools / name
             path.write_text(script, encoding="utf-8")
@@ -191,6 +192,7 @@ class Check(unittest.TestCase):
 
     @unittest.skipUnless(REAL_BWRAP, "needs bubblewrap")
     def test_the_build_of_the_proofs_can_change_nothing_else(self) -> None:
+        (self.tools / "bwrap").unlink()
         result = self.check()
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertEqual(re.findall("^WROTE (.*)$", result.stdout, re.M), [".lake/build/x"])
