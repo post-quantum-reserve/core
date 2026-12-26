@@ -32,6 +32,7 @@ def lockedTriples : List (Name × Name × Name) := [
   (`Aegis.Checker.waiver, `Aegis.Checker.WaiverStmt, `AegisChecker.RulesSpec),
   (`Aegis.Checker.match_outputs, `Aegis.Checker.MatchOutputsStmt, `AegisChecker.RulesSpec),
   (`Aegis.Checker.match_amounts, `Aegis.Checker.MatchAmountsStmt, `AegisChecker.RulesSpec),
+  (`Aegis.Checker.match_address_caps, `Aegis.Checker.MatchAddressCapsStmt, `AegisChecker.RulesSpec),
   (`Aegis.Checker.match_silent_fields, `Aegis.Checker.MatchSilentFieldsStmt, `AegisChecker.RulesSpec),
   (`Aegis.Checker.match_payee_amounts, `Aegis.Checker.MatchPayeeAmountsStmt, `AegisChecker.RulesSpec),
   (`Aegis.Approval.initial_gate, `Aegis.Approval.InitialGateStmt, `AegisChecker.ApprovalSpec),

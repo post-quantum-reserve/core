@@ -7,6 +7,7 @@ import AegisChecker
 #print axioms Aegis.Checker.statements_nonvacuous
 #print axioms Aegis.Checker.match_outputs
 #print axioms Aegis.Checker.match_amounts
+#print axioms Aegis.Checker.match_address_caps
 #print axioms Aegis.Checker.match_silent_fields
 #print axioms Aegis.Checker.match_payee_amounts
 #print axioms Aegis.Checker.Vectors.vsize_wpkh_1_2

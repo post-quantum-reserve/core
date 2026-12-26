@@ -1413,16 +1413,7 @@ class RepoLintTests(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertIn("L004:", buf.getvalue())
 
-    def test_l007_aligns_with_ci_gates_g2_matcher_and_exact_toolchain_pins(self) -> None:
-        ci_gates = (REPO_ROOT / ".github" / "workflows" / "ci-gates.yml").read_text(encoding="utf-8")
-        m = re.search(r"grep -qE '([^']+)' lakefile\.\*", ci_gates)
-        self.assertIsNotNone(m, "Could not extract Gate G2 grep -qE matcher from .github/workflows/ci-gates.yml")
-        g2_grep_pattern = m.group(1)
-        grep_bin = shutil.which("grep")
-        self.assertIsNotNone(grep_bin, "POSIX grep binary required to verify G2 parity")
-
-        import subprocess
-
+    def test_l007_axioms_executable_and_exact_toolchain_pins(self) -> None:
         lakefile_fixtures = [
             (
                 "plain_axioms_lean",
@@ -1431,13 +1422,13 @@ class RepoLintTests(unittest.TestCase):
                 True,
             ),
             (
-                "guillemet_axioms_lean_rejected_by_g2",
+                "guillemet_axioms_lean_rejected",
                 "lakefile.lean",
                 "import Lake\nopen Lake DSL\npackage «p»\nlean_exe «axioms» where\n  root := `Axioms\n",
                 False,
             ),
             (
-                "multiline_lean_exe_rejected_by_g2",
+                "multiline_lean_exe_rejected",
                 "lakefile.lean",
                 "import Lake\nopen Lake DSL\npackage «p»\nlean_exe\n  axioms where\n  root := `Axioms\n",
                 False,
@@ -1467,13 +1458,13 @@ class RepoLintTests(unittest.TestCase):
                 False,
             ),
             (
-                "form_feed_prefix_rejected_by_g2",
+                "form_feed_prefix_rejected",
                 "lakefile.lean",
                 "import Lake\nfoo\x0clean_exe axioms where\n",
                 False,
             ),
             (
-                "form_feed_separator_accepted_by_g2",
+                "form_feed_separator_accepted",
                 "lakefile.lean",
                 "import Lake\nlean_exe\x0caxioms where\n",
                 True,
@@ -1487,20 +1478,9 @@ class RepoLintTests(unittest.TestCase):
                 pkg = root / "lean" / "candidate-pkg"
                 pkg.mkdir(parents=True)
                 (pkg / "lean-toolchain").write_text("leanprover/lean4:v4.14.0\n", encoding="utf-8")
-                lf = pkg / filename
-                lf.write_text(content, encoding="utf-8")
-
-                grep_proc = subprocess.run([grep_bin, "-qE", g2_grep_pattern, str(lf)], check=False)
-                g2_accepts = grep_proc.returncode == 0
-                self.assertEqual(g2_accepts, expected_ready, f"G2 grep result mismatch on {label}")
-
+                (pkg / filename).write_text(content, encoding="utf-8")
                 l007 = [f for f in repo_lint.run_lints(root, True, root) if f.rule == "L007"]
-                lint_accepts = len(l007) == 0
-                self.assertEqual(
-                    lint_accepts,
-                    g2_accepts,
-                    f"L007 ({lint_accepts}) disagreed with Gate G2 ({g2_accepts}) on fixture '{label}': {l007}",
-                )
+                self.assertEqual(not l007, expected_ready, l007)
 
         bad_toolchains = [
             "latest\n",

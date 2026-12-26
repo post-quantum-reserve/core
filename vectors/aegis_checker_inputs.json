@@ -7085,7 +7085,8 @@
       "txid":
       "bb00000000000000000000000000000000000000000000000000000000000000",
       "time": 1799992800,
-      "paid": [["payee", 80000]],
+      "paid":
+      [["payee", "00145555555555555555555555555555555555555555", 80000]],
       "debit": 81000}],
     "chain":
     {"utxos": [],
@@ -7185,7 +7186,9 @@
       "txid":
       "bb00000000000000000000000000000000000000000000000000000000000000",
       "time": 1799992800,
-      "paid": [["payee", 40000], ["payee", 40000]],
+      "paid":
+      [["payee", "00145555555555555555555555555555555555555555", 40000],
+       ["payee", "00145555555555555555555555555555555555555555", 40000]],
       "debit": 81000}],
     "chain":
     {"utxos": [],
@@ -7206,6 +7209,614 @@
        "count": 10}]},
     "account": 0},
    "because": [{"tag": "payee_day_cap_exceeded", "args": ["payee"]}]},
+  {"psbt":
+   {"txid": "aa00000000000000000000000000000000000000000000000000000000000000",
+    "tx_version": 2,
+    "psbt_version": 0,
+    "outputs":
+    [{"txout":
+      {"value": 50000,
+       "script": "00145555555555555555555555555555555555555555"},
+      "tap_internal_key": null,
+      "keys": [],
+      "derivations": []},
+     {"txout":
+      {"value": 149000,
+       "script": "0014c100000000000000000000000000000000000000"},
+      "tap_internal_key": null,
+      "keys": ["bip32_derivation"],
+      "derivations":
+      [{"tap": false,
+        "origin":
+        {"path": [2147483732, 2147483649, 2147483648, 1, 0],
+         "key":
+         "02c100000011111111111111111111111111111111111111111111111111111111",
+         "fingerprint": "f00dcafe"},
+        "leaf_hashes": []}]}],
+    "locktime": 0,
+    "inputs":
+    [{"witness_utxo":
+      {"value": 200000,
+       "script": "0014e000000000000000000000000000000000000000"},
+      "tap_internal_key": null,
+      "sighash": null,
+      "sequence": 4294967295,
+      "prevout":
+      {"vout": 0,
+       "txid":
+       "0100000000000000000000000000000000000000000000000000000000000000"},
+      "non_witness_utxo":
+      {"txid":
+       "0100000000000000000000000000000000000000000000000000000000000000",
+       "outputs":
+       [{"value": 200000,
+         "script": "0014e000000000000000000000000000000000000000"}]},
+      "keys": ["non_witness_utxo", "witness_utxo", "bip32_derivation"],
+      "derivations":
+      [{"tap": false,
+        "origin":
+        {"path": [2147483732, 2147483649, 2147483648, 0, 0],
+         "key":
+         "02e000000011111111111111111111111111111111111111111111111111111111",
+         "fingerprint": "f00dcafe"},
+        "leaf_hashes": []}]}],
+    "global_keys": ["unsigned_tx"]},
+   "name": "r_payee_renamed_day_cap",
+   "findings": [{"tag": "payee_day_cap_exceeded", "args": ["renamed"]}],
+   "decision": "WAIT",
+   "context":
+   {"rules":
+    {"payment_cap": 150000,
+     "month_cap": 1000000,
+     "fee_rate_cap": 25,
+     "fee_cap": 20000,
+     "day_cap": 300000,
+     "allow_rbf": true},
+    "payees":
+    [{"scripts": ["00145555555555555555555555555555555555555555"],
+      "name": "renamed",
+      "month_cap": null,
+      "enrolled_at": 1797408000,
+      "day_cap": 129999,
+      "cooling_off": 86400,
+      "cap": 100000}],
+    "now": 1800000000,
+    "intended": null,
+    "hold": null,
+    "history":
+    [{"voided": false,
+      "txid":
+      "bb00000000000000000000000000000000000000000000000000000000000000",
+      "time": 1799992800,
+      "paid":
+      [["payee", "00145555555555555555555555555555555555555555", 80000]],
+      "debit": 81000}],
+    "chain":
+    {"utxos": [],
+     "used":
+     ["0014e000000000000000000000000000000000000000",
+      "0014e000000100000000000000000000000000000000",
+      "0014e000000200000000000000000000000000000000",
+      "0014e000000300000000000000000000000000000000"],
+     "tip": 200,
+     "synced_at": 1799999400,
+     "reserved": [],
+     "mtp": 1800000000,
+     "confirmations":
+     [{"outpoint":
+       {"vout": 0,
+        "txid":
+        "0100000000000000000000000000000000000000000000000000000000000000"},
+       "count": 10}]},
+    "account": 0},
+   "because": [{"tag": "payee_day_cap_exceeded", "args": ["renamed"]}]},
+  {"psbt":
+   {"txid": "aa00000000000000000000000000000000000000000000000000000000000000",
+    "tx_version": 2,
+    "psbt_version": 0,
+    "outputs":
+    [{"txout":
+      {"value": 50000,
+       "script": "00145555555555555555555555555555555555555555"},
+      "tap_internal_key": null,
+      "keys": [],
+      "derivations": []},
+     {"txout":
+      {"value": 149000,
+       "script": "0014c100000000000000000000000000000000000000"},
+      "tap_internal_key": null,
+      "keys": ["bip32_derivation"],
+      "derivations":
+      [{"tap": false,
+        "origin":
+        {"path": [2147483732, 2147483649, 2147483648, 1, 0],
+         "key":
+         "02c100000011111111111111111111111111111111111111111111111111111111",
+         "fingerprint": "f00dcafe"},
+        "leaf_hashes": []}]}],
+    "locktime": 0,
+    "inputs":
+    [{"witness_utxo":
+      {"value": 200000,
+       "script": "0014e000000000000000000000000000000000000000"},
+      "tap_internal_key": null,
+      "sighash": null,
+      "sequence": 4294967295,
+      "prevout":
+      {"vout": 0,
+       "txid":
+       "0100000000000000000000000000000000000000000000000000000000000000"},
+      "non_witness_utxo":
+      {"txid":
+       "0100000000000000000000000000000000000000000000000000000000000000",
+       "outputs":
+       [{"value": 200000,
+         "script": "0014e000000000000000000000000000000000000000"}]},
+      "keys": ["non_witness_utxo", "witness_utxo", "bip32_derivation"],
+      "derivations":
+      [{"tap": false,
+        "origin":
+        {"path": [2147483732, 2147483649, 2147483648, 0, 0],
+         "key":
+         "02e000000011111111111111111111111111111111111111111111111111111111",
+         "fingerprint": "f00dcafe"},
+        "leaf_hashes": []}]}],
+    "global_keys": ["unsigned_tx"]},
+   "name": "r_payee_renamed_day_cap_at",
+   "findings": [],
+   "decision": "MATCH",
+   "context":
+   {"rules":
+    {"payment_cap": 150000,
+     "month_cap": 1000000,
+     "fee_rate_cap": 25,
+     "fee_cap": 20000,
+     "day_cap": 300000,
+     "allow_rbf": true},
+    "payees":
+    [{"scripts": ["00145555555555555555555555555555555555555555"],
+      "name": "renamed",
+      "month_cap": null,
+      "enrolled_at": 1797408000,
+      "day_cap": 130000,
+      "cooling_off": 86400,
+      "cap": 100000}],
+    "now": 1800000000,
+    "intended": null,
+    "hold": null,
+    "history":
+    [{"voided": false,
+      "txid":
+      "bb00000000000000000000000000000000000000000000000000000000000000",
+      "time": 1799992800,
+      "paid":
+      [["payee", "00145555555555555555555555555555555555555555", 80000]],
+      "debit": 81000}],
+    "chain":
+    {"utxos": [],
+     "used":
+     ["0014e000000000000000000000000000000000000000",
+      "0014e000000100000000000000000000000000000000",
+      "0014e000000200000000000000000000000000000000",
+      "0014e000000300000000000000000000000000000000"],
+     "tip": 200,
+     "synced_at": 1799999400,
+     "reserved": [],
+     "mtp": 1800000000,
+     "confirmations":
+     [{"outpoint":
+       {"vout": 0,
+        "txid":
+        "0100000000000000000000000000000000000000000000000000000000000000"},
+       "count": 10}]},
+    "account": 0},
+   "because": []},
+  {"psbt":
+   {"txid": "aa00000000000000000000000000000000000000000000000000000000000000",
+    "tx_version": 2,
+    "psbt_version": 0,
+    "outputs":
+    [{"txout":
+      {"value": 50000,
+       "script": "00145555555555555555555555555555555555555555"},
+      "tap_internal_key": null,
+      "keys": [],
+      "derivations": []},
+     {"txout":
+      {"value": 149000,
+       "script": "0014c100000000000000000000000000000000000000"},
+      "tap_internal_key": null,
+      "keys": ["bip32_derivation"],
+      "derivations":
+      [{"tap": false,
+        "origin":
+        {"path": [2147483732, 2147483649, 2147483648, 1, 0],
+         "key":
+         "02c100000011111111111111111111111111111111111111111111111111111111",
+         "fingerprint": "f00dcafe"},
+        "leaf_hashes": []}]}],
+    "locktime": 0,
+    "inputs":
+    [{"witness_utxo":
+      {"value": 200000,
+       "script": "0014e000000000000000000000000000000000000000"},
+      "tap_internal_key": null,
+      "sighash": null,
+      "sequence": 4294967295,
+      "prevout":
+      {"vout": 0,
+       "txid":
+       "0100000000000000000000000000000000000000000000000000000000000000"},
+      "non_witness_utxo":
+      {"txid":
+       "0100000000000000000000000000000000000000000000000000000000000000",
+       "outputs":
+       [{"value": 200000,
+         "script": "0014e000000000000000000000000000000000000000"}]},
+      "keys": ["non_witness_utxo", "witness_utxo", "bip32_derivation"],
+      "derivations":
+      [{"tap": false,
+        "origin":
+        {"path": [2147483732, 2147483649, 2147483648, 0, 0],
+         "key":
+         "02e000000011111111111111111111111111111111111111111111111111111111",
+         "fingerprint": "f00dcafe"},
+        "leaf_hashes": []}]}],
+    "global_keys": ["unsigned_tx"]},
+   "name": "r_payee_renamed_month_cap",
+   "findings": [{"tag": "payee_month_cap_exceeded", "args": ["renamed"]}],
+   "decision": "WAIT",
+   "context":
+   {"rules":
+    {"payment_cap": 150000,
+     "month_cap": 1000000,
+     "fee_rate_cap": 25,
+     "fee_cap": 20000,
+     "day_cap": 300000,
+     "allow_rbf": true},
+    "payees":
+    [{"scripts": ["00145555555555555555555555555555555555555555"],
+      "name": "renamed",
+      "month_cap": 129999,
+      "enrolled_at": 1797408000,
+      "day_cap": null,
+      "cooling_off": 86400,
+      "cap": 100000}],
+    "now": 1800000000,
+    "intended": null,
+    "hold": null,
+    "history":
+    [{"voided": false,
+      "txid":
+      "bb00000000000000000000000000000000000000000000000000000000000000",
+      "time": 1799827200,
+      "paid":
+      [["payee", "00145555555555555555555555555555555555555555", 80000]],
+      "debit": 81000}],
+    "chain":
+    {"utxos": [],
+     "used":
+     ["0014e000000000000000000000000000000000000000",
+      "0014e000000100000000000000000000000000000000",
+      "0014e000000200000000000000000000000000000000",
+      "0014e000000300000000000000000000000000000000"],
+     "tip": 200,
+     "synced_at": 1799999400,
+     "reserved": [],
+     "mtp": 1800000000,
+     "confirmations":
+     [{"outpoint":
+       {"vout": 0,
+        "txid":
+        "0100000000000000000000000000000000000000000000000000000000000000"},
+       "count": 10}]},
+    "account": 0},
+   "because": [{"tag": "payee_month_cap_exceeded", "args": ["renamed"]}]},
+  {"psbt":
+   {"txid": "aa00000000000000000000000000000000000000000000000000000000000000",
+    "tx_version": 2,
+    "psbt_version": 0,
+    "outputs":
+    [{"txout":
+      {"value": 50000,
+       "script": "00145555555555555555555555555555555555555555"},
+      "tap_internal_key": null,
+      "keys": [],
+      "derivations": []},
+     {"txout":
+      {"value": 149000,
+       "script": "0014c100000000000000000000000000000000000000"},
+      "tap_internal_key": null,
+      "keys": ["bip32_derivation"],
+      "derivations":
+      [{"tap": false,
+        "origin":
+        {"path": [2147483732, 2147483649, 2147483648, 1, 0],
+         "key":
+         "02c100000011111111111111111111111111111111111111111111111111111111",
+         "fingerprint": "f00dcafe"},
+        "leaf_hashes": []}]}],
+    "locktime": 0,
+    "inputs":
+    [{"witness_utxo":
+      {"value": 200000,
+       "script": "0014e000000000000000000000000000000000000000"},
+      "tap_internal_key": null,
+      "sighash": null,
+      "sequence": 4294967295,
+      "prevout":
+      {"vout": 0,
+       "txid":
+       "0100000000000000000000000000000000000000000000000000000000000000"},
+      "non_witness_utxo":
+      {"txid":
+       "0100000000000000000000000000000000000000000000000000000000000000",
+       "outputs":
+       [{"value": 200000,
+         "script": "0014e000000000000000000000000000000000000000"}]},
+      "keys": ["non_witness_utxo", "witness_utxo", "bip32_derivation"],
+      "derivations":
+      [{"tap": false,
+        "origin":
+        {"path": [2147483732, 2147483649, 2147483648, 0, 0],
+         "key":
+         "02e000000011111111111111111111111111111111111111111111111111111111",
+         "fingerprint": "f00dcafe"},
+        "leaf_hashes": []}]}],
+    "global_keys": ["unsigned_tx"]},
+   "name": "r_payee_other_address_other_name",
+   "findings": [],
+   "decision": "MATCH",
+   "context":
+   {"rules":
+    {"payment_cap": 150000,
+     "month_cap": 1000000,
+     "fee_rate_cap": 25,
+     "fee_cap": 20000,
+     "day_cap": 300000,
+     "allow_rbf": true},
+    "payees":
+    [{"scripts": ["00145555555555555555555555555555555555555555"],
+      "name": "renamed",
+      "month_cap": 50000,
+      "enrolled_at": 1797408000,
+      "day_cap": 50000,
+      "cooling_off": 86400,
+      "cap": 100000}],
+    "now": 1800000000,
+    "intended": null,
+    "hold": null,
+    "history":
+    [{"voided": false,
+      "txid":
+      "bb00000000000000000000000000000000000000000000000000000000000000",
+      "time": 1799992800,
+      "paid":
+      [["payee", "00144444444444444444444444444444444444444444", 80000]],
+      "debit": 81000}],
+    "chain":
+    {"utxos": [],
+     "used":
+     ["0014e000000000000000000000000000000000000000",
+      "0014e000000100000000000000000000000000000000",
+      "0014e000000200000000000000000000000000000000",
+      "0014e000000300000000000000000000000000000000"],
+     "tip": 200,
+     "synced_at": 1799999400,
+     "reserved": [],
+     "mtp": 1800000000,
+     "confirmations":
+     [{"outpoint":
+       {"vout": 0,
+        "txid":
+        "0100000000000000000000000000000000000000000000000000000000000000"},
+       "count": 10}]},
+    "account": 0},
+   "because": []},
+  {"psbt":
+   {"txid": "aa00000000000000000000000000000000000000000000000000000000000000",
+    "tx_version": 2,
+    "psbt_version": 0,
+    "outputs":
+    [{"txout":
+      {"value": 50000,
+       "script": "00145555555555555555555555555555555555555555"},
+      "tap_internal_key": null,
+      "keys": [],
+      "derivations": []},
+     {"txout":
+      {"value": 149000,
+       "script": "0014c100000000000000000000000000000000000000"},
+      "tap_internal_key": null,
+      "keys": ["bip32_derivation"],
+      "derivations":
+      [{"tap": false,
+        "origin":
+        {"path": [2147483732, 2147483649, 2147483648, 1, 0],
+         "key":
+         "02c100000011111111111111111111111111111111111111111111111111111111",
+         "fingerprint": "f00dcafe"},
+        "leaf_hashes": []}]}],
+    "locktime": 0,
+    "inputs":
+    [{"witness_utxo":
+      {"value": 200000,
+       "script": "0014e000000000000000000000000000000000000000"},
+      "tap_internal_key": null,
+      "sighash": null,
+      "sequence": 4294967295,
+      "prevout":
+      {"vout": 0,
+       "txid":
+       "0100000000000000000000000000000000000000000000000000000000000000"},
+      "non_witness_utxo":
+      {"txid":
+       "0100000000000000000000000000000000000000000000000000000000000000",
+       "outputs":
+       [{"value": 200000,
+         "script": "0014e000000000000000000000000000000000000000"}]},
+      "keys": ["non_witness_utxo", "witness_utxo", "bip32_derivation"],
+      "derivations":
+      [{"tap": false,
+        "origin":
+        {"path": [2147483732, 2147483649, 2147483648, 0, 0],
+         "key":
+         "02e000000011111111111111111111111111111111111111111111111111111111",
+         "fingerprint": "f00dcafe"},
+        "leaf_hashes": []}]}],
+    "global_keys": ["unsigned_tx"]},
+   "name": "r_payee_same_name_new_address",
+   "findings": [{"tag": "payee_day_cap_exceeded", "args": ["payee"]}],
+   "decision": "WAIT",
+   "context":
+   {"rules":
+    {"payment_cap": 150000,
+     "month_cap": 1000000,
+     "fee_rate_cap": 25,
+     "fee_cap": 20000,
+     "day_cap": 300000,
+     "allow_rbf": true},
+    "payees":
+    [{"scripts": ["00145555555555555555555555555555555555555555"],
+      "name": "payee",
+      "month_cap": null,
+      "enrolled_at": 1797408000,
+      "day_cap": 129999,
+      "cooling_off": 86400,
+      "cap": 100000}],
+    "now": 1800000000,
+    "intended": null,
+    "hold": null,
+    "history":
+    [{"voided": false,
+      "txid":
+      "bb00000000000000000000000000000000000000000000000000000000000000",
+      "time": 1799992800,
+      "paid":
+      [["payee", "00144444444444444444444444444444444444444444", 80000]],
+      "debit": 81000}],
+    "chain":
+    {"utxos": [],
+     "used":
+     ["0014e000000000000000000000000000000000000000",
+      "0014e000000100000000000000000000000000000000",
+      "0014e000000200000000000000000000000000000000",
+      "0014e000000300000000000000000000000000000000"],
+     "tip": 200,
+     "synced_at": 1799999400,
+     "reserved": [],
+     "mtp": 1800000000,
+     "confirmations":
+     [{"outpoint":
+       {"vout": 0,
+        "txid":
+        "0100000000000000000000000000000000000000000000000000000000000000"},
+       "count": 10}]},
+    "account": 0},
+   "because": [{"tag": "payee_day_cap_exceeded", "args": ["payee"]}]},
+  {"psbt":
+   {"txid": "aa00000000000000000000000000000000000000000000000000000000000000",
+    "tx_version": 2,
+    "psbt_version": 0,
+    "outputs":
+    [{"txout":
+      {"value": 50000,
+       "script": "00145555555555555555555555555555555555555555"},
+      "tap_internal_key": null,
+      "keys": [],
+      "derivations": []},
+     {"txout":
+      {"value": 149000,
+       "script": "0014c100000000000000000000000000000000000000"},
+      "tap_internal_key": null,
+      "keys": ["bip32_derivation"],
+      "derivations":
+      [{"tap": false,
+        "origin":
+        {"path": [2147483732, 2147483649, 2147483648, 1, 0],
+         "key":
+         "02c100000011111111111111111111111111111111111111111111111111111111",
+         "fingerprint": "f00dcafe"},
+        "leaf_hashes": []}]}],
+    "locktime": 0,
+    "inputs":
+    [{"witness_utxo":
+      {"value": 200000,
+       "script": "0014e000000000000000000000000000000000000000"},
+      "tap_internal_key": null,
+      "sighash": null,
+      "sequence": 4294967295,
+      "prevout":
+      {"vout": 0,
+       "txid":
+       "0100000000000000000000000000000000000000000000000000000000000000"},
+      "non_witness_utxo":
+      {"txid":
+       "0100000000000000000000000000000000000000000000000000000000000000",
+       "outputs":
+       [{"value": 200000,
+         "script": "0014e000000000000000000000000000000000000000"}]},
+      "keys": ["non_witness_utxo", "witness_utxo", "bip32_derivation"],
+      "derivations":
+      [{"tap": false,
+        "origin":
+        {"path": [2147483732, 2147483649, 2147483648, 0, 0],
+         "key":
+         "02e000000011111111111111111111111111111111111111111111111111111111",
+         "fingerprint": "f00dcafe"},
+        "leaf_hashes": []}]}],
+    "global_keys": ["unsigned_tx"]},
+   "name": "r_payee_renamed_second_address",
+   "findings": [{"tag": "payee_day_cap_exceeded", "args": ["renamed"]}],
+   "decision": "WAIT",
+   "context":
+   {"rules":
+    {"payment_cap": 150000,
+     "month_cap": 1000000,
+     "fee_rate_cap": 25,
+     "fee_cap": 20000,
+     "day_cap": 300000,
+     "allow_rbf": true},
+    "payees":
+    [{"scripts":
+      ["00145555555555555555555555555555555555555555",
+       "00144444444444444444444444444444444444444444"],
+      "name": "renamed",
+      "month_cap": null,
+      "enrolled_at": 1797408000,
+      "day_cap": 129999,
+      "cooling_off": 86400,
+      "cap": 100000}],
+    "now": 1800000000,
+    "intended": null,
+    "hold": null,
+    "history":
+    [{"voided": false,
+      "txid":
+      "bb00000000000000000000000000000000000000000000000000000000000000",
+      "time": 1799992800,
+      "paid":
+      [["payee", "00144444444444444444444444444444444444444444", 80000]],
+      "debit": 81000}],
+    "chain":
+    {"utxos": [],
+     "used":
+     ["0014e000000000000000000000000000000000000000",
+      "0014e000000100000000000000000000000000000000",
+      "0014e000000200000000000000000000000000000000",
+      "0014e000000300000000000000000000000000000000"],
+     "tip": 200,
+     "synced_at": 1799999400,
+     "reserved": [],
+     "mtp": 1800000000,
+     "confirmations":
+     [{"outpoint":
+       {"vout": 0,
+        "txid":
+        "0100000000000000000000000000000000000000000000000000000000000000"},
+       "count": 10}]},
+    "account": 0},
+   "because": [{"tag": "payee_day_cap_exceeded", "args": ["renamed"]}]},
   {"psbt":
    {"txid": "aa00000000000000000000000000000000000000000000000000000000000000",
     "tx_version": 2,
@@ -7285,7 +7896,8 @@
       "txid":
       "bb00000000000000000000000000000000000000000000000000000000000000",
       "time": 1799992800,
-      "paid": [["payee", 80000]],
+      "paid":
+      [["payee", "00145555555555555555555555555555555555555555", 80000]],
       "debit": 81000}],
     "chain":
     {"utxos": [],
@@ -7385,7 +7997,8 @@
       "txid":
       "bb00000000000000000000000000000000000000000000000000000000000000",
       "time": 1799827200,
-      "paid": [["payee", 80000]],
+      "paid":
+      [["payee", "00145555555555555555555555555555555555555555", 80000]],
       "debit": 81000}],
     "chain":
     {"utxos": [],
@@ -9134,7 +9747,8 @@
       "txid":
       "bb00000000000000000000000000000000000000000000000000000000000000",
       "time": 1799992800,
-      "paid": [["payee", 80000]],
+      "paid":
+      [["payee", "00145555555555555555555555555555555555555555", 80000]],
       "debit": 81000}],
     "chain":
     {"utxos": [],
@@ -13713,7 +14327,8 @@
       "txid":
       "bb00000000000000000000000000000000000000000000000000000000000000",
       "time": 1799827200,
-      "paid": [["payee", 150000]],
+      "paid":
+      [["payee", "00145555555555555555555555555555555555555555", 150000]],
       "debit": 151000}],
     "chain":
     {"utxos": [],
@@ -13820,7 +14435,8 @@
       "txid":
       "bb00000000000000000000000000000000000000000000000000000000000000",
       "time": 1799827200,
-      "paid": [["payee", 150000]],
+      "paid":
+      [["payee", "00145555555555555555555555555555555555555555", 150000]],
       "debit": 151000}],
     "chain":
     {"utxos": [],

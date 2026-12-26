@@ -124,19 +124,14 @@ def optLooser : Option Nat → Option Nat → Bool
 
 structure Tally where
   debit : Nat
-  paid : List (String × Nat)
+  paid : List Paid
   ownerScripts : List Bytes
   deriving DecidableEq, Repr
 
-def dedupPayeeAmounts (ctx : Context) (p : Psbt) : List Payee → List String → List (String × Nat)
-  | [], _ => []
-  | e :: es, seen =>
-    if seen.contains e.name then
-      dedupPayeeAmounts ctx p es seen
-    else
-      let amt := paidTo ctx p e
-      let rest := dedupPayeeAmounts ctx p es (e.name :: seen)
-      if 0 < amt then (e.name, amt) :: rest else rest
+/-- Every output of `p` that pays a payee, in order. -/
+def payeeOutputs (ctx : Context) (p : Psbt) : List Paid :=
+  p.outputs.filterMap (fun o => (payeeOf ctx o.txout.script).map (fun e =>
+    { payee := e.name, script := o.txout.script, amount := o.txout.value }))
 
 /-- Lean mirror of `crates/aegis-check/src/rules.rs::tally`. -/
 def tally (ctx : Context) (p : Psbt) : Option Tally := do
@@ -145,7 +140,7 @@ def tally (ctx : Context) (p : Psbt) : Option Tally := do
   let outSum := sumValues (p.outputs.map Output.txout)
   if inSum ≤ maxMoney ∧ outSum ≤ inSum then
     let debit := if ownerOnly ctx p then 0 else inSum - ownerReturn ctx p
-    let paid := dedupPayeeAmounts ctx p ctx.payees []
+    let paid := payeeOutputs ctx p
     let ownerScripts := (p.outputs.filter (fun o =>
       isChange ctx p o || isSelf ctx p o)).map (fun o => o.txout.script)
     some { debit, paid, ownerScripts }
@@ -158,7 +153,7 @@ structure ApprovalRecord where
   txid : Txid
   confirmedAt : Nat
   debit : Nat
-  paid : List (String × Nat)
+  paid : List Paid
   reserved : List Bytes
   inputs : List OutPoint
   status : Status
@@ -220,9 +215,9 @@ def capKind? : Finding → Option CapKind
   | .monthCapExceeded _ => some .month
   | _ => none
 
-def coolingEndForPaid (ctx : Context) (paid : List (String × Nat)) : Nat :=
+def coolingEndForPaid (ctx : Context) (paid : List Paid) : Nat :=
   let ends := (ctx.payees.filter (fun e =>
-    paid.any (fun q => q.1 == e.name))).map (fun e =>
+    paid.any (fun q => q.payee == e.name))).map (fun e =>
       e.enrolledAt + max e.coolingOff day)
   (listMax? ends).getD 0
 
@@ -629,7 +624,7 @@ def stepOp (store : StoreResult) (st : State) (op : Op) : State × Outcome :=
     else
       let pending' := st.pending.filter (fun (_, s) => s.payee? != some name)
       let cancelled := (st.approvals.filter (fun a =>
-        (step a.status .cancel).isSome && a.paid.any (fun q => q.1 == name))).map
+        (step a.status .cancel).isSome && a.paid.any (fun q => q.payee == name))).map
           ApprovalRecord.txid
       let nextBase : State := { st with payees := remaining, pending := pending' }
       let next := cancelled.foldl (fun acc t => (acc.applyEvent t .cancel).1) nextBase
@@ -849,7 +844,7 @@ def Effect (st : State) (op : Op) (st' : State) (out : Outcome) : Prop :=
           (st.settled clocks).payees }
   | .removePayee name =>
     let ends (a : ApprovalRecord) : Bool :=
-      a.status == .held && a.paid.any (fun q => q.1 == name)
+      a.status == .held && a.paid.any (fun q => q.payee == name)
     (∃ e ∈ st.payees, e.name = name) ∧
     out = .cancelled ((st.approvals.filter ends).map ApprovalRecord.txid) ∧
     st' = { st with
@@ -979,15 +974,19 @@ def ContextFaithful (context : State → External → Psbt → Context) : Prop :
       c.hold = if a.status = .held ∨ a.status = .released then a.hold else none)
 
 /-- The amounts recorded for `p`: it debits what its inputs hold less what comes
-back to the owner, or nothing when every output does. Each payee paid is listed
-once, with its total, and every output that comes back is reserved. -/
+back to the owner, or nothing when every output does. Every output that pays a
+payee is listed in order, with its script, its amount and the name of a payee
+that has the script, and every output that comes back is reserved. -/
 def TallyFaithful (tally : Context → Psbt → Option Tally) : Prop :=
   ∀ ctx p t, tally ctx p = some t →
     ∃ fs, fundingAll ctx p = some fs ∧
       sumValues fs ≤ maxMoney ∧ sumValues (p.outputs.map Output.txout) ≤ sumValues fs ∧
       t.debit = (if ownerOnly ctx p then 0 else sumValues fs - ownerReturn ctx p) ∧
-      (t.paid.map Prod.fst).Nodup ∧
-      (∀ n v, (n, v) ∈ t.paid ↔ 0 < v ∧ ∃ e ∈ ctx.payees, e.name = n ∧ paidTo ctx p e = v) ∧
+      t.paid.map (fun q => (q.script, q.amount)) =
+        (p.outputs.filter (fun o =>
+          ctx.payees.any (fun e => e.scripts.contains o.txout.script))).map
+          (fun o => (o.txout.script, o.txout.value)) ∧
+      (∀ q ∈ t.paid, ∃ e ∈ ctx.payees, e.name = q.payee ∧ q.script ∈ e.scripts) ∧
       (∀ sc, sc ∈ t.ownerScripts ↔
         ∃ o ∈ p.outputs, (isChange ctx p o || isSelf ctx p o) = true ∧ o.txout.script = sc)
 
@@ -1009,7 +1008,7 @@ def ProtectionsFor (f : Protections) : Prop :=
   (∀ (st : State) ctx a, st.WF → a ∈ st.approvals → ∀ t,
     f.releaseTime st ctx a.txid ≤ t ↔
       ((∃ h, a.hold = some h ∧ h.caps ≠ []) → a.confirmedAt + day ≤ t) ∧
-      ∀ e ∈ ctx.payees, (∃ v, (e.name, v) ∈ a.paid) →
+      ∀ e ∈ ctx.payees, (∃ q ∈ a.paid, q.payee = e.name) →
         e.enrolledAt + max e.coolingOff day ≤ t) ∧
   (∀ (st : State) acc script, f.newScript st acc script = none ↔
     (scriptKind script).standard = true ∧

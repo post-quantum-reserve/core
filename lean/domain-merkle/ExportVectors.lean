@@ -19,7 +19,7 @@ The Rust test implements the identical mixer and recomputes every root,
 leaf digest and proof byte-for-byte.
 -/
 
-import DomainMerkle
+import DomainMerkle.DomainMerkleSpec
 
 open DomainMerkle
 

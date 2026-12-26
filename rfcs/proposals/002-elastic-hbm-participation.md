@@ -185,7 +185,7 @@ So the construction aims for the integrity and liveness targets above **by givin
 
 - A `crates/adversary-sim` scenario verifying: (a) fork-choice invariance as `α_H` varies from `0` to `1` at fixed `α_A`, **and** (b) an equal-dollar `A1` attack-cost comparison holding external attack budget and duration `t` fixed while honest baseline-PoW capacity responds to the `(1 − s)` split (including cold-start overlap where HBM GPUs can run the baseline puzzle), plus block cadence and share issuance at `δ = 1` across consecutive empty windows.
 - An attack-cost and participation table comparing this consensus candidate against the **Zero-Consensus-Change Baselines (Easy Wins A–E)** with sourced rental and ASIC `$/hash` figures.
-- A verification benchmark for the chosen share puzzle on a commodity CPU, compared with the §3 `≈ 4.7 µs` header check.
+- A verification benchmark for the chosen share puzzle on a commodity CPU, compared with the header check in `ARCHITECTURE.md` §8 (`crates/node/examples/pow_check.rs`).
 
 ---
 

@@ -33,6 +33,7 @@ pub mod bip21;
 pub mod bytewords;
 pub mod cbor;
 pub mod crc32;
+pub mod descriptor;
 pub mod fountain;
 mod scanner;
 pub mod text;

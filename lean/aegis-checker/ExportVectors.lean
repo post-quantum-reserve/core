@@ -1,5 +1,5 @@
 import Lean
-import AegisChecker
+import AegisChecker.Vectors
 
 /-!
 Prints the expected decision and reasons of every vector in

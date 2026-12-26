@@ -38,7 +38,7 @@
     "agents": "https://raw.githubusercontent.com/continuon-org/core/main/AGENTS.md",
     "review": "https://raw.githubusercontent.com/continuon-org/core/main/REVIEW.md",
     "lessons": "https://raw.githubusercontent.com/continuon-org/core/main/LESSONS.md",
-    "skills": "https://github.com/continuon-org/core/blob/main/AGENTS.md#4-shared-repo-skills--engineering-playbooks",
+    "skills": "https://github.com/continuon-org/core/tree/main/.agents/skills",
     "threatModel": "https://raw.githubusercontent.com/continuon-org/core/main/docs/threat-model.md",
     "wave2Spec": "https://raw.githubusercontent.com/continuon-org/core/main/rfcs/specs/wave2-tier1-consensus.md"
   },
