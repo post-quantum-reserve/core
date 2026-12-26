@@ -67,6 +67,14 @@ for i in "${!targets[@]}"; do
       failed=1
     fi
   done
+  # AFL++ leaves out an input of the corpus that takes too long at the start, and goes on. Only its
+  # log says so.
+  log="$dir/out/$target.log"
+  while IFS= read -r name; do
+    mkdir -p "$dir/failures/$target"
+    cp "$found/queue/$name" "$dir/failures/$target/start_${name//:/_}"
+  done < <(sed -nE "/Attempting dry run with/{s/.*with '(.*)'\.\.\..*/\1/;h}; /results in a timeout/{g;p}" "$log")
+  if grep -qE 'results in a timeout|Skipped [0-9]+ test cases' "$log"; then failed=1; fi
   # Keeps the smallest set of inputs that reaches the same code. Not with `cargo afl cmin`: the
   # Python script behind it keeps nothing in 4.40c and still says that all went well. The bash one
   # is 20 times slower.

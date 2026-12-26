@@ -16,6 +16,7 @@ on:
       - 'crates/node/tests/fixtures/p2p_frames.txt'
       - 'lean/domain-merkle/**'
       - 'lean/wire-codec/**'
+      - 'scripts/install_lean.sh'
       - 'vectors/codec_vectors.json'
   schedule:
     - cron: '23 3 * * *'
@@ -43,13 +44,13 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install Rust, AFL++ and elan
+      - name: Install Rust, AFL++ and Lean
         run: |
           set -euo pipefail
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
           crates/decoder-fuzz/install.sh
-          curl https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -sSf | sh -s -- -y --default-toolchain none
-          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          scripts/install_lean.sh "$RUNNER_TEMP/lean"
+          echo "$RUNNER_TEMP/lean/bin" >> "$GITHUB_PATH"
 
       - name: Get the corpus of the last nightly run
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0

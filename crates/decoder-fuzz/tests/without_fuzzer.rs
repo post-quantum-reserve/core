@@ -7,6 +7,7 @@ use core_types::weight::ExtraSigWeight;
 use decoder_fuzz::input::by_object;
 use decoder_fuzz::mutate::{mutated, Random};
 use decoder_fuzz::{canonical, check, run, seeds, sha3, Input, Object, Target};
+use node::p2p::frame::{FrameHeader, HeaderWriter};
 use node::p2p::message::Kind;
 
 #[test]
@@ -106,4 +107,22 @@ fn headers_are_linked_on_request() {
     assert_eq!(answer(&data), None);
     data[0] |= 0x80;
     assert!(answer(&data).is_some());
+}
+
+/// The checksum covers the length in the header, not that of the payload. So for every payload there
+/// is one with four more bytes and the same checksum, and only the length check refuses it. These
+/// bytes come from solving the CRC-32C for them (review of #624), not from this code.
+#[test]
+fn a_longer_payload_with_the_same_checksum_is_refused() {
+    let payload = [1, 2, 3, 4, 5, 6, 7, 8];
+    let longer = [1, 2, 3, 4, 5, 6, 7, 8, 0x62, 0x2e, 0x82, 0x8c];
+    let head = |payload: &[u8]| {
+        let mut writer = HeaderWriter::new(Kind::Ping, 8);
+        writer.add(payload);
+        writer.finish([0; 4])
+    };
+    assert_eq!(head(&payload), head(&longer), "the checksums are the same");
+    let header = FrameHeader::parse(&head(&payload), [0; 4]).expect("a header");
+    assert_eq!(header.verify(&payload), Ok(()));
+    assert!(header.verify(&longer).is_err());
 }

@@ -76,6 +76,18 @@ fn block(bytes: &[u8]) {
 
     let decoded = Block::decode(bytes);
     let read = read_block(&sha3, bytes);
+    if let Ok(block) = &decoded {
+        let outputs = block.txs.as_slice().iter().flat_map(|tx| match tx.base() {
+            BaseTx::Coinbase(coinbase) => coinbase.outputs(),
+            BaseTx::Spend(spend) => spend.outputs.as_slice(),
+        });
+        let spendable = outputs.filter(|o| matches!(o, TxOut::Spendable(_))).count();
+        assert_eq!(
+            body_weight_valid(&ExtraSigWeight::TESTNET_V0, block.txs.as_slice()),
+            bytes.len() + OUTPUT_WEIGHT * spendable <= LIMIT,
+            "wrong answer about the weight"
+        );
+    }
     if bytes.len() > LIMIT {
         assert_eq!(read, Err(BodyError::TooLong));
         return;
@@ -101,19 +113,12 @@ fn block(bytes: &[u8]) {
     // No fuzzer finds the right roots, so put them in.
     block.header.tx_merkle_root = tx_root;
     block.header.witness_commitment_root = witness_root;
+    block.header.witness_commitment_root[0] ^= 1;
+    let read = read_block(&sha3, &block.encode());
+    assert!(read == Err(BodyError::WitnessRoot), "accepted a wrong root");
+    block.header.witness_commitment_root = witness_root;
     let read = read_block(&sha3, &block.encode());
     assert!(read.as_ref() == Ok(&block), "refused the right roots");
-
-    let outputs = block.txs.as_slice().iter().flat_map(|tx| match tx.base() {
-        BaseTx::Coinbase(coinbase) => coinbase.outputs(),
-        BaseTx::Spend(spend) => spend.outputs.as_slice(),
-    });
-    let spendable = outputs.filter(|o| matches!(o, TxOut::Spendable(_))).count();
-    assert_eq!(
-        body_weight_valid(&ExtraSigWeight::TESTNET_V0, block.txs.as_slice()),
-        bytes.len() + OUTPUT_WEIGHT * spendable <= LIMIT,
-        "wrong answer about the weight"
-    );
 }
 
 /// A payload in a frame, then its decoder.
@@ -127,6 +132,8 @@ fn message(kind: Kind, payload: &[u8]) {
     let header = FrameHeader::parse(&head, MAGIC).expect("the right magic");
     assert_eq!((header.kind(), header.length), (Some(kind), length));
     assert_eq!(header.verify(payload), Ok(()));
+    let longer = [payload, &[0]].concat();
+    assert!(header.verify(&longer).is_err(), "a longer payload passes");
     if let Some((_, rest)) = payload.split_last() {
         assert!(header.verify(rest).is_err(), "a cut payload passes");
         let mut changed = payload.to_vec();
