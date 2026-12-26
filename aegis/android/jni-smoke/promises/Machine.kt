@@ -31,6 +31,7 @@ object Phone {
         Clock.booted = Clock.real - 1000
         lost = 0
         Aegis.uptime = { Clock.real - Clock.booted }
+        Aegis.boot = { boots }
         start()
     }
 
@@ -64,7 +65,8 @@ object Phone {
         private set
 
     /** The phone itself starts again, so [Clock.booted] does. The app's process must follow. */
-    fun reboot() { lost += Clock.real - Clock.booted; Clock.booted = Clock.real }
+    fun reboot() { lost += Clock.real - Clock.booted; Clock.booted = Clock.real; boots++ }
+    private var boots = 1L
 }
 
 /** One thing that happens. The same [seed] in the same state does the same. */
@@ -98,7 +100,6 @@ class Machine(private val open: Set<Break>, private val log: (String) -> Unit = 
     private var synced = Long.MIN_VALUE
     private var truthful = false
     private var withheld = false
-    private var ahead = false
     /**
      * The clock was set back while a server hid the newest blocks (#631). A date
      * from then on may be wrong, but no wait may end early by it: [handed] and
@@ -285,7 +286,6 @@ class Machine(private val open: Set<Break>, private val log: (String) -> Unit = 
     }
 
     private fun noted() {
-        ahead = Clock.skew > 0
         if (Clock.skew < 0 && w.lies.withheld > 0) tricked = true
         synced = Clock.real; truthful = w.lies.honest; withheld = w.lies.withheld > 0
         used = w.txs.values.filter { it.second != null }.flatMap { it.first.outs }.map { it.hex }.toSet()
@@ -663,7 +663,6 @@ class Machine(private val open: Set<Break>, private val log: (String) -> Unit = 
     }
 
     private fun show(r: Random) {
-        if (Break.F24 in open && Clock.skew < 0 || Break.AHEAD_OLD in open && ahead) return
         // Also one that still waits, is settled or was cancelled.
         if (r.nextInt(3) == 0) (ever - model.payments.filterValues { it.at == At.RELEASED }.keys).randomOrNull(r)?.let { id ->
             val was = model.payments[id]?.at

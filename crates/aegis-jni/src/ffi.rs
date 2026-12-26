@@ -271,6 +271,7 @@ pub extern "system" fn Java_org_continuon_aegis_Native_appOpen<'l>(
     config: JByteArray<'l>,
     ledger: JByteArray<'l>,
     uptime: jlong,
+    boot: jlong,
 ) -> jlong {
     // A document that cannot be read is not a fresh install: fail closed.
     let (c, l) = match (jbytes(&mut env, &config), jbytes(&mut env, &ledger)) {
@@ -280,7 +281,7 @@ pub extern "system" fn Java_org_continuon_aegis_Native_appOpen<'l>(
             return 0;
         }
     };
-    guard(0, || match App::open_at(c.as_deref(), l.as_deref(), uptime.max(0) as u64) {
+    guard(0, || match App::open_at(c.as_deref(), l.as_deref(), uptime.max(0) as u64, boot.max(0) as u64) {
         Ok(app) => Box::into_raw(Box::new(Mutex::new(app))) as jlong,
         Err(e) => {
             *LAST_ERROR.lock().unwrap_or_else(|p| p.into_inner()) = e;

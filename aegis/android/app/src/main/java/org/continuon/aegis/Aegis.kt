@@ -2,6 +2,7 @@ package org.continuon.aegis
 
 import android.content.Context
 import android.os.SystemClock
+import android.provider.Settings
 import android.util.AtomicFile
 import org.json.JSONObject
 import java.io.File
@@ -28,6 +29,7 @@ object Aegis {
     fun init(context: Context): Boolean {
         if (handle != 0L) return true
         val app = context.applicationContext
+        this.app = app
         vault = Vault(app)
         chain = ChainStore(app, vault)
         server = ServerStore(app, vault)
@@ -41,7 +43,7 @@ object Aegis {
         handle = 0L
         return try {
             val l = vault.load()
-            handle = Native.appOpen(l.config, l.ledger, uptime())
+            handle = Native.appOpen(l.config, l.ledger, uptime(), boot())
             openError = if (handle == 0L) "Stored state refused: " + Native.lastError() else null
             handle != 0L
         } catch (e: Exception) {
@@ -55,6 +57,12 @@ object Aegis {
     /** Seconds since the phone started, sleep included. Unlike [now], nobody
      * can set it. The desktop smoke test replaces it. */
     internal var uptime: () -> Long = { SystemClock.elapsedRealtime() / 1000 }
+
+    private lateinit var app: Context
+
+    /** How often the phone has started: Android's own count, which only Android
+     * changes. The desktop tests replace it. */
+    internal var boot: () -> Long = { Settings.Global.getInt(app.contentResolver, Settings.Global.BOOT_COUNT, 0).toLong() }
 
     /** The oldest sync, in seconds of [uptime], that may date a record. */
     const val DATED = 3600L
@@ -498,7 +506,8 @@ class ChainStore(context: Context, private val vault: Vault) {
         }
         // A sync time in the future would never age out of the 24-hour limit.
         require(o.getLong("synced_at") <= Aegis.now()) { "synced_at is in the future" }
-        val json = o.toString()
+        // Which start of the phone, and when in it: [age] and the bridge read the age from this (§5.5).
+        val json = JSONObject(o.toString()).put("began", JSONObject().put("boot", Aegis.boot()).put("uptime", began)).toString()
         // Atomic, like the sealed file: a kill mid-write keeps the old copy.
         val a = AtomicFile(file)
         val out = a.startWrite()
@@ -525,7 +534,7 @@ class ChainStore(context: Context, private val vault: Vault) {
      * not open and parse the whole file each time. Checks never use it.
      * [syncedAt] is 0 for a snapshot that an older build synced without
      * recording unconfirmed payments: the bridge reads it as never synced. */
-    class Head(val tip: Long, val mtp: Long, val syncedAt: Long, val account: String?)
+    class Head(val tip: Long, val mtp: Long, val syncedAt: Long, val account: String?, val boot: Long, val began: Long)
 
     private var head: Pair<List<Long>, Head>? = null
 
@@ -539,17 +548,24 @@ class ChainStore(context: Context, private val vault: Vault) {
         return runCatching {
             val origin = o.optJSONObject("origin")
             val synced = if (origin != null && !o.has("unconfirmed")) 0L else o.getLong("synced_at")
-            Head(o.getLong("tip"), o.getLong("mtp"), synced, origin?.getString("account"))
+            Head(o.getLong("tip"), o.getLong("mtp"), synced, origin?.getString("account"), o.optJSONObject("began")?.getLong("boot") ?: -1L, o.optJSONObject("began")?.getLong("uptime") ?: 0L)
         }.getOrNull()?.also { head = stamp to it }
     }
 
-    /** Seconds since the snapshot was synced; [Long.MAX_VALUE] if there is none. */
-    fun age(now: Long): Long = head()?.takeIf { it.syncedAt > 0 }?.let { now - it.syncedAt }?.takeIf { it >= 0 } ?: Long.MAX_VALUE
+    /** Seconds since the snapshot was synced, by the later of the phone clock
+     * and [Aegis.uptime], as the checks count; [Long.MAX_VALUE] if there is
+     * none or the phone has started again since. */
+    fun age(now: Long): Long {
+        val h = head()?.takeIf { it.syncedAt > 0 && it.boot == Aegis.boot() } ?: return Long.MAX_VALUE
+        val (clock, ran) = now - h.syncedAt to Aegis.uptime() - h.began
+        return if (clock < 0 || ran < 0) Long.MAX_VALUE else maxOf(clock, ran)
+    }
 
     fun summary(now: Long): String {
         val h = head() ?: return if (unreadable || file.exists()) "Chain state unreadable or altered. Sync again." else "Chain not synced yet."
-        if (h.syncedAt <= 0L) return "Chain data out of date. Sync again."
-        return "Tip ${h.tip}, synced ${(now - h.syncedAt) / 60} min ago"
+        val age = age(now)
+        if (age == Long.MAX_VALUE) return "Chain data out of date. Sync again."
+        return "Tip ${h.tip}, synced ${age / 60} min ago"
     }
 
     private companion object {

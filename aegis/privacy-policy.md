@@ -19,7 +19,7 @@ Aegis never asks for your recovery words or private keys, and it cannot spend yo
 | Approved, held and recent payments, including the unsigned or prepared transaction | Holds, limits, reminders and release |
 | How long the phone has been running in total since Aegis was set up on it, and how much of that had passed at each payee, payment and limit change (a length of time, not when the phone was on) | So that no wait or limit ends early when the phone clock is wrong |
 | Receive addresses shown to you, a record of which of your addresses already have a public key that others have seen, the last backup check result, and two numbers from each signature that passed the check (its public nonce and the hash it signed) | To avoid offering an address twice, to warn you about exposed keys, to show you these results, and to notice a signer that repeats a nonce |
-| Blockchain data for your addresses, and your server settings | To check payments |
+| Blockchain data for your addresses, how often and how long ago the phone had started when the last sync began, and your server settings | To check payments |
 | Warning records of refused payments (below) | To show you what was refused, and to share a report of it if you choose |
 
 The app encrypts these files with keys held in Android's Keystore.

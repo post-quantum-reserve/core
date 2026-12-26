@@ -73,7 +73,7 @@ private fun clockSetBack(dir: File) {
     // BIP 173's P2WPKH and P2WSH programs, encoded for regtest.
     check(payee("Alice", "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080").getString("result") == "ok", "a payee an hour after the sync")
     up += 1
-    check(Aegis.chainAge() < 3600, "the phone clock still calls the snapshot new")
+    check(Aegis.chainAge() == 3601L, "the snapshot is as old as the phone's running time says")
     check(payee("Bob", BOB).getString("error").contains("sync from the last hour"), "a payee dated on an old snapshot is refused")
     check(rule("""{"kind":"fee_rate_cap","value":80}""").getString("error").contains("sync from the last hour"), "so is loosening a rule")
     check(Aegis.confirm(ByteArray(1), "", "MATCH").getString("error").contains("sync from the last hour"), "and Confirm")
@@ -92,7 +92,7 @@ private fun clockSetBack(dir: File) {
     check(payee("Bob", BOB).getString("error").contains("sync from the last hour"), "dates nothing")
     check(Aegis.importChain(synced, up - 3600) == null && payee("Bob", BOB).getString("result") == "ok", "one that took just under an hour does")
     up = 5 // the phone restarted
-    check(Aegis.chainUptime() == Long.MAX_VALUE, "a sync from before a restart does not count")
+    check(Aegis.chainUptime() == Long.MAX_VALUE && Aegis.chainAge() == Long.MAX_VALUE, "a sync from before a restart does not count")
 }
 
 /** A backup check's result and the Backup page agree when a write fails. */
@@ -152,6 +152,7 @@ fun startOverSmoke() {
     // No Android under this test, so no SystemClock.
     Aegis.uptime = { System.nanoTime() / 1_000_000_000 }
     val dir = Files.createTempDirectory("aegis-smoke").toFile()
+    Aegis.boot = { 1L }
     check(Aegis.init(object : ContextWrapper(null) {
         override fun getFilesDir(): File = dir
         override fun getApplicationContext(): Context = this
