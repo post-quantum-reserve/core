@@ -56,6 +56,7 @@ class Answers(unittest.TestCase):
     def test_evidence_comes_from_tests_or_the_register(self):
         self.assertEqual(self.checker.check("double spend")["evidence"], [cc.MODEL, cc.SAMPLES])
         self.assertEqual(self.checker.check("orphan rate")["evidence"], [cc.SAMPLES, cc.ESTIMATE])
+        self.assertEqual(self.checker.check("blake3")["evidence"], [cc.SAMPLES])
 
     def test_whole_statement_is_shown(self):
         """`BestChainStmt` only applies `BestChainFor`, which holds the content."""
@@ -238,7 +239,7 @@ class ChangedSources(unittest.TestCase):
 
     def test_theorem_status(self):
         self.change(cc.INVENTORY, "status: verified", "status: open")
-        answer = self.check("conservation of value")
+        answer = self.check("MonetaryInvariants.conservation_of_value")
         self.assertEqual(answer["evidence"], [cc.STATED])
         self.assertIn("conservation_of_value is listed, but not as proved.", answer["limits"])
 

@@ -8,6 +8,7 @@
       "hard cap",
       "maximum supply",
       "max supply",
+      "supply cap bound",
       "cap"
     ],
     "rule": [
@@ -87,6 +88,7 @@
     "id": "no-hidden-inflation",
     "aliases": [
       "value conservation",
+      "conservation of value",
       "hidden inflation"
     ],
     "rule": [
@@ -204,8 +206,7 @@
     "id": "proof-of-work",
     "aliases": [
       "pow",
-      "mining algorithm",
-      "blake3"
+      "mining algorithm"
     ],
     "rule": [
       {
@@ -219,8 +220,17 @@
     ],
     "evidence_row": "`BLAKE3` (`RFC-002` inner PoW hash)",
     "tests": [
-      "crypto-diff/blake3_official",
+      "core-types/codec_vectors",
       "core-types/chain_vectors"
+    ]
+  },
+  {
+    "id": "blake3",
+    "aliases": [],
+    "evidence_row": "`BLAKE3` (`RFC-002` inner PoW hash)",
+    "tests": [
+      "crypto-diff/blake3_official",
+      "crypto-diff/blake3_differential"
     ]
   },
   {
@@ -315,7 +325,8 @@
       "chain_fork_choice_agreement"
     ],
     "tests": [
-      "core-types/chain_vectors"
+      "core-types/chain_vectors",
+      "node/reorganization"
     ]
   },
   {
@@ -525,13 +536,6 @@
         "text": "The base layer is for settlement, not payments at scale."
       }
     ]
-  },
-  {
-    "id": "verification-speed",
-    "aliases": [
-      "pow verification speed"
-    ],
-    "evidence_row": "PoW verification"
   },
   {
     "id": "attack-simulations",
