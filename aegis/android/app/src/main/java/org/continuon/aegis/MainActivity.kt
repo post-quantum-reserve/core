@@ -652,6 +652,7 @@ class MainActivity : Activity() {
         if (code == REQ_SAVE_REPORT) return saveReport(uri)
         val at = epoch
         // Not on the screen's own thread: the file may be large or far away.
+        toast("Reading the file…")
         Thread {
             val got = runCatching { checkNotNull(contentResolver.openInputStream(uri)).use { PickedFile.read(it) } }
             val bytes = got.getOrNull()
@@ -661,7 +662,7 @@ class MainActivity : Activity() {
                     // The owner has gone on to another screen meanwhile.
                     isDestroyed || epoch != at -> {}
                     got.isFailure -> toast("Cannot read that file.")
-                    bytes == null -> toast("That file is too large.")
+                    bytes == null || (code == REQ_OPEN_PSBT && PickedFile.tooLarge(bytes)) -> toast("That file is too large.")
                     code == REQ_OPEN_PSBT -> if (psbt == null) toast("Not a PSBT file.") else synced(FRESH, false) { go { summary(psbt, "") } }
                     code == REQ_OPEN_CHAIN && regtestImport() -> {
                         val err = Aegis.importChain(String(bytes))
