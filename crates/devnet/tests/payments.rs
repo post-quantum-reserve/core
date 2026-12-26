@@ -24,6 +24,7 @@ use node::p2p::storage::{load_headers, Bodies, Storage, StoreAndPool, Waiting};
 use node::p2p::sync::HeaderSync;
 use node::pool::Refusal;
 use node::rules::{sha3, Rules};
+use node::saved::Saved;
 use node::spending::Spending;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -797,4 +798,51 @@ fn the_ninth_in_a_row_waits_for_the_block() {
     assert!(!node.has(&ninth));
     node.service.add_block(&block).unwrap();
     settle(|| node.has(&ninth));
+}
+
+/// The node works on without its file, and says why. It writes it again as soon as it can.
+#[test]
+fn a_lost_file_costs_no_payment() {
+    let blocks = TestNode::new("file-miner").grow(&owner(), 731);
+    let rival = TestNode::new("file-rival");
+    for block in &blocks[..730] {
+        assert_eq!(rival.submit(block), "active");
+    }
+    let rivals = rival.grow(&[9; 32], 3);
+    let node = Peer::new(&Time::new(), "file", &blocks, &[]);
+    let place = node.dir.join("place");
+    std::fs::create_dir(&place).unwrap();
+    let failure = || {
+        let mempool = node.waiting.mempool.lock().unwrap();
+        mempool.save_failure().map(str::to_string)
+    };
+    let mut mempool = node.waiting.mempool.lock().unwrap();
+    mempool.keep_in(place.join("waiting")).unwrap();
+    drop(mempool);
+    let tx = spend(&[coins(&blocks)[0]], FEE, 1, SOUND);
+    assert_eq!(node.pay(&tx), Ok(()));
+    assert_eq!(failure(), None);
+    // After a reorganization the node writes the file anew, and here it cannot.
+    std::fs::remove_dir_all(&place).unwrap();
+    for block in &rivals[..2] {
+        node.service.add_block(block).unwrap();
+    }
+    let reason = failure().unwrap();
+    assert!(reason.contains("No such file"), "{reason}");
+    assert!(node.has(&tx));
+    let more = spend(&[coins(&blocks)[1]], FEE, 1, SOUND);
+    assert_eq!(node.pay(&more), Ok(()));
+    // The new file cannot get its name while a directory has it. Nothing half done stays.
+    let file = place.join("waiting");
+    std::fs::create_dir_all(file.join("in the way")).unwrap();
+    node.service.add_block(&rivals[2]).unwrap();
+    assert!(failure().is_some());
+    assert_eq!(std::fs::read_dir(&place).unwrap().count(), 1);
+    std::fs::remove_dir_all(&file).unwrap();
+    let next = rival.grow(&[9; 32], 1);
+    node.service.add_block(&next[0]).unwrap();
+    assert_eq!(failure(), None);
+    let (_, saved) = Saved::open(&file).unwrap();
+    let saved: Vec<_> = saved.into_iter().map(|(tx, _)| tx).collect();
+    assert_eq!(saved, [tx, more]);
 }

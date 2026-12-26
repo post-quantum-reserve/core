@@ -1224,37 +1224,35 @@ impl Round {
     }
 }
 
-/// In an order by chance, except that parents come before their children. A peer asks for the first
-/// ones first, and may have no budget left for the rest. In the order of the IDs, somebody could sign
-/// until theirs are low, a child would come after everything without a parent, and all peers would
-/// leave out the same ones.
-fn by_chance(mut wtxids: Vec<Hash32>, pool: &Pool, state: &mut u64) -> Vec<Hash32> {
+/// In an order by chance, except that parents come before their children. `wtxids` has parents first
+/// already. A peer asks for the first ones first, and may have no budget left for the rest. In the
+/// order of the IDs, somebody could sign until theirs are low, a child would come after everything
+/// without a parent, and all peers would leave out the same ones.
+///
+/// A child waits for its parents. If it pulled them to the front instead, somebody who sends rows of
+/// payments would get most of the first places.
+fn by_chance(wtxids: Vec<Hash32>, pool: &Pool, state: &mut u64) -> Vec<Hash32> {
     // SplitMix64, because a hash for each ID would take 0.1 s for all peers.
-    for last in (1..wtxids.len()).rev() {
+    let mut places: Vec<_> = (0..wtxids.len()).collect();
+    for last in (1..places.len()).rev() {
         *state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
         let mut mixed = (*state ^ (*state >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
         mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
         mixed ^= mixed >> 31;
-        wtxids.swap(last, (mixed % (last as u64 + 1)) as usize);
+        places.swap(last, (mixed % (last as u64 + 1)) as usize);
     }
-    let mut left: HashSet<_> = wtxids.iter().copied().collect();
+    let mut place_of = HashMap::with_capacity(wtxids.len());
     let mut found = Vec::with_capacity(wtxids.len());
-    for wtxid in &wtxids {
-        take_family(wtxid, pool, &mut left, &mut found);
+    for (n, (wtxid, place)) in wtxids.into_iter().zip(places).enumerate() {
+        let payment = pool.by_wtxid(&wtxid).into_iter();
+        let parents = payment.flat_map(|payment| waiting_parents(pool, payment));
+        let after = parents.filter_map(|id| place_of.get(&id).copied()).max();
+        let place = after.map_or(place, |after: usize| after.max(place));
+        place_of.insert(wtxid, place);
+        found.push((place, n, wtxid));
     }
-    found
-}
-
-/// Moves a transaction from `left` to `found`, after those of its parents that are in `left`.
-fn take_family(wtxid: &Hash32, pool: &Pool, left: &mut HashSet<Hash32>, found: &mut Vec<Hash32>) {
-    if !left.remove(wtxid) {
-        return;
-    }
-    let payment = pool.by_wtxid(wtxid).into_iter();
-    for parent in payment.flat_map(|payment| waiting_parents(pool, payment)) {
-        take_family(&parent, pool, left, found);
-    }
-    found.push(*wtxid);
+    found.sort_unstable();
+    found.into_iter().map(|(_, _, wtxid)| wtxid).collect()
 }
 
 /// Parents first, and then by ID.
