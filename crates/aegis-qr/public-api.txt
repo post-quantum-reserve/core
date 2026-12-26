@@ -372,6 +372,7 @@ impl core::fmt::Display for aegis_qr::descriptor::DescriptorError
 pub fn aegis_qr::descriptor::DescriptorError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::Copy for aegis_qr::descriptor::DescriptorError
 impl core::marker::StructuralPartialEq for aegis_qr::descriptor::DescriptorError
+pub fn aegis_qr::descriptor::consistent(&aegis_check::bip32::Enrollment) -> core::result::Result<(), aegis_qr::descriptor::DescriptorError>
 pub fn aegis_qr::descriptor::kind_of(aegis_qr::account::AccountScript) -> aegis_check::rules::ScriptKind
 pub fn aegis_qr::descriptor::read_account(&str) -> core::result::Result<aegis_check::bip32::Enrollment, aegis_qr::descriptor::DescriptorError>
 pub fn aegis_qr::descriptor::read_line(&str) -> core::result::Result<(aegis_check::bip32::Enrollment, aegis_qr::descriptor::Branches), aegis_qr::descriptor::DescriptorError>

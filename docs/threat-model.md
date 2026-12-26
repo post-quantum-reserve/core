@@ -1,7 +1,7 @@
 # Threat Model — Continuon Layer 1 and this repository
 
 - **Status:** Pre-launch: no coin exists yet, no public network runs, and no funds are at risk. The programs are prototypes for tests between machines that the tester controls.
-- **Purpose:** Who might attack, what must never break, and what we do not defend against. For people, AI reviewers and scanners. It is a place to start, not the edge of what to look at.
+- **Purpose:** Who might attack, what must never break, and what we do not defend against. For people, AI reviewers and scanners. A place to start, not a limit.
 - **Aegis has its own model:** [section 8 of its specification](../aegis/phone-verifier.md#8-threat-model-and-claims) and the [eleven promises](../aegis/promises.md). Read both before you review Aegis code. [`aegis/threat-model.md`](../aegis/threat-model.md) belongs to an older design that is on hold.
 - **Precedence:** [`CONSTITUTION.md`](../CONSTITUTION.md), [`ARCHITECTURE.md`](../ARCHITECTURE.md) and the specifications win over this page.
 - **How it stays current:** [section 8](#8-keeping-this-page-current).
@@ -23,12 +23,13 @@
 | `crates/wallet`, `crates/wallet-online` | Offline signer, and a wallet that asks a node and signs too | Covered: §4 (P3, P4, P5, P7, P9, P10) |
 | `crates/mining-pool` | Pool, its log, audit and test miner | Covered: §4 (P3, P6) |
 | `crates/aegis-check`, `crates/aegis-chain`, `crates/aegis-qr`, `crates/aegis-report`, `crates/aegis-trezor`, `crates/aegis-jni`, `crates/aegis-cli`, `aegis/android` | The Aegis app and command line | Covered: the Aegis model linked at the top |
+| `tools/claim-check` | Tells people and AI agents what backs a claim. A changed copy can give false answers | Covered: §4 (A6, P7) |
 | `tools/genesis-beacon` | Values of the first block | Covered: §4 (P8) |
 | `.github`, `scripts` | CI gates, review counting, release builds | Covered: §2 to §5 (A6, P7) |
 | `lean`, `verification`, `vectors` | Locked rules, proofs and test vectors | Covered: §3 and §5 (A6) |
-| `crates/crypto-diff`, `crates/decoder-fuzz`, `crates/work-harness`, `crates/aegis-trezor-emulator` | Tests of other code. A test that cannot fail hides a flaw | Covered: §4 (A6) |
+| `crates/crypto-diff`, `crates/decoder-fuzz`, `crates/work-harness`, `crates/aegis-trezor-emulator` | Tests of other code. | Covered: §4 (A6) |
 | `crates/adversary-sim`, `crates/pq-bench`, `crates/slh-verify` | Simulations, benchmarks and a trial verifier | Out of scope: offline, and used at most by tests |
-| `hardware/gpu`, `hardware/fpga` | Open mining designs | Out of scope: the node checks every result. Who gets fast hardware first is in §4 |
+| `hardware/gpu`, `hardware/fpga` | Open mining designs | Out of scope: the node checks every result. See the first chips in §4 |
 | `tools/archive-check`, `tools/block-space`, `tools/codec-check`, `tools/hash-margins`, `tools/launch-numbers`, `tools/node-costs`, `tools/research`, `tools/self-verify`, `tools/timestamp-sim`, `tools/wallet-latency` | Calculators and second readers of our formats | Out of scope: no program that people run depends on their output |
 | `aegis/payments`, `aegis/trezor` | Test bed, proof trial and Trezor notes | Out of scope: none of it is in the app |
 | `docs`, `rfcs`, `lessons`, `benchmarks` | Text and measurements | Out of scope: no program runs from them |
@@ -48,7 +49,7 @@
 
 ### Consensus & Decoding Boundaries (`crates/core-types/`, `crates/node/`)
 
-Every caller, peer, block, transaction, proof and signature is hostile. Expect any length, trailing bytes, second encodings, indices out of range and overflow. A Merkle `leaf_count` that comes with a proof is hostile too.
+Every caller, block, transaction, proof and signature is hostile: any length, trailing bytes, second encodings, indices out of range, overflow. A Merkle `leaf_count` that comes with a proof is hostile too.
 
 ### Programs people run
 
@@ -163,4 +164,4 @@ See [`REVIEW.md`](../REVIEW.md) §2. Also simplifications in simulations and ben
 2. **When a review finds a kind of attack that neither model covers,** the fix adds it.
 3. **Before the public testnet, the rule freeze and each Aegis release,** someone rereads both models in full, and another reviewer attacks the code before reading them ([`REVIEW.md`](../REVIEW.md) §4).
 
-Keep it short, and link to a specification instead of repeating it. Do not describe an unfixed flaw here that [`SECURITY.md`](../SECURITY.md#where-to-report) asks to report privately.
+Keep it short: link, do not repeat. Do not describe an unfixed flaw here that [`SECURITY.md`](../SECURITY.md#where-to-report) asks to report privately.

@@ -216,6 +216,14 @@ pub fn read_account(text: &str) -> Result<Enrollment, DescriptorError> {
             (e, Branches::Unnamed | Branches::Both) => e,
         }
     };
+    consistent(&e)?;
+    Ok(e)
+}
+
+/// Whether the parts of a new account fit each other (§4.1): a known master
+/// fingerprint, and a key whose prefix does not name another script type.
+pub fn consistent(e: &Enrollment) -> Result<(), DescriptorError> {
+    use DescriptorError as E;
     if e.fingerprint == [0; 4] {
         return Err(E::UnknownFingerprint);
     }
@@ -229,7 +237,7 @@ pub fn read_account(text: &str) -> Result<Enrollment, DescriptorError> {
     if !agrees {
         return Err(E::KeyType);
     }
-    Ok(e)
+    Ok(())
 }
 
 /// Whether version 1 supports the account on `network`: `wpkh` at

@@ -13,7 +13,7 @@ use aegis_qr::account::{
     EnrolledDescriptor,
 };
 use aegis_qr::bip21::{is_bip21, parse_bip21, MAX_MONEY_SATS};
-use aegis_qr::descriptor::{supported, DescriptorError};
+use aegis_qr::descriptor::{consistent, supported};
 use serde_json::Value;
 
 use crate::codec::{
@@ -527,11 +527,9 @@ fn parse_account(network: Network, obj: &Value) -> Result<(Account, Option<Enrol
         };
         if matches!(kind, ScriptKind::P2wpkh | ScriptKind::P2tr) {
             // The same limits as for a description (§4.1).
-            let limits = match fingerprint {
-                [0, 0, 0, 0] => Err(DescriptorError::UnknownFingerprint),
-                _ => supported(&enrollment, network),
-            };
-            limits.map_err(|e| CliError::Config(format!("account: {e}")))?;
+            consistent(&enrollment)
+                .and_then(|()| supported(&enrollment, network))
+                .map_err(|e| CliError::Config(format!("account: {e}")))?;
             enrollment
                 .derive(Chain::External, 0)
                 .map_err(|e| CliError::Config(format!("account xpub/path mismatch: {e:?}")))?;
@@ -1288,5 +1286,11 @@ mod tests {
             v[field] = bad.into();
             assert!(parse_account(Network::Mainnet, &v).is_err(), "{field} {bad}");
         }
+        // A `zpub` is a key for `wpkh`; the same key as an `xpub` fits `tr` too.
+        let mut v = good.clone();
+        (v["kind"], v["account_path"]) = ("p2tr".into(), "m/86'/0'/0'".into());
+        assert!(parse_account(Network::Mainnet, &v).is_err());
+        v["xpub"] = "xpub6CatWdiZiodmUeTDp8LT5or8nmbKNcuyvz7WyksVFkKB4RHwCD3XyuvPEbvqAQY3rAPshWcMLoP2fMFMKHPJ4ZeZXYVUhLv1VMrjPC7PW6V".into();
+        assert!(parse_account(Network::Mainnet, &v).is_ok());
     }
 }
