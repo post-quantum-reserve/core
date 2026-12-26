@@ -2212,3 +2212,115 @@ fn a_share_can_come_after_its_block() {
         assert_eq!(again, "the job is out of date");
     }
 }
+
+/// An honest pool that takes its time before each answer to one question.
+struct Sleepy {
+    pool: Arc<Pool>,
+    question: &'static str,
+}
+
+impl Service for Sleepy {
+    fn call(&self, method: &str, params: Params<'_>) -> Result<Box<RawValue>, RpcError> {
+        if method == self.question {
+            std::thread::sleep(Duration::from_millis(300));
+        }
+        self.pool.call(method, params)
+    }
+}
+
+/// It is no fault, but the miner can see the time that it lost.
+#[test]
+fn the_miner_says_how_long_it_waited() {
+    let net = network("sleepy");
+    for (payee, question) in [(1, "getwork"), (2, "getworkblock"), (3, "submitshare")] {
+        let pool = net.pool.clone();
+        let at = serve(Arc::new(Sleepy { pool, question }));
+        let mut miner = Miner::new(at, [payee; 32], 3, [0; 7]);
+        miner.node = Some(net.node);
+        let start = std::time::Instant::now();
+        miner.step().unwrap();
+        let waited = miner.waited();
+        assert!(waited >= Duration::from_millis(300), "{question}");
+        assert!(waited <= start.elapsed(), "{question}");
+    }
+}
+
+/// Time without a job on the tip counts once, although the pool was slow to answer as well.
+#[test]
+fn waiting_time_counts_once() {
+    let net = network("sleepy-behind");
+    // The pool does not see this block until it looks.
+    let other = net.place.0.join("other");
+    let node = node_with(&other, ticking);
+    let block = operators_block(node, &NO_LOG).0;
+    let _: Value = call(node, "submitblock", json!({ "block": Hex(block) })).unwrap();
+    let pool = net.pool.clone();
+    let question = "getwork";
+    let mut miner = Miner::new(
+        serve(Arc::new(Sleepy { pool, question })),
+        [1; 32],
+        3,
+        [0; 7],
+    );
+    miner.node = Some(node);
+    let start = std::time::Instant::now();
+    let behind = miner.step().err().unwrap();
+    assert!(behind.contains("too often not on the tip"), "{behind}");
+    assert!(miner.waited() <= start.elapsed());
+}
+
+/// A node that gets a solved block of the pool just before it is first asked for its height.
+struct JustBefore {
+    node: SocketAddr,
+    block: Mutex<Option<Vec<u8>>>,
+}
+
+impl Service for JustBefore {
+    fn call(&self, method: &str, params: Params<'_>) -> Result<Box<RawValue>, RpcError> {
+        if method == "getchaininfo" {
+            if let Some(block) = self.block.lock().unwrap().take() {
+                let params = json!({ "block": Hex(block) });
+                let sent: Value = call(self.node, "submitblock", params).unwrap();
+                assert_eq!(sent["status"], "active");
+            }
+        }
+        let params: Value = params.read()?;
+        call(self.node, method, params).map_err(|e| RpcError::new(-32_010, e.to_string()))
+    }
+}
+
+/// The audit asks for the height first and has the pool look for blocks after that. The other way
+/// round, a block that comes in between would be missing in the log of an honest pool.
+#[test]
+fn a_block_can_come_while_the_audit_starts() {
+    let net = network("just-before");
+    let work = net.pool.work(&[1; 32]).unwrap();
+    let whole: Value = call(net.at, "getworkblock", json!({ "job": work.job })).unwrap();
+    let mut block = decode(&whole);
+    let target = work.check().unwrap().target;
+    let mut miner = net.miner([1; 32], 3);
+    loop {
+        block.header.nonce = miner.search(&block.header, &target).unwrap();
+        if U256::from_be_bytes(&pow(&block.header)) <= target {
+            break;
+        }
+    }
+    let node = serve(Arc::new(JustBefore {
+        node: net.node,
+        block: Mutex::new(Some(block.encode())),
+    }));
+    let audit = std::process::Command::new(env!("CARGO_BIN_EXE_pqr-pool"))
+        .args([
+            "audit",
+            &net.at.port().to_string(),
+            &node.port().to_string(),
+        ])
+        .current_dir(&net.place.0)
+        .output()
+        .unwrap();
+    let said = String::from_utf8(audit.stdout).unwrap();
+    let fault = String::from_utf8(audit.stderr).unwrap();
+    assert!(audit.status.success(), "{fault}");
+    assert!(said.contains("1 blocks found, 1 in the chain"), "{said}");
+    assert!(!said.contains("WARNING"), "{said}");
+}

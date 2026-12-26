@@ -116,8 +116,8 @@ enum class Break(val promise: Int, val says: String?, val history: Machine.() ->
         }
     }),
 
-    /** An account without a fingerprint is enrolled, and then no backup of it passes. */
-    F13(9, "the check of its backup says", {
+    /** An account without a fingerprint was enrolled, and then no backup of it passed. */
+    F13(9, null, {
         Phone.new()
         val d = Account.DESCRIPTOR.replace("73c5da0a", "00000000")
         val r = Aegis.config(Aegis.signer()) { h, s -> Native.appEnroll(h, s, d, "regtest", Aegis.now()) }

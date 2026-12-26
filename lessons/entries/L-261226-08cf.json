@@ -1,0 +1,12 @@
+{
+  "id": "L-261226-08cf",
+  "date": "2026-12-26",
+  "origin": "Reviews of the mining pool at bcdf263 and 6178d54 (#664)",
+  "mistake": "Two versions of the audit only made visible that an operator kept the miners' blocks back, and each time a review found a way around the figure, although the miner's own program could prevent the loss.",
+  "rule": "The party that would lose does itself what it relied on the other to do, and refuses work that would be lost, instead of leaving it to a check afterwards.",
+  "checks": [
+    "crates/mining-pool/tests/network.rs",
+    "crates/mining-pool/tests/cheat.rs"
+  ],
+  "coverage": "component"
+}

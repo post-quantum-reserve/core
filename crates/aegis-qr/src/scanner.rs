@@ -53,7 +53,8 @@ pub enum Progress {
 }
 
 /// Why a frame was refused. A frame refused before its series completes
-/// leaves the progress made so far, so the app can keep scanning. A series
+/// leaves the progress made so far, so the app can keep scanning, except
+/// after `BbqrError::Mismatch`. A series
 /// that completes but is then refused (bad checksum, unsupported UR type,
 /// wrong kind, size) is dropped, and the next frame starts a fresh scan.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -80,11 +81,12 @@ enum Mode {
 
 /// Accumulates frames from the camera until one payload is complete.
 ///
-/// Call [`Scanner::reset`] when a scan times out, loses its target, is
-/// interrupted by the user, or fails with `BbqrError::Mismatch`. BC-UR binds
-/// every frame to the message's length and CRC-32, but BBQr has no
-/// whole-file check, so frames of two different BBQr files with the same
-/// header prefix and frame size can combine into one payload.
+/// Call [`Scanner::reset`] when a scan times out, loses its target or is
+/// interrupted by the user. BC-UR binds every frame to the message's length
+/// and CRC-32, but BBQr has no whole-file check, so frames of two different
+/// BBQr files with the same header prefix and frame size can combine into one
+/// payload. A frame that shows it belongs to another file
+/// (`BbqrError::Mismatch`) drops the scan by itself.
 #[derive(Default)]
 pub struct Scanner {
     mode: Option<Mode>,
@@ -166,10 +168,12 @@ impl Scanner {
                 return Err(ScanError::FormatChanged);
             };
             if let Err(e) = d.receive(frame) {
-                if d.progress().is_none() {
+                if d.progress().is_none() || e == BbqrError::Mismatch {
                     // Nothing held: either this was the first frame, or a
                     // complete series failed to decode and the decoder reset.
-                    // Either way the next frame starts a fresh scan.
+                    // Or the camera moved to another file: BBQr has no check
+                    // over the whole file, so frames of the two must not be
+                    // put together. The next frame starts a fresh scan.
                     self.mode = None;
                 }
                 return Err(ScanError::Bbqr(e));

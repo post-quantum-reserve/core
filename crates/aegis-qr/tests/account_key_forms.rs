@@ -1090,3 +1090,71 @@ fn v2_output_descriptor_and_enrollment_boundaries_cover_limits_and_refusals() {
         BCR_BIP84_EXPECTED_DESCRIPTOR
     );
 }
+
+#[test]
+fn children_that_describe_another_key_are_refused() {
+    // #686, F-13: the fingerprint and depth in `children` were read and
+    // ignored. BCR-2020-007: a template starts at the key itself, whose
+    // HASH160 begins with 414cdece (hashlib in Python), and `<0;1>/*` is two
+    // steps deep.
+    let with_children = |fp: Option<u32>, depth: Option<u8>| {
+        let mut children = Vec::new();
+        write_tag(&mut children, 304);
+        let fields = 1 + u64::from(fp.is_some()) + u64::from(depth.is_some());
+        write_map_head(&mut children, fields);
+        write_uint(&mut children, 1);
+        write_array_head(&mut children, 3);
+        write_array_head(&mut children, 4);
+        for (step, hardened) in [(0, false), (1, false)] {
+            write_uint(&mut children, step);
+            write_bool(&mut children, hardened);
+        }
+        write_array_head(&mut children, 0);
+        write_bool(&mut children, false);
+        if let Some(fp) = fp {
+            write_uint(&mut children, 2);
+            write_uint(&mut children, u64::from(fp));
+        }
+        if let Some(d) = depth {
+            write_uint(&mut children, 3);
+            write_uint(&mut children, u64::from(d));
+        }
+        // Key 7 goes before key 8, the parent fingerprint, which ends the map.
+        let mut key = bcr_official_bip84_hdkey_cbor(true);
+        let at = key.len() - 6;
+        assert_eq!(key[at], 8);
+        key[0] += 1;
+        key.splice(at..at, [&[7u8][..], &children].concat());
+        decode_account_ur(&Ur {
+            ur_type: "crypto-hdkey".into(),
+            cbor: key,
+        })
+        .map(|a| a.descriptors[0].to_descriptor_string())
+    };
+    for (fp, depth) in [
+        (None, None),
+        (Some(0x414c_dece), None),
+        (Some(0x414c_dece), Some(2)),
+    ] {
+        assert_eq!(
+            with_children(fp, depth).as_deref(),
+            Ok(BCR_BIP84_EXPECTED_DESCRIPTOR),
+            "{fp:?} {depth:?}"
+        );
+    }
+    assert_eq!(
+        with_children(Some(0xdead_beef), None),
+        Err(AccountError::FingerprintMismatch)
+    );
+    assert_eq!(
+        with_children(Some(BCR_OFFICIAL_MASTER_FP), None),
+        Err(AccountError::FingerprintMismatch)
+    );
+    for depth in [0, 1, 3, 250] {
+        assert_eq!(
+            with_children(None, Some(depth)),
+            Err(AccountError::InvalidPath),
+            "{depth}"
+        );
+    }
+}

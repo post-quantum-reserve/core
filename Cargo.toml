@@ -21,6 +21,7 @@ members = [
     "crates/aegis-trezor",
     "crates/aegis-trezor-emulator",
     "crates/work-harness",
+    "crates/decoder-fuzz",
     "crates/slh-verify",
     "hardware/gpu",
     "hardware/fpga",
@@ -86,6 +87,10 @@ opt-level = 3
 
 # The tests of crates/devnet pass hundreds of blocks through its hexadecimal text.
 [profile.dev.package.node-rpc]
+opt-level = 3
+
+# Its tests check thousands of changed blocks.
+[profile.dev.package.decoder-fuzz]
 opt-level = 3
 
 # Every share of the tests is a proof of work.
