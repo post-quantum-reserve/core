@@ -4,7 +4,7 @@
 //! Every export catches panics and returns an error value instead of
 //! unwinding into the JVM. Handles are boxed Rust objects passed as `long`;
 //! the Kotlin wrappers free each one exactly once. Strings cross as JSON;
-//! PSBT and transaction bytes cross as `byte[]`.
+//! PSBT and transaction bytes cross as `byte[]`, and times as [`JavaTime`].
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::Mutex;
@@ -22,6 +22,7 @@ use crate::sync::{broadcast, sync, Link, Plan, Settings};
 use crate::trezor::Trezor;
 use aegis_check::address::Network;
 use crate::codec::{self, chain_parse, hex, method_parse, network_parse};
+use crate::java_time::JavaTime;
 
 fn guard<T>(fallback: T, f: impl FnOnce() -> T) -> T {
     catch_unwind(AssertUnwindSafe(f)).unwrap_or(fallback)
@@ -79,6 +80,15 @@ fn out_text(env: &mut JNIEnv, s: &str) -> jstring {
 
 fn err(e: impl std::fmt::Display) -> Value {
     json!({"result": "error", "error": e.to_string()})
+}
+
+fn hold(e: impl std::fmt::Display) -> Value {
+    json!({"decision": "HOLD", "findings": [e.to_string()]})
+}
+
+/// The phone clock. A negative one was never set; nothing may be decided by it.
+fn clock(now: JavaTime) -> Result<u64, &'static str> {
+    now.seconds().ok_or("The phone clock is not set.")
 }
 
 const PANIC: &str = r#"{"result":"error","error":"internal error"}"#;
@@ -153,8 +163,9 @@ pub extern "system" fn Java_org_continuon_aegis_Native_urEncoderNew<'l>(
         if b.is_empty() || max_fragment_len < 10 {
             return 0;
         }
+        let Ok(max) = usize::try_from(max_fragment_len) else { return 0 };
         // 0 (no encoder) when the PSBT is over the transport limit.
-        match UrEncoder::psbt(&b, max_fragment_len as usize) {
+        match UrEncoder::psbt(&b, max) {
             Ok(e) => Box::into_raw(Box::new(e)) as jlong,
             Err(_) => 0,
         }
@@ -203,7 +214,7 @@ pub extern "system" fn Java_org_continuon_aegis_Native_bbqrFrames<'l>(
     let b = take!(env, jbytes(&mut env, &data), |_: String| json!([])).unwrap_or_default();
     let v = guard(json!([]), || {
         let t = if is_psbt != 0 { FileType::Psbt } else { FileType::Transaction };
-        json!(bbqr::split(&b, t, Encoding::Hex, max_chars.max(2) as usize).unwrap_or_default())
+        json!(bbqr::split(&b, t, Encoding::Hex, usize::try_from(max_chars).unwrap_or(0).max(2)).unwrap_or_default())
     });
     out(&mut env, &v)
 }
@@ -225,7 +236,7 @@ impl Sink for JniSink<'_, '_> {
             self.obj,
             "write",
             "([BZ[B)Z",
-            &[JValue::Object(&c), JValue::Bool(changed as u8), JValue::Object(&l)],
+            &[JValue::Object(&c), JValue::Bool(changed.into()), JValue::Object(&l)],
         );
         let _ = env.delete_local_ref(c);
         let _ = env.delete_local_ref(l);
@@ -270,7 +281,7 @@ pub extern "system" fn Java_org_continuon_aegis_Native_appOpen<'l>(
     _: JClass<'l>,
     config: JByteArray<'l>,
     ledger: JByteArray<'l>,
-    uptime: jlong,
+    uptime: JavaTime,
 ) -> jlong {
     // A document that cannot be read is not a fresh install: fail closed.
     let (c, l) = match (jbytes(&mut env, &config), jbytes(&mut env, &ledger)) {
@@ -280,7 +291,13 @@ pub extern "system" fn Java_org_continuon_aegis_Native_appOpen<'l>(
             return 0;
         }
     };
-    guard(0, || match App::open_at(c.as_deref(), l.as_deref(), uptime.max(0) as u64) {
+    // Not 0: a lower reading than the saved one means a restart, so the time
+    // since the phone started would count twice.
+    let Some(uptime) = uptime.seconds() else {
+        *LAST_ERROR.lock().unwrap_or_else(|p| p.into_inner()) = "The phone's running time is not known.".into();
+        return 0;
+    };
+    guard(0, || match App::open_at(c.as_deref(), l.as_deref(), uptime) {
         Ok(app) => Box::into_raw(Box::new(Mutex::new(app))) as jlong,
         Err(e) => {
             *LAST_ERROR.lock().unwrap_or_else(|p| p.into_inner()) = e;
@@ -312,14 +329,14 @@ pub extern "system" fn Java_org_continuon_aegis_Native_appFree(_: JNIEnv, _: JCl
 
 /// The seconds since the phone started, before anything else is asked of the app.
 #[no_mangle]
-pub extern "system" fn Java_org_continuon_aegis_Native_appTick(_: JNIEnv, _: JClass, h: jlong, uptime: jlong) -> jboolean {
+pub extern "system" fn Java_org_continuon_aegis_Native_appTick(_: JNIEnv, _: JClass, h: jlong, uptime: JavaTime) -> jboolean {
     guard(0, || {
-        if h == 0 || uptime < 0 {
+        let Some(uptime) = uptime.seconds().filter(|_| h != 0) else {
             return 0;
-        }
+        };
         // SAFETY: `h` is a live handle from `appOpen`; the Mutex serializes access.
         let m = unsafe { &*(h as *const Mutex<App>) };
-        m.lock().unwrap_or_else(|p| p.into_inner()).tick(uptime as u64);
+        m.lock().unwrap_or_else(|p| p.into_inner()).tick(uptime);
         1
     })
 }
@@ -340,10 +357,13 @@ pub extern "system" fn Java_org_continuon_aegis_Native_appView<'l>(
     mut env: JNIEnv<'l>,
     _: JClass<'l>,
     h: jlong,
-    now: jlong,
-    mtp: jlong,
+    now: JavaTime,
+    mtp: JavaTime,
 ) -> jstring {
-    with_app(&mut env, h, |a, _| a.view(now as u64, mtp.max(0) as u64))
+    // Without a set clock no loosening is in force yet. The owner still sees the
+    // payments on hold, and can cancel them.
+    let (now, mtp) = (now.seconds().unwrap_or(0), mtp.seconds().unwrap_or(0));
+    with_app(&mut env, h, |a, _| a.view(now, mtp))
 }
 
 /// The network of a new account. The screens refuse mainnet too, and sync has no
@@ -363,12 +383,13 @@ pub extern "system" fn Java_org_continuon_aegis_Native_appEnroll<'l>(
     sink: JObject<'l>,
     descriptor: JString<'l>,
     network: JString<'l>,
-    now: jlong,
+    now: JavaTime,
 ) -> jstring {
+    let now = take!(env, clock(now));
     let d = take!(env, jstr(&mut env, &descriptor));
     let n = take!(env, jstr(&mut env, &network));
     with_app(&mut env, h, |a, env| match enroll_network(&n) {
-        Ok(n) => a.enroll(&mut JniSink { env, obj: &sink }, &d, n, now as u64),
+        Ok(n) => a.enroll(&mut JniSink { env, obj: &sink }, &d, n, now),
         Err(e) => err(e),
     })
 }
@@ -380,16 +401,17 @@ pub extern "system" fn Java_org_continuon_aegis_Native_appCheck<'l>(
     h: jlong,
     psbt: JByteArray<'l>,
     chain: JString<'l>,
-    now: jlong,
+    now: JavaTime,
     intended: JString<'l>,
 ) -> jstring {
+    let now = take!(env, clock(now), hold);
     let p = take!(env, jbytes(&mut env, &psbt)).unwrap_or_default();
     let c = take!(env, jstr(&mut env, &chain));
     let i = take!(env, jstr(&mut env, &intended));
     with_app(&mut env, h, |a, _| {
-        match a.chain(&c, now as u64) {
-            Ok(c) => a.check_as(&p, &c, now as u64, &i),
-            Err(e) => json!({"decision": "HOLD", "findings": [e]}),
+        match a.chain(&c, now) {
+            Ok(c) => a.check_as(&p, &c, now, &i),
+            Err(e) => hold(e),
         }
     })
 }
@@ -402,10 +424,11 @@ pub extern "system" fn Java_org_continuon_aegis_Native_appConfirm<'l>(
     sink: JObject<'l>,
     psbt: JByteArray<'l>,
     chain: JString<'l>,
-    now: jlong,
+    now: JavaTime,
     intended: JString<'l>,
     shown: JString<'l>,
 ) -> jstring {
+    let now = take!(env, clock(now));
     let p = take!(env, jbytes(&mut env, &psbt)).unwrap_or_default();
     let c = take!(env, jstr(&mut env, &chain));
     let i = take!(env, jstr(&mut env, &intended));
@@ -413,8 +436,8 @@ pub extern "system" fn Java_org_continuon_aegis_Native_appConfirm<'l>(
     if d != "MATCH" && d != "WAIT" {
         return out(&mut env, &err("Confirm needs the MATCH or WAIT decision the summary showed."));
     }
-    with_app(&mut env, h, |a, env| match a.chain(&c, now as u64) {
-        Ok(c) => a.confirm_as(&mut JniSink { env, obj: &sink }, &p, &c, now as u64, &i, &d),
+    with_app(&mut env, h, |a, env| match a.chain(&c, now) {
+        Ok(c) => a.confirm_as(&mut JniSink { env, obj: &sink }, &p, &c, now, &i, &d),
         Err(e) => err(e),
     })
 }
@@ -427,13 +450,14 @@ pub extern "system" fn Java_org_continuon_aegis_Native_appReview<'l>(
     h: jlong,
     txid: JString<'l>,
     chain: JString<'l>,
-    now: jlong,
+    now: JavaTime,
 ) -> jstring {
+    let now = take!(env, clock(now), hold);
     let t = take!(env, jstr(&mut env, &txid));
     let c = take!(env, jstr(&mut env, &chain));
-    with_app(&mut env, h, |a, _| match a.chain(&c, now as u64) {
-        Ok(c) => a.review(&t, &c, now as u64),
-        Err(e) => json!({"decision": "HOLD", "findings": [e]}),
+    with_app(&mut env, h, |a, _| match a.chain(&c, now) {
+        Ok(c) => a.review(&t, &c, now),
+        Err(e) => hold(e),
     })
 }
 
@@ -445,12 +469,13 @@ pub extern "system" fn Java_org_continuon_aegis_Native_appRelease<'l>(
     sink: JObject<'l>,
     txid: JString<'l>,
     chain: JString<'l>,
-    now: jlong,
+    now: JavaTime,
 ) -> jstring {
+    let now = take!(env, clock(now));
     let t = take!(env, jstr(&mut env, &txid));
     let c = take!(env, jstr(&mut env, &chain));
-    with_app(&mut env, h, |a, env| match a.chain(&c, now as u64) {
-        Ok(c) => a.release(&mut JniSink { env, obj: &sink }, &t, &c, now as u64),
+    with_app(&mut env, h, |a, env| match a.chain(&c, now) {
+        Ok(c) => a.release(&mut JniSink { env, obj: &sink }, &t, &c, now),
         Err(e) => err(e),
     })
 }
@@ -462,10 +487,11 @@ pub extern "system" fn Java_org_continuon_aegis_Native_appCancel<'l>(
     h: jlong,
     sink: JObject<'l>,
     txid: JString<'l>,
-    now: jlong,
+    now: JavaTime,
 ) -> jstring {
     let t = take!(env, jstr(&mut env, &txid));
-    with_app(&mut env, h, |a, env| a.cancel(&mut JniSink { env, obj: &sink }, &t, now as u64))
+    // Reads no clock, so an unset one never stops a cancel.
+    with_app(&mut env, h, |a, env| a.cancel(&mut JniSink { env, obj: &sink }, &t, now.seconds().unwrap_or(0)))
 }
 
 #[no_mangle]
@@ -477,15 +503,16 @@ pub extern "system" fn Java_org_continuon_aegis_Native_appCheckSigned<'l>(
     txid: JString<'l>,
     returned: JByteArray<'l>,
     chain: JString<'l>,
-    now: jlong,
+    now: JavaTime,
 ) -> jstring {
+    let now = take!(env, clock(now), hold);
     let t = take!(env, jstr(&mut env, &txid));
     let r = take!(env, jbytes(&mut env, &returned)).unwrap_or_default();
     let c = take!(env, jstr(&mut env, &chain));
     // Without usable chain data the result says that nothing was compared.
     with_app(&mut env, h, |a, env| {
-        let c = a.chain(&c, now as u64).ok();
-        a.check_signed(&mut JniSink { env, obj: &sink }, &t, &r, c.as_ref(), now as u64)
+        let c = a.chain(&c, now).ok();
+        a.check_signed(&mut JniSink { env, obj: &sink }, &t, &r, c.as_ref(), now)
     })
 }
 
@@ -497,12 +524,13 @@ pub extern "system" fn Java_org_continuon_aegis_Native_appRedisplay<'l>(
     sink: JObject<'l>,
     txid: JString<'l>,
     chain: JString<'l>,
-    now: jlong,
+    now: JavaTime,
 ) -> jstring {
+    let now = take!(env, clock(now));
     let t = take!(env, jstr(&mut env, &txid));
     let c = take!(env, jstr(&mut env, &chain));
-    with_app(&mut env, h, |a, env| match a.chain(&c, now as u64) {
-        Ok(c) => a.redisplay(&mut JniSink { env, obj: &sink }, &t, &c, now as u64),
+    with_app(&mut env, h, |a, env| match a.chain(&c, now) {
+        Ok(c) => a.redisplay(&mut JniSink { env, obj: &sink }, &t, &c, now),
         Err(e) => err(e),
     })
 }
@@ -515,11 +543,12 @@ pub extern "system" fn Java_org_continuon_aegis_Native_appObserve<'l>(
     h: jlong,
     sink: JObject<'l>,
     chain: JString<'l>,
-    now: jlong,
+    now: JavaTime,
 ) -> jstring {
+    let now = take!(env, clock(now));
     let c = take!(env, jstr(&mut env, &chain));
-    with_app(&mut env, h, |a, env| match a.chain(&c, now as u64) {
-        Ok(c) => a.observe_chain(&mut JniSink { env, obj: &sink }, &c, now as u64),
+    with_app(&mut env, h, |a, env| match a.chain(&c, now) {
+        Ok(c) => a.observe_chain(&mut JniSink { env, obj: &sink }, &c, now),
         Err(e) => err(e),
     })
 }
@@ -533,16 +562,18 @@ pub extern "system" fn Java_org_continuon_aegis_Native_appAddPayee<'l>(
     name: JString<'l>,
     address: JString<'l>,
     method: JString<'l>,
-    cooling_off: jlong,
-    now: jlong,
+    cooling_off: JavaTime,
+    now: JavaTime,
     chain: JString<'l>,
 ) -> jstring {
+    let now = take!(env, clock(now));
+    let cooling_off = take!(env, cooling_off.seconds().ok_or("The cooling-off time is not valid."));
     let raw = take!(env, jstr(&mut env, &chain));
     let n = take!(env, jstr(&mut env, &name));
     let ad = take!(env, jstr(&mut env, &address));
     let m = take!(env, jstr(&mut env, &method));
     with_app(&mut env, h, |a, env| {
-        let (mtp, used) = match a.chain(&raw, now as u64) {
+        let (mtp, used) = match a.chain(&raw, now) {
             Ok(c) => (c.chain.mtp, c.highest_used),
             Err(e) => return err(e),
         };
@@ -552,8 +583,8 @@ pub extern "system" fn Java_org_continuon_aegis_Native_appAddPayee<'l>(
                 &n,
                 &ad,
                 m,
-                cooling_off.max(0) as u64,
-                now as u64,
+                cooling_off,
+                now,
                 mtp,
                 used,
             ),
@@ -569,10 +600,11 @@ pub extern "system" fn Java_org_continuon_aegis_Native_appRemovePayee<'l>(
     h: jlong,
     sink: JObject<'l>,
     name: JString<'l>,
-    now: jlong,
+    now: JavaTime,
 ) -> jstring {
     let n = take!(env, jstr(&mut env, &name));
-    with_app(&mut env, h, |a, env| a.remove_payee(&mut JniSink { env, obj: &sink }, &n, now as u64))
+    // Reads no clock.
+    with_app(&mut env, h, |a, env| a.remove_payee(&mut JniSink { env, obj: &sink }, &n, now.seconds().unwrap_or(0)))
 }
 
 #[no_mangle]
@@ -582,20 +614,21 @@ pub extern "system" fn Java_org_continuon_aegis_Native_appSetRule<'l>(
     h: jlong,
     sink: JObject<'l>,
     setting: JString<'l>,
-    now: jlong,
+    now: JavaTime,
     chain: JString<'l>,
     dated: jboolean,
 ) -> jstring {
+    let now = take!(env, clock(now));
     let raw = take!(env, jstr(&mut env, &chain));
     let s = take!(env, jstr(&mut env, &setting));
     with_app(&mut env, h, |a, env| {
         let mtp = rule_mtp(a, &raw, now);
         match parse_setting(&s) {
             // `dated`: the snapshot is recent enough to date a loosening (§3.1).
-            Ok(s) if dated == 0 && a.loosens(&s, now as u64, mtp) => {
+            Ok(s) if dated == 0 && a.loosens(&s, now, mtp) => {
                 err("Loosening a rule needs a chain sync from the last hour. Sync the chain, then try again.")
             }
-            Ok(s) => a.set_rule(&mut JniSink { env, obj: &sink }, s, now as u64, mtp),
+            Ok(s) => a.set_rule(&mut JniSink { env, obj: &sink }, s, now, mtp),
             Err(e) => err(e),
         }
     })
@@ -604,8 +637,8 @@ pub extern "system" fn Java_org_continuon_aegis_Native_appSetRule<'l>(
 /// The snapshot's median time past, which with the phone clock says which
 /// loosenings have taken effect. Without a usable snapshot none has, so that
 /// tightening a rule never waits for a sync.
-fn rule_mtp(a: &App, chain: &str, now: jlong) -> u64 {
-    a.chain(chain, now as u64).map_or(0, |c| c.chain.mtp)
+fn rule_mtp(a: &App, chain: &str, now: u64) -> u64 {
+    a.chain(chain, now).map_or(0, |c| c.chain.mtp)
 }
 
 /// Whether `appSetRule` would loosen a rule, so that the app syncs first.
@@ -615,7 +648,7 @@ pub extern "system" fn Java_org_continuon_aegis_Native_appLoosens<'l>(
     _: JClass<'l>,
     h: jlong,
     setting: JString<'l>,
-    now: jlong,
+    now: JavaTime,
     chain: JString<'l>,
 ) -> jboolean {
     let raw = jstr(&mut env, &chain).unwrap_or_default();
@@ -623,12 +656,14 @@ pub extern "system" fn Java_org_continuon_aegis_Native_appLoosens<'l>(
     if h == 0 {
         return 0;
     }
+    // Without a set clock, ask for a sync. `appSetRule` then says what is wrong.
+    let Some(now) = now.seconds() else { return 1 };
     guard(0, || {
         // SAFETY: `h` is a live handle from `appOpen`; the Mutex serializes access.
         let m = unsafe { &*(h as *const Mutex<App>) };
         let app = m.lock().unwrap_or_else(|p| p.into_inner());
         let mtp = rule_mtp(&app, &raw, now);
-        parse_setting(&s).is_ok_and(|s| app.loosens(&s, now as u64, mtp)) as jboolean
+        parse_setting(&s).is_ok_and(|s| app.loosens(&s, now, mtp)).into()
     })
 }
 
@@ -641,11 +676,12 @@ pub extern "system" fn Java_org_continuon_aegis_Native_appReceive<'l>(
     h: jlong,
     sink: JObject<'l>,
     chain: JString<'l>,
-    now: jlong,
+    now: JavaTime,
 ) -> jstring {
+    let now = take!(env, clock(now));
     let c = take!(env, jstr(&mut env, &chain));
-    with_app(&mut env, h, |a, env| match a.receive_chain(&c, now as u64) {
-        Ok(c) => a.receive(&mut JniSink { env, obj: &sink }, c.as_ref(), now as u64),
+    with_app(&mut env, h, |a, env| match a.receive_chain(&c, now) {
+        Ok(c) => a.receive(&mut JniSink { env, obj: &sink }, c.as_ref(), now),
         Err(e) => err(e),
     })
 }
@@ -670,11 +706,12 @@ pub extern "system" fn Java_org_continuon_aegis_Native_appExposure<'l>(
     _: JClass<'l>,
     h: jlong,
     chain: JString<'l>,
-    now: jlong,
+    now: JavaTime,
 ) -> jstring {
+    let now = take!(env, clock(now));
     let c = take!(env, jstr(&mut env, &chain));
-    with_app(&mut env, h, |a, _| match a.chain(&c, now as u64) {
-        Ok(c) => a.exposure(&c, now as u64),
+    with_app(&mut env, h, |a, _| match a.chain(&c, now) {
+        Ok(c) => a.exposure(&c, now),
         Err(e) => err(e),
     })
 }
@@ -699,12 +736,13 @@ pub extern "system" fn Java_org_continuon_aegis_Native_appBuild<'l>(
     h: jlong,
     request: JString<'l>,
     chain: JString<'l>,
-    now: jlong,
+    now: JavaTime,
 ) -> jstring {
+    let now = take!(env, clock(now));
     let r = take!(env, jstr(&mut env, &request));
     let c = take!(env, jstr(&mut env, &chain));
-    with_app(&mut env, h, |a, _| match a.chain(&c, now as u64) {
-        Ok(c) => a.build(&r, &c, now as u64),
+    with_app(&mut env, h, |a, _| match a.chain(&c, now) {
+        Ok(c) => a.build(&r, &c, now),
         Err(e) => err(e),
     })
 }
@@ -731,10 +769,11 @@ pub extern "system" fn Java_org_continuon_aegis_Native_appBackupFrame<'l>(
     h: jlong,
     sink: JObject<'l>,
     frame: JString<'l>,
-    now: jlong,
+    now: JavaTime,
 ) -> jstring {
+    let now = take!(env, clock(now), |m: &str| json!({"state": "error", "error": m}));
     let f = take!(env, jstr(&mut env, &frame), |m: String| json!({"state": "error", "error": m}));
-    with_app(&mut env, h, |a, env| a.backup_frame(&mut JniSink { env, obj: &sink }, &f, now as u64))
+    with_app(&mut env, h, |a, env| a.backup_frame(&mut JniSink { env, obj: &sink }, &f, now))
 }
 
 /// The recovery card's text (§4.5).
@@ -789,7 +828,7 @@ impl JniLink<'_, '_> {
 impl Link for JniLink<'_, '_> {
     fn read(&mut self, max: usize) -> Option<Vec<u8>> {
         let env = &mut *self.env;
-        let max = max.min(1 << 16) as jint;
+        let max = jint::try_from(max).unwrap_or(jint::MAX).min(1 << 16);
         let r = env.call_method(self.obj, "read", "(I)[B", &[JValue::Int(max)]);
         if env.exception_check().unwrap_or(true) {
             let _ = env.exception_clear();
@@ -823,17 +862,17 @@ pub extern "system" fn Java_org_continuon_aegis_Native_chainSync<'l>(
     plan: JString<'l>,
     settings: JString<'l>,
     store: JByteArray<'l>,
-    now: jlong,
+    now: JavaTime,
     link: JObject<'l>,
 ) -> jstring {
     let p = take!(env, jstr(&mut env, &plan));
     let s = take!(env, jstr(&mut env, &settings));
     let b = take!(env, jbytes(&mut env, &store));
     let v = guard(PANIC.to_string(), || {
-        match (Plan::parse(&p), Settings::parse(&s), u64::try_from(now)) {
+        match (Plan::parse(&p), Settings::parse(&s), clock(now)) {
             (Ok(p), Ok(s), Ok(now)) => sync(&mut JniLink { env: &mut env, obj: &link }, &p, &s, b.as_deref(), now),
             (Err(e), ..) | (_, Err(e), _) => err(e).to_string(),
-            (.., Err(_)) => err("The phone clock is not set.").to_string(),
+            (.., Err(e)) => err(e).to_string(),
         }
     });
     out_text(&mut env, &v)
@@ -922,19 +961,20 @@ pub extern "system" fn Java_org_continuon_aegis_Native_trezorSign<'l>(
     sink: JObject<'l>,
     txid: JString<'l>,
     chain: JString<'l>,
-    now: jlong,
+    now: JavaTime,
 ) -> jstring {
+    let now = take!(env, clock(now));
     let t = take!(env, jstr(&mut env, &txid));
     let c = take!(env, jstr(&mut env, &chain));
     if h == 0 {
         return out(&mut env, &err("Trezor session closed"));
     }
-    with_app(&mut env, app, |a, env| match a.chain(&c, now as u64) {
+    with_app(&mut env, app, |a, env| match a.chain(&c, now) {
         Ok(c) => {
             // SAFETY: `h` is a live handle from `trezorNew`; the Mutex serializes access.
             let m = unsafe { &*(h as *const Mutex<Trezor>) };
             let mut s = m.lock().unwrap_or_else(|p| p.into_inner());
-            s.sign(a, &mut JniSink { env, obj: &sink }, &t, &c, now as u64)
+            s.sign(a, &mut JniSink { env, obj: &sink }, &t, &c, now)
         }
         Err(e) => err(e),
     })
@@ -985,8 +1025,9 @@ pub extern "system" fn Java_org_continuon_aegis_Native_trezorSave<'l>(
     h: jlong,
     app: jlong,
     sink: JObject<'l>,
-    now: jlong,
+    now: JavaTime,
 ) -> jstring {
+    let now = take!(env, clock(now));
     if h == 0 {
         return out(&mut env, &err("Trezor session closed"));
     }
@@ -994,7 +1035,7 @@ pub extern "system" fn Java_org_continuon_aegis_Native_trezorSave<'l>(
         // SAFETY: as in `with_trezor`.
         let m = unsafe { &*(h as *const Mutex<Trezor>) };
         let mut t = m.lock().unwrap_or_else(|p| p.into_inner());
-        t.save(a, &mut JniSink { env, obj: &sink }, now as u64)
+        t.save(a, &mut JniSink { env, obj: &sink }, now)
     })
 }
 
@@ -1005,18 +1046,17 @@ pub extern "system" fn Java_org_continuon_aegis_Native_freshChain(
     mut env: JNIEnv,
     _: JClass,
     chain: JString,
-    now: jlong,
+    now: JavaTime,
 ) -> jboolean {
     guard(0, || {
-        let Ok(now) = u64::try_from(now) else {
+        let Some(now) = now.seconds() else {
             return 0;
         };
         let Ok(c) = jstr(&mut env, &chain).and_then(|t| chain_parse(&t).map_err(|e| e.to_string())) else {
             return 0;
         };
         let synced = c.chain.synced_at;
-        (c.chain.mtp > 0 && c.chain.mtp <= synced && synced <= now && now - synced <= 3600)
-            as jboolean
+        (c.chain.mtp > 0 && c.chain.mtp <= synced && synced <= now && now - synced <= 3600).into()
     })
 }
 

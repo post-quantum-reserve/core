@@ -1869,5 +1869,79 @@ class RepoLintTests(unittest.TestCase):
             )
 
 
+class JniNumbers(unittest.TestCase):
+    """L012: a negative number from Java must not become a huge one (#686, F-23)."""
+
+    GOOD = """
+use crate::java_time::JavaTime;
+/// Not code: now: jlong, now as u64
+#[no_mangle]
+pub extern "system" fn Java_x_Native_view<'l>(mut env: JNIEnv<'l>, _: JClass<'l>, h: jlong, psbt: JByteArray<'l>, now: JavaTime, n: jint) -> jlong {
+    let app = unsafe { &*(h as *const Mutex<App>) };
+    Box::into_raw(Box::new(1)) as jlong
+}
+#[cfg(test)]
+mod tests { fn t() { let _ = -1i64 as u64; } }
+"""
+
+    def lint(self, text, path="crates/aegis-jni/src/ffi.rs", kotlin=True):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            for name, body in ((path, text), (repo_lint.KOTLIN_NATIVE, "object Native")):
+                if body is not None and (kotlin or name == path):
+                    (root / name).parent.mkdir(parents=True, exist_ok=True)
+                    (root / name).write_text(body, encoding="utf-8")
+            return [f.message for f in repo_lint.check_jni_numbers(root)]
+
+    def test_accepts_checked_times_and_handles(self):
+        self.assertEqual(self.lint(self.GOOD), [])
+
+    def test_refuses_a_plain_number_however_it_is_written(self):
+        for arg in (
+            "now: jlong",
+            "when: jlong",
+            "now: i64",
+            "now : jni::sys::jlong",
+            "mut now: jlong",
+            "r#now: jlong",
+            "/* a time */ now:\n    jlong",
+            "now: Seconds",
+            "(now): jlong",
+            "now: u64",
+            "args: (jlong, jlong)",
+            "now: JavaTime2",
+            "h2: jlong",
+        ):
+            for fn in ('pub extern "system" fn', 'pub unsafe extern "C" fn', "extern fn", 'extern\n"system"\nfn'):
+                text = self.GOOD + f"{fn} Java_x_Native_other<'l>(env: JNIEnv<'l>, {arg}, b: jint) {{}}\n"
+                self.assertEqual(len(self.lint(text)), 1, (fn, arg))
+
+    def test_finds_exports_in_macros_and_other_crates(self):
+        macro = 'macro_rules! e { ($n:ident) => { pub extern "system" fn $n(env: JNIEnv, now: jlong) {} } }\n'
+        self.assertEqual(len(self.lint(self.GOOD + macro)), 1)
+        self.assertEqual(len(self.lint(self.GOOD.replace("now: JavaTime", "now: jlong"), "crates/aegis-new/src/deep/x.rs")), 1)
+
+    def test_refuses_casts_beside_exports(self):
+        for cast in ("x as u64", "x as\n u64", "x as usize as u64", "(x) as _", "x as Secs", "x/**/as/**/u64", "x.max(0) as u64", "x as jint", "x.cast_unsigned()", "x\n.cast_unsigned ()", "i64::cast_unsigned(x)"):
+            self.assertTrue(self.lint(self.GOOD + f"fn f(x: i64) {{ let _ = {cast}; }}\n"), cast)
+        self.assertEqual(self.lint("fn f(x: i64) { let _ = x as u64; }\n", "crates/core-types/src/lib.rs", kotlin=False), [])
+
+    def test_refuses_another_meaning_of_an_allowed_type(self):
+        for line in ("type JavaTime = jlong;", "pub struct JavaTime(pub i64);", "type jint = i64;", "use jni::sys::jlong as JavaTime;"):
+            self.assertEqual(len(self.lint(self.GOOD + line)), 1, line)
+
+    def test_fails_when_it_cannot_see_the_exports(self):
+        self.assertEqual(len(self.lint("fn f() {}\n")), 1)
+        self.assertEqual(len(self.lint(None)), 1)
+        self.assertEqual(len(self.lint(self.GOOD + 'extern "system" fn Java_x(now: jlong')), 1)
+        self.assertEqual(self.lint("fn f() {}\n", kotlin=False), [])
+
+    def test_the_real_exports_are_read(self):
+        ffi = REPO_ROOT / "crates/aegis-jni/src/ffi.rs"
+        native = (REPO_ROOT / repo_lint.KOTLIN_NATIVE).read_text(encoding="utf-8")
+        count, findings = repo_lint._jni_findings("crates/aegis-jni/src/ffi.rs", ffi.read_text(encoding="utf-8"))
+        self.assertEqual((count, findings), (len(re.findall(r"\bexternal fun\b", native)), []))
+
+
 if __name__ == "__main__":
     unittest.main()

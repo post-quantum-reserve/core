@@ -1,0 +1,15 @@
+{
+  "id": "L-261225-4v9b",
+  "date": "2026-12-25",
+  "origin": "#686 (F-23), found in the Aegis bridge from #263",
+  "mistake": "More than 20 Java exports turned the phone clock, a signed number, into u64 with a plain cast, so a clock before 1970 was read as the far future, where a loosened limit counts as in force.",
+  "rule": "A time or duration from Java arrives as JavaTime, which gives its number only after a check for a negative one; no export takes a plain number for it, and no number is cast beside the exports.",
+  "checks": [
+    "scripts/repo_lint.py",
+    "scripts/test_repo_lint.py",
+    "crates/aegis-jni/src/java_time.rs",
+    "aegis/android/jni-smoke/src/Smoke.kt"
+  ],
+  "coverage": "one",
+  "gap": "The rule covers numbers passed as arguments. A number that Java returns from a callback, or that arrives as jint or inside JSON, is not covered, and neither are the times and amounts that the app's Kotlin reads with getLong or multiplies (F-11)."
+}

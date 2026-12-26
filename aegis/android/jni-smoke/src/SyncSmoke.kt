@@ -235,6 +235,8 @@ fun syncSmoke() {
     check(early is IOException && early.message == "Cancelled." && asked.get() == seen, "a link cancelled before it connects never connects")
     val hangup = ElectrumLink.open(Endpoint("127.0.0.1", Listener(null) {}.port, false)) { true }
     check(JSONObject(Native.chainSync(plan, settings, null, now, hangup)).getString("code") == "network", "a closed connection: ${hangup.error}")
+    for (t in listOf(-1L, Long.MIN_VALUE))
+        check(JSONObject(Native.chainSync(plan, settings, null, t, hangup)).getString("error") == "The phone clock is not set.", "no sync at clock $t")
     check(JSONObject(Native.chainSync("{", settings, null, now, hangup)).getString("result") == "error", "bad plan is an error")
     // The exposed-keys view of the synced wallet: the never-spent addresses 0/2, 0/3, 0/6 and
     // 0/13 (past the window of 5 in the Rust tests, inside the 20 here) and the change on 1/0.

@@ -140,9 +140,9 @@ enum class Break(val promise: Int, val says: String?, val history: Machine.() ->
     }),
 
     /**
-     * A clock before 1970 passes for the far future. After blocks from the
+     * A clock before 1970 passed for the far future. After blocks from the
      * future, a loosened limit was then in force. The app dies during that sync,
-     * or it would have saved the limit as in force already ([AHEAD_LOOSER]).
+     * or it would have saved the limit as in force already ([AHEAD_LOOSER]). Fixed in #693.
      */
     F23(2, null, {
         for (n in 0..40) Machine(emptySet()).run {
