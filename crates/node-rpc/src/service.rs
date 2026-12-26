@@ -39,8 +39,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 /// The part of a node that talks to other nodes.
 pub trait Peers: Send + Sync {
-    /// Checks a block, stores it, and tells the peers if it is the new tip.
-    fn add_block(&self, block: &[u8]) -> Result<Added, StoreError>;
+    /// Checks a block, stores it, and tells the peers if it is the new tip. If it is preferred, it wins
+    /// a tie.
+    fn add_block(&self, block: &[u8], prefer: bool) -> Result<Added, StoreError>;
 
     /// Checks a transaction, keeps it in the mempool that the [`Node`] has too, and tells the peers.
     /// One that waits already counts as refused with [`Refusal::Known`].
@@ -114,8 +115,17 @@ struct Template {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct CheckParams {
+    block: Hex<Vec<u8>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct SubmitParams {
     block: Hex<Vec<u8>>,
+    /// Whether it wins a tie with the active tip.
+    #[serde(default)]
+    prefer: bool,
 }
 
 #[derive(Serialize)]
@@ -513,13 +523,13 @@ where
                 result(&self.state()?.template(payee, weight, clock)?)
             }
             "checktemplate" => {
-                let params: SubmitParams = params.read()?;
+                let params: CheckParams = params.read()?;
                 let valid = self.state()?.store.check_template(&params.block.0)?;
                 result(&Checked { valid })
             }
             "submitblock" => {
                 let params: SubmitParams = params.read()?;
-                let status = self.submit(&params.block.0)?;
+                let status = self.submit(&params.block.0, params.prefer)?;
                 result(&Submitted { status })
             }
             "sendtransaction" => {
@@ -589,7 +599,7 @@ where
         payment.map(|payment| payment.fee).ok_or_else(missing)
     }
 
-    fn submit(&self, block: &[u8]) -> Result<&'static str, RpcError> {
+    fn submit(&self, block: &[u8], prefer: bool) -> Result<&'static str, RpcError> {
         // Such a block is not invalid, only early, so it is neither stored nor judged
         // (`rfcs/specs/wave2-tier1-consensus.md` §3.4 item 2).
         let header = BlockHeader::read(&mut Reader::new(block));
@@ -597,7 +607,8 @@ where
             return Ok("too_early");
         }
         let added = match &self.peers {
-            Some(peers) => peers.add_block(block)?,
+            Some(peers) => peers.add_block(block, prefer)?,
+            None if prefer => self.state()?.store.prefer_block(block)?,
             None => self.state()?.store.add_block(block)?,
         };
         Ok(match added {

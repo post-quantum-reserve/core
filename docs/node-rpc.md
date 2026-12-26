@@ -77,12 +77,14 @@ A program that pays several miners at once, such as [`pqr-pool`](./mining-pool.m
 
 Gives `valid`: whether the block could follow the tip, by every rule except proof of work. It does not look at the clock, so `submitblock` can still answer `too_early`. It stores nothing. `false` does not say why. A block whose parent is not the tip any more is `false` too.
 
-### `submitblock {block}`
+### `submitblock {block, prefer}`
+
+With `prefer` set to `true`, the block wins a tie: if its chain has exactly as much work as the active one, the node changes to it. It never wins against more work, and it is checked like any other. The value is optional. Without it, the block that came first stays. The node forgets the choice when it restarts. A mining pool and its miners need this to [work on the same block](./mining-pool.md#how-they-work).
 
 | `status` | Meaning |
 | --- | --- |
 | `active` | The block is the new tip, or an earlier block of the active chain |
-| `side_branch` | It is kept, but its chain does not have more work than the active one |
+| `side_branch` | It is kept, but its chain does not have more work than the active one. If it was preferred, it has less |
 | `invalid` | It breaks a rule |
 | `unknown_parent` | The node does not have the block before it |
 | `too_early` | Its time is more than 900 seconds ahead of this computer's clock. It is not judged, because it can be valid later. If this happens with your own blocks, check the clock |
