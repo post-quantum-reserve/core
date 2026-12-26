@@ -1625,7 +1625,8 @@ fn chain_cache_tamper_symlink_network_and_flag_boundaries_fail_closed() {
 
     // 1. Corrupting header bytes or confirmed Merkle/tx bytes in `chain.bin` fails closed with exit 1.
     let raw_cache = fs::read(&cache_path).expect("read cache");
-    for (label, offset) in [("header", 24usize), ("merkle_tail", raw_cache.len() - 4)] {
+    // The last proof ends before the two u32 scan counts that close the store.
+    for (label, offset) in [("header", 24usize), ("merkle_tail", raw_cache.len() - 12)] {
         let mut mutated = raw_cache.clone();
         mutated[offset] ^= 0xff;
         let corrupt_path = tmp.write(&format!("corrupt_{label}.bin"), &mutated);

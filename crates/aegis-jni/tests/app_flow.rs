@@ -2193,8 +2193,16 @@ fn a_key_is_recorded_as_public_only_on_lasting_evidence() {
     assert_eq!(app.observe_chain(&mut m, &invented, NOW)["result"], "ok");
     assert_eq!((app.public_keys.len(), m.writes.len()), (0, writes), "nothing to write");
     assert_eq!(split(&app, &before), (0, 100_000));
-    // The same spend with the address's own key: public for good.
-    let real = history(NOW, &[&funding], &[&spend(&["3000", R0.0])]);
+    // With the address's own key it is still the server's word alone: whoever
+    // has the account's extended public key can write that key.
+    let keyed = history(NOW, &[&funding], &[&spend(&["3000", R0.0])]);
+    assert_eq!(split(&app, &keyed), (60_000, 40_000));
+    assert_eq!(app.observe_chain(&mut m, &keyed, NOW)["result"], "ok");
+    assert_eq!((app.public_keys.len(), m.writes.len()), (0, writes), "nothing to write");
+    // The same spend signed with that key: public for good.
+    let mut signed = spend(&[]);
+    signed.inputs[0].witness = ecdsa::sign(&ecdsa::BIP84_KEY0, &signed, 0, &funding.outputs[0], ecdsa::Scalar::from(7u64));
+    let real = history(NOW, &[&funding], &[&signed]);
     m.fail = true;
     assert_eq!(app.observe_chain(&mut m, &real, NOW)["result"], "error");
     assert!(app.public_keys.is_empty(), "not recorded unless stored");
@@ -2333,15 +2341,43 @@ fn the_public_key_record_is_read_strictly() {
     let (c, _, l) = m.last();
     let c: Value = serde_json::from_slice(c).unwrap();
     let mut l: Value = serde_json::from_slice(l).unwrap();
-    l["public_keys"] = serde_json::json!([R0.1, R1.1]);
+    l["proven_keys"] = serde_json::json!([R0.1, R1.1]);
     assert_eq!(open_docs(&c, &l).unwrap().public_keys, [unhex(R0.1).unwrap(), unhex(R1.1).unwrap()]);
     for bad in [serde_json::json!([R0.1, R0.1]), serde_json::json!(["0g"]), Value::Null] {
-        l["public_keys"] = bad;
+        l["proven_keys"] = bad;
         assert!(open_docs(&c, &l).is_err(), "{l}");
     }
     // A ledger from before the record.
-    l.as_object_mut().unwrap().remove("public_keys");
+    l.as_object_mut().unwrap().remove("proven_keys");
     assert!(open_docs(&c, &l).unwrap().public_keys.is_empty());
+}
+
+/// F-06 of #686: a server could put any own address on the older record,
+/// `public_keys`. It is dropped, and rebuilt from what the chain proves.
+#[test]
+fn a_record_that_a_server_could_have_filled_is_dropped_and_rebuilt() {
+    let (_, m) = enrolled();
+    let (c, _, l) = m.last();
+    let c: Value = serde_json::from_slice(c).unwrap();
+    let mut l: Value = serde_json::from_slice(l).unwrap();
+    l.as_object_mut().unwrap().remove("proven_keys");
+    let e = parse_descriptor(DESCRIPTOR, Network::Mainnet).unwrap();
+    let own: Vec<_> = (0..20).map(|i| e.derive(Chain::External, i).unwrap().script).collect();
+    l["public_keys"] = own.iter().map(|s| hex(s)).collect();
+    let mut app = open_docs(&c, &l).unwrap();
+    // 0/0 was paid and spent from in a block, and 0/1 was paid. The spend is
+    // recorded again, and Receive offers 0/2.
+    let funding = moving(OutPoint { txid: [8; 32], vout: 0 }, vec![], &[(60_000, R0.1)]);
+    let spent = moving(OutPoint { txid: funding.txid(), vout: 0 }, vec![], &[(59_000, ALICE_SCRIPT)]);
+    let chain = history(NOW, &[&funding, &spent], &[]);
+    let mut m = Mem::default();
+    assert_eq!(app.observe_chain(&mut m, &chain, NOW)["result"], "ok");
+    let mut app = reopen(&m);
+    assert_eq!(app.public_keys, [unhex(R0.1).unwrap()]);
+    let r = app.receive(&mut m, Some(&chain), NOW);
+    assert_eq!((&r["result"], &r["index"]), (&Value::from("ok"), &Value::from(2)), "{r}");
+    let written: Value = serde_json::from_slice(&m.last().2).unwrap();
+    assert!(written.get("public_keys").is_none(), "gone for good");
 }
 
 #[test]

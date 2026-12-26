@@ -14,14 +14,13 @@ use node::chain::{Added, BlockLink, ChainStore};
 use node::fs::DirFs;
 use node::index::UtxoIndex;
 use node::mempool::Mempool;
-use node::p2p::compact;
 use node::p2p::finder::{self, Finder, Now, Seed};
 use node::p2p::header_store::HeaderStore;
 use node::p2p::headers::{ChainEnd, HeaderRules, HeaderTree};
 use node::p2p::message::FULL_HISTORY;
 use node::p2p::network::{Clock, Config};
 use node::p2p::service::Service;
-use node::p2p::storage::{load_headers, Bodies, Storage};
+use node::p2p::storage::{load_headers, Bodies, Storage, StoreAndPool};
 use node::p2p::sync::HeaderSync;
 use node::pool::RESERVED_WEIGHT;
 use node::redb_index::RedbIndex;
@@ -35,10 +34,6 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
-
-/// Whether nodes pass payments on to each other. They don't yet, so the test gives each payment to
-/// every node that its sender can reach. Once they do, it has to reach the others by itself.
-pub const RELAYS_PAYMENTS: bool = false;
 
 /// The unix time at which the test begins.
 pub const START: u64 = 1_800_000_000;
@@ -85,7 +80,7 @@ pub struct Running {
     pub service: Service<HeadersOf>,
     pub store: Arc<Mutex<Store>>,
     /// Locked only after `store`, if both are.
-    pub mempool: Arc<Mutex<Mempool>>,
+    pub waiting: Arc<StoreAndPool<Store>>,
     /// Memory for messages that is free while nothing arrives.
     pub idle: [usize; 3],
 }
@@ -193,14 +188,19 @@ impl Host {
             agent: agent(self.id),
             wants_transactions: true,
         };
-        let mempool = Arc::new(Mutex::new(Mempool::new(store.tip())));
+        let mempool = Mutex::new(Mempool::new(store.tip()));
         let last = store.active_block(store.height()).unwrap().unwrap();
         let is_recent = now.unix < last.timestamp + RECENT;
         let store = Arc::new(Mutex::new(store));
+        let waiting = Arc::new(StoreAndPool {
+            store: store.clone(),
+            mempool,
+        });
         let storage = Storage {
             blocks: store.clone(),
             bodies: Bodies::open(self.dir.join("bodies")).unwrap(),
-            pool: Some(Arc::new(Waiting(mempool.clone()))),
+            pool: Some(waiting.clone()),
+            waiting: Some(waiting.clone()),
         };
         let service = Service::start(config, finder, headers, Some(storage), sha3, clock).unwrap();
         let idle = service.network().free_memory();
@@ -212,7 +212,7 @@ impl Host {
         self.running = Some(Running {
             service,
             store,
-            mempool,
+            waiting,
             idle,
         });
     }
@@ -240,7 +240,7 @@ impl Host {
         let clock = self.unix();
         let node = self.running.as_ref()?;
         let store = node.store.lock().unwrap();
-        let mut mempool = node.mempool.lock().unwrap();
+        let mut mempool = node.waiting.mempool.lock().unwrap();
         mempool.follow(&store, clock).unwrap();
         let pool = mempool.pool();
         let chosen = pool.select(core_types::weight::W_MAX - RESERVED_WEIGHT, 4_000);
@@ -266,14 +266,11 @@ impl Host {
 
     /// Whether the node takes the payment, or has it already.
     pub fn pay(&self, tx: &Transaction) -> bool {
-        let clock = self.unix();
         let Some(node) = &self.running else {
             return false;
         };
-        let store = node.store.lock().unwrap();
         let known = node::mempool::Refused::Unwanted(node::pool::Refusal::Known);
-        let added = node.mempool.lock().unwrap().add(&store, tx, clock);
-        match added.unwrap() {
+        match node.service.add_payment(tx).unwrap().unwrap() {
             Ok(_) => true,
             Err(refused) => refused == known,
         }
@@ -284,23 +281,5 @@ impl Host {
         let store = self.running.as_ref()?.store.lock();
         let store = store.unwrap_or_else(PoisonError::into_inner);
         Some((store.height(), store.tip()))
-    }
-}
-
-/// The payments that wait in a node, from which it rebuilds compact blocks.
-struct Waiting(Arc<Mutex<Mempool>>);
-
-impl compact::Pool for Waiting {
-    fn ids(&self) -> Vec<Hash32> {
-        let pool = self.0.lock().unwrap();
-        pool.arrivals(None).iter().map(|(_, p)| p.wtxid).collect()
-    }
-    fn get(&self, wtxid: &Hash32) -> Option<Arc<[u8]>> {
-        let pool = self.0.lock().unwrap();
-        let found = pool
-            .arrivals(None)
-            .into_iter()
-            .find(|(_, p)| p.wtxid == *wtxid);
-        found.map(|(_, p)| p.bytes.clone())
     }
 }

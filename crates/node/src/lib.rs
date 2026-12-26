@@ -28,5 +28,6 @@ pub mod p2p;
 pub mod pool;
 pub mod redb_index;
 pub mod rules;
+pub mod saved;
 pub mod spending;
 pub mod template;

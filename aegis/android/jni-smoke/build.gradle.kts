@@ -17,10 +17,29 @@ val nativeKt = tasks.register<Sync>("nativeKt") {
     into(layout.buildDirectory.dir("native"))
 }
 
+// The promise machine (promises/README.md) also runs the real Vault.kt. Only
+// the clock differs: it reads the machine's.
+val promisesKt = tasks.register<Sync>("promisesKt") {
+    from("../app/src/main/java/org/continuon/aegis") { include("Native.kt", "ElectrumLink.kt", "SealedFile.kt", "Aegis.kt", "ChainSync.kt", "Vault.kt") }
+    into(layout.buildDirectory.dir("promises"))
+    val clock = "System.currentTimeMillis()"
+    val mine = "promises.Clock.millis()"
+    filter { it.replace(clock, mine) }
+    doLast {
+        // A second place that reads the clock needs a look: is it the machine's too?
+        val n = destinationDir.walk().filter { it.isFile }.sumOf { it.readText().split(mine).size - 1 }
+        if (n != 1) throw GradleException("The app reads the clock in $n places, expected 1 (Aegis.now).")
+    }
+}
+
 sourceSets {
     main {
         kotlin.srcDir("src")
         kotlin.srcDir(nativeKt)
+    }
+    create("promises") {
+        kotlin.srcDir("promises")
+        kotlin.srcDir(promisesKt)
     }
 }
 
@@ -28,6 +47,7 @@ dependencies {
     // org.json as Android itself ships it (AOSP, Apache-2.0), from the
     // Robolectric build of the Android 15 framework; test-only, never shipped.
     implementation("org.robolectric:android-all:15-robolectric-12650502")
+    "promisesImplementation"("org.robolectric:android-all:15-robolectric-12650502")
 }
 
 application {
@@ -42,12 +62,22 @@ application {
     )
 }
 
+// Writes the class path, so that run.sh can start several machines at once.
+tasks.register("promisesPath") {
+    val path = sourceSets["promises"].runtimeClasspath
+    val out = layout.buildDirectory.file("promises-path.txt")
+    dependsOn("promisesClasses")
+    inputs.files(path)
+    outputs.file(out)
+    doLast { out.get().asFile.writeText(path.asPath) }
+}
+
 // As the app's task: every component the smoke test compiles or runs with,
 // checked by run.sh with check_gradle_licences.py --shipped, so a build-tool
 // exception (such as the Kotlin compiler's LGPL trove4j) cannot become a
 // dependency here either.
 tasks.register("shippedComponents") {
-    val classpaths = listOf("compileClasspath", "runtimeClasspath").map { configurations.named(it) }
+    val classpaths = listOf("compileClasspath", "runtimeClasspath", "promisesCompileClasspath", "promisesRuntimeClasspath").map { configurations.named(it) }
     val out = layout.buildDirectory.file("shipped-components.txt")
     outputs.file(out)
     // A licence gate input: always regenerate, never trust an old list.

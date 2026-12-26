@@ -4,9 +4,10 @@
 //!
 //! It opens connections, exchanges addresses, syncs headers and blocks, and serves and announces the
 //! chain that this node has validated. A temporary peer shows it whether the others hide blocks.
-//! It relays new blocks in compact form ([`super::compact`]). It does not relay transactions yet.
+//! It relays new blocks in compact form ([`super::compact`]), and transactions ([`super::relay`]).
 //!
-//! One thread gives the blocks to the store, in order, and rebuilds compact ones. The threads of the
+//! One thread gives the blocks to the store, in order, rebuilds compact ones, and checks
+//! transactions when it has no block to check. The threads of the
 //! connections only check that a full block belongs to its header, and put it on disk.
 //!
 //! Locks: the finder may be locked while the network locks its own state, as [`Finder::dial`] does.
@@ -15,6 +16,9 @@
 //! what is known of their blocks share one lock. It is never held together with the finder's, while a
 //! message is sent, or while a block is read, written or checked. The lock of the compact blocks comes
 //! after it.
+//!
+//! The lock of the relay of transactions comes before that of the mempool, and is not held together
+//! with any other. So nobody who holds the lock of the store or of the mempool may lock the relay.
 
 use super::blocks::{Action, BlockSync, Outcome, NEAR};
 use super::compact::{Partial, Partials, Pool, Recent, RecentBlocks, TxnAnswer};
@@ -23,26 +27,32 @@ use super::finder::{evict_inbound, Finder, Now};
 use super::headers::HeaderRules;
 use super::message::{
     AddrEntry, BlockTxn, CmpctBlock, GetBlock, GetBlockTxn, Headers, Kind, Message, NotFound,
+    WANTS_TRANSACTIONS,
 };
 use super::network::{Answer, Clock, Config, Handler, Hash, Network, Peer, Source, Verdict};
-use super::peers::{InboundPeer, PeerId};
+use super::peers::{InboundPeer, Outbound, PeerId};
+use super::relay;
 use super::served::{Charge, Served, RECENT_BLOCKS};
 use super::session::Received;
-use super::storage::{check_body, BlockAnswer, Body, Storage};
+use super::storage::{check_body, BlockAnswer, Body, Storage, Waiting};
 use super::sync::{HeaderSync, Out};
 use super::Violation;
 use crate::archive::MAX_BLOCK_BYTES;
 use crate::chain::Added;
 use crate::error::StoreError;
+use crate::mempool::Refused;
+use crate::pool::{self, Refusal};
 use core_types::block::read_block;
-use core_types::codec::{block_id, Block, BlockHeader, Reader, Wire, HEADER_BYTES};
+use core_types::codec::{
+    block_id, txid, wtxid, Block, BlockHeader, Reader, Transaction, Wire, HEADER_BYTES,
+};
 use core_types::Hash32;
 use std::collections::hash_map::RandomState;
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{BuildHasher, Hasher};
 use std::io;
 use std::net::{SocketAddr, TcpListener};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::thread::{self, JoinHandle};
 
@@ -80,6 +90,8 @@ enum Job {
     Add(Hash32, Body),
     /// Rebuild the compact block that this peer sent.
     Rebuild(PeerId, Hash32),
+    /// Check a transaction, if one waits.
+    Check,
     Stop,
 }
 
@@ -117,6 +129,10 @@ struct Joined<R: HeaderRules> {
     relay: Mutex<Relay>,
     random: RandomState,
     counter: AtomicU64,
+    /// The relay of transactions. `None` for a node that has no mempool or does not want any.
+    payments: Option<Mutex<relay::Relay>>,
+    /// Whether a [`Job::Check`] waits already. So a block never waits for more than two checks.
+    check_waits: AtomicBool,
     /// The last failure of this node's own disk.
     failure: Mutex<Option<String>>,
 }
@@ -143,6 +159,27 @@ impl Source for Charged {
 
     fn sent(&mut self, bytes: u64) {
         self.charge.sent = bytes;
+    }
+}
+
+/// The payload of a `tx`. The first copy that a peer gets is not counted.
+struct TxAnswer {
+    bytes: Arc<[u8]>,
+    charge: Option<Charge>,
+}
+
+impl Source for TxAnswer {
+    fn read_at(&mut self, offset: u64, part: &mut [u8]) -> io::Result<()> {
+        let offset = usize::try_from(offset).map_err(io::Error::other)?;
+        let wanted = self.bytes.get(offset..offset + part.len());
+        part.copy_from_slice(wanted.ok_or(io::ErrorKind::UnexpectedEof)?);
+        Ok(())
+    }
+
+    fn sent(&mut self, bytes: u64) {
+        if let Some(charge) = &mut self.charge {
+            charge.sent = bytes;
+        }
     }
 }
 
@@ -214,6 +251,8 @@ impl<R: HeaderRules> Service<R> {
     /// three places stay reserved for seeds, and it answers `getheaders` with nothing.
     ///
     /// Without `storage` it requests no blocks and has none to give.
+    /// [`Config::wants_transactions`] should be set only if `storage` has a mempool for them. Without
+    /// one, the node ignores what peers announce.
     pub fn start(
         config: Config,
         finder: Finder,
@@ -230,6 +269,19 @@ impl<R: HeaderRules> Service<R> {
         let mut served = Served::new(now.mono);
         served.set_recent(&headers.tree().last_active(RECENT_BLOCKS));
         let (jobs, todo) = mpsc::channel();
+        let relays = config.wants_transactions
+            && storage
+                .as_ref()
+                .is_some_and(|storage| storage.waiting.is_some());
+        let payments = relays.then(|| {
+            // Its key comes from the operating system.
+            let random = RandomState::new();
+            let mut seed = [0; 32];
+            for (n, part) in seed.chunks_exact_mut(8).enumerate() {
+                part.copy_from_slice(&random.hash_one(n).to_le_bytes());
+            }
+            Mutex::new(relay::Relay::new(hash, seed, now))
+        });
         let joined = Joined {
             network: OnceLock::new(),
             clock: clock.clone(),
@@ -247,6 +299,8 @@ impl<R: HeaderRules> Service<R> {
             relay: Mutex::default(),
             random: RandomState::new(),
             counter: AtomicU64::new(0),
+            payments,
+            check_waits: AtomicBool::new(false),
             failure: Mutex::new(None),
         };
         let network = Arc::new(Network::new(config, joined, hash, clock)?);
@@ -267,6 +321,7 @@ impl<R: HeaderRules> Service<R> {
                     match job {
                         Job::Add(id, body) => network.handler().add(&network, id, &body),
                         Job::Rebuild(peer, id) => network.handler().rebuild(&network, peer, id),
+                        Job::Check => network.handler().check_payment(),
                         Job::Stop => return,
                     }
                 }
@@ -327,6 +382,23 @@ impl<R: HeaderRules> Service<R> {
         joined.tip_changed();
         joined.go_on(&self.network);
         Ok(Some(outcome))
+    }
+
+    /// Checks a transaction of the node's own user, keeps it and announces it. One that waits already
+    /// counts as refused with [`Refusal::Known`], and the node announces it again from time to time
+    /// anyway. `None` if this node relays no transactions.
+    pub fn add_payment(&self, tx: &Transaction) -> Result<Option<Result<(), Refused>>, StoreError> {
+        let joined = self.network.handler();
+        let Some((waiting, payments)) = joined.payments() else {
+            return Ok(None);
+        };
+        let added = waiting.add(tx, joined.now().unix)?;
+        if added.is_ok() {
+            let id = txid(&joined.hash, tx.base());
+            lock(payments).accepted(&wtxid(&joined.hash, tx), &id);
+        }
+        joined.send_check();
+        Ok(Some(added))
     }
 
     /// The last failure of this node's own disk, for the operator. The node tries again by itself.
@@ -408,6 +480,115 @@ impl<R: HeaderRules> Joined<R> {
         }
     }
 
+    // ------------------------------------------------------------ transactions
+
+    fn payments(&self) -> Option<(&dyn Waiting, &Mutex<relay::Relay>)> {
+        let waiting = self.storage.as_ref()?.waiting.as_deref()?;
+        Some((waiting, self.payments.as_ref()?))
+    }
+
+    /// Lets `work` change the relay of transactions, and does what it then asks for.
+    fn with_relay(&self, work: impl FnOnce(&mut relay::Relay, &pool::Pool, Now)) {
+        let Some((waiting, payments)) = self.payments() else {
+            return;
+        };
+        let now = self.now();
+        let actions = {
+            let relay = &mut *lock(payments);
+            let mut work = Some(work);
+            waiting.read(&mut |pool| {
+                if let Some(work) = work.take() {
+                    work(relay, pool, now);
+                }
+            });
+            relay.take_out()
+        };
+        let Some(network) = self.network() else {
+            return;
+        };
+        let mut unsent = Vec::new();
+        for action in actions {
+            match action {
+                relay::Action::Send(peer, message) => {
+                    if network.send(peer, &message).is_err() {
+                        unsent.push((peer, message));
+                    }
+                }
+                relay::Action::Disconnect(peer) => network.disconnect(peer),
+                relay::Action::WasUseful(peer) => network.was_useful(peer, false),
+            }
+        }
+        if !unsent.is_empty() {
+            let relay = &mut *lock(payments);
+            for (peer, message) in &unsent {
+                relay.unsent(*peer, message, now);
+            }
+        }
+    }
+
+    /// Has a transaction checked once the blocks before it are done.
+    fn send_check(&self) {
+        if let Some(jobs) = self.jobs.as_ref().filter(|_| self.payments.is_some()) {
+            if !self.check_waits.swap(true, Ordering::SeqCst) {
+                let _ = jobs.send(Job::Check);
+            }
+        }
+    }
+
+    /// Checks the next transaction. Runs on the thread that gives blocks to the store.
+    fn check_payment(&self) {
+        // Whatever arrives from now on needs another one.
+        self.check_waits.store(false, Ordering::SeqCst);
+        let Some((waiting, payments)) = self.payments() else {
+            return;
+        };
+        let Some(check) = lock(payments).next_check(self.now()) else {
+            return;
+        };
+        let tx = Transaction::decode(&check.bytes);
+        let (outcome, signatures) = match tx.map(|tx| (waiting.add(&tx, self.now().unix), tx)) {
+            Ok((Ok(added), tx)) => {
+                let outcome = match added {
+                    Ok(()) => relay::Outcome::Added,
+                    // The newest block may contain most of what it is connected to.
+                    Err(
+                        Refused::Unknown
+                        | Refused::Early
+                        | Refused::Unwanted(Refusal::ClusterFull | Refusal::ChildTooHeavy),
+                    ) => relay::Outcome::Later,
+                    Err(Refused::Signature) => relay::Outcome::Broken,
+                    Err(_) => relay::Outcome::Refused,
+                };
+                let is_verified = matches!(outcome, relay::Outcome::Added | relay::Outcome::Broken);
+                let signatures = tx.witness().as_slice().len();
+                (outcome, if is_verified { signatures } else { 0 })
+            }
+            Ok((Err(e), _)) => {
+                self.failed(&e);
+                (relay::Outcome::Failed, 0)
+            }
+            // It was encoded here.
+            Err(_) => (relay::Outcome::Failed, 0),
+        };
+        self.with_relay(|relay, pool, now| relay.checked(check, outcome, signatures, pool, now));
+        self.send_check();
+    }
+
+    /// The mempool catches up with a new tip.
+    fn follow(&self) {
+        let Some((waiting, _)) = self.payments() else {
+            return;
+        };
+        match waiting.follow(self.now().unix) {
+            Ok(mined) => {
+                self.with_relay(|relay, _, now| relay.new_tip(&mined, now));
+                self.send_check();
+            }
+            // It catches up at the next call.
+            Err(e) => self.failed(&e),
+        }
+    }
+
     // ------------------------------------------------------------ blocks
 
     /// Lets block sync take its next steps. Called after everything that may allow one.
@@ -469,7 +650,10 @@ impl<R: HeaderRules> Joined<R> {
                     storage.bodies.remove(&body);
                 }
             }
-            Action::AtTip(at_tip) => network.set_at_tip(at_tip),
+            Action::AtTip(at_tip) => {
+                network.set_at_tip(at_tip);
+                self.with_relay(|relay, pool, now| relay.set_ready(at_tip, pool, now));
+            }
             Action::MayEndFirstSync => self.end_first_sync(network),
         }
     }
@@ -843,6 +1027,35 @@ impl<R: HeaderRules> Joined<R> {
         };
         self.height.store(height, Ordering::SeqCst);
         self.finder().new_block(timestamp, self.now());
+        self.follow();
+    }
+
+    /// A transaction that was announced to this peer and still waits.
+    fn payment_answer(&self, peer: PeerId, id: &Hash32) -> Answer {
+        let Some((waiting, payments)) = self.payments() else {
+            return Answer::Missing;
+        };
+        let Some(is_first) = lock(payments).serve(peer, id) else {
+            return Answer::Missing;
+        };
+        let mut bytes = None;
+        waiting.read(&mut |pool| bytes = pool.by_wtxid(id).map(|tx| tx.bytes.clone()));
+        let Some(bytes) = bytes else {
+            return Answer::Missing;
+        };
+        let length = bytes.len() as u32;
+        let charge = match is_first {
+            true => None,
+            false => match self.charge(peer, length.into(), None) {
+                None => return Answer::Enough,
+                charge => charge,
+            },
+        };
+        Answer::Stored {
+            kind: Kind::Tx,
+            length,
+            source: Box::new(TxAnswer { bytes, charge }),
+        }
     }
 
     /// The answer to a request for a block. A node gives only blocks of its validated chain.
@@ -888,6 +1101,7 @@ impl<R: HeaderRules> Joined<R> {
         let result = self.finder().checked(check, arrived, self.now());
         if let Some(peer) = result.keep {
             network.keep(peer);
+            self.with_relay(|relay, pool, now| relay.keep(peer, pool, now));
             let _ = network.send(peer, &Message::GetAddr);
             let out = self.chains().headers.keep(peer, self.now());
             self.send(network, out);
@@ -922,6 +1136,17 @@ impl<R: HeaderRules> Handler for Joined<R> {
             }
             chains.headers.connected(peer.id, kind, ip, self.now())
         };
+        let has_all = kind != Some(Outbound::BlockOnly);
+        let new = relay::NewPeer {
+            id: peer.id,
+            outbound: kind.is_some(),
+            ip,
+            takes: has_all && peer.hello.flags & WANTS_TRANSACTIONS != 0,
+            gives: has_all,
+            is_temporary: kind == Some(Outbound::Temporary),
+            budgets: peer.budgets.clone(),
+        };
+        self.with_relay(|relay, _, now| relay.connected(new, now));
         if let Some(network) = self.network() {
             if ask {
                 let _ = network.send(peer.id, &Message::GetAddr);
@@ -981,7 +1206,24 @@ impl<R: HeaderRules> Handler for Joined<R> {
                 }
                 return Verdict::Keep;
             }
-            // The node asks for nothing else yet, so this was unasked and has been charged.
+            Message::TxInv(ids) => {
+                self.with_relay(|relay, pool, now| relay.announced(peer, &ids, pool, now));
+                return Verdict::Keep;
+            }
+            Message::Tx(tx) => {
+                self.with_relay(|relay, pool, now| relay.arrived(peer, &tx, pool, now));
+                self.send_check();
+                return Verdict::Keep;
+            }
+            Message::NotFound(NotFound::Transactions(ids)) => {
+                self.with_relay(|relay, pool, now| relay.not_found(peer, &ids, pool, now));
+                return Verdict::Keep;
+            }
+            Message::FeeFilter(rate) => {
+                self.with_relay(|relay, _, _| relay.filter(peer, rate));
+                return Verdict::Keep;
+            }
+            // Requests and the like do not come here.
             _ => return Verdict::Keep,
         };
         let last = headers.headers.last().map(|h| block_id(&self.hash, h));
@@ -1059,6 +1301,7 @@ impl<R: HeaderRules> Handler for Joined<R> {
                 answer.unwrap_or(Answer::Missing)
             }
             Wanted::BlockTxn(request) => self.transactions_answer(peer, request),
+            Wanted::Tx(id) => self.payment_answer(peer, id),
             _ => Answer::Missing,
         }
     }
@@ -1066,6 +1309,7 @@ impl<R: HeaderRules> Handler for Joined<R> {
     fn closed(&self, peer: PeerId, why: &Closed) {
         lock(&self.served).closed(peer);
         lock(&self.relay).wants.remove(&peer);
+        self.with_relay(|relay, pool, now| relay.closed(peer, pool, now));
         let out = {
             let chains = &mut *self.chains();
             if let Some(blocks) = &mut chains.blocks {
@@ -1109,6 +1353,9 @@ impl<R: HeaderRules> Handler for Joined<R> {
         let out = self.chains().headers.tick(now);
         self.send(&network, out);
         self.go_on(&network);
+        self.with_relay(|relay, pool, now| relay.go_on(pool, now));
+        // One may have waited for a budget.
+        self.send_check();
         self.check(&network);
     }
 }
@@ -1119,7 +1366,7 @@ mod tests {
     use super::super::header_store::HeaderStore;
     use super::super::headers::{ChainEnd, HeaderTree};
     use super::super::message::GetHeaders;
-    use super::super::peers::{Group, Outbound};
+    use super::super::peers::Group;
     use super::super::served;
     use super::super::storage::{Blocks, Bodies};
     use super::*;
@@ -1202,8 +1449,28 @@ mod tests {
             relay: Mutex::default(),
             random: RandomState::new(),
             counter: AtomicU64::new(0),
+            payments: None,
+            check_waits: AtomicBool::new(false),
             failure: Mutex::new(None),
         })
+    }
+
+    /// A block waits for one check at most, however many transactions have come before it.
+    #[test]
+    fn a_block_does_not_wait_for_many_checks() {
+        let (jobs, todo) = mpsc::channel();
+        let mut joined = joined();
+        let inner = Arc::get_mut(&mut joined).unwrap();
+        inner.jobs = Some(jobs);
+        let new = relay::Relay::new(|_, _| [0; 32], [0; 32], inner.now());
+        inner.payments = Some(Mutex::new(new));
+        for _ in 0..3 {
+            for _ in 0..100 {
+                joined.send_check();
+            }
+            assert_eq!(todo.try_iter().count(), 1);
+            joined.check_payment();
+        }
     }
 
     /// The network calls these two while its table or the finder is locked, so one that waits for
@@ -1407,6 +1674,7 @@ mod tests {
             blocks: Arc::new(OneBlock(reads.clone())),
             bodies: Bodies::open(&dir).unwrap(),
             pool: None,
+            waiting: None,
         });
         std::fs::remove_dir(&dir).unwrap();
         (joined, reads)
@@ -1444,6 +1712,44 @@ mod tests {
         // The first copy of a recent block does not count.
         lock(&joined.served).set_recent(&[genesis]);
         assert!(gets(enough));
+    }
+
+    /// G25: nothing counts if the store lacks the block, or cannot read it before or while it is
+    /// sent.
+    #[test]
+    fn a_failed_read_does_not_count() {
+        type Size = fn() -> Result<Option<u32>, StoreError>;
+        struct Failing(Size);
+        impl Blocks for Failing {
+            fn add(&self, _: &Hash32, _: &[u8]) -> Result<Outcome, StoreError> {
+                Err(StoreError::NeedsReopen)
+            }
+            fn size(&self, _: &Hash32) -> Result<Option<u32>, StoreError> {
+                (self.0)()
+            }
+            fn read_part(&self, _: &Hash32, _: u64, _: &mut [u8]) -> Result<(), StoreError> {
+                Err(StoreError::NeedsReopen)
+            }
+        }
+        let sizes: [(&str, Size); 3] = [
+            ("lacks", || Ok(None)),
+            ("before", || Err(StoreError::NeedsReopen)),
+            ("while", || Ok(Some(200))),
+        ];
+        for (name, size) in sizes {
+            let mut joined = with_one_block(name);
+            joined.storage.as_mut().unwrap().blocks = Arc::new(Failing(size));
+            let genesis = joined.chains().headers.tree().genesis().id;
+            let id = PeerId(1);
+            lock(&joined.served).connected(id, Ipv4Addr::new(20, 0, 0, 1).into());
+            for _ in 0..3 {
+                drop(joined.answer(id, &Wanted::Block(genesis)));
+            }
+            let mut most = joined.charge(id, served::SHARED_FROM - 1, None).unwrap();
+            most.sent = served::SHARED_FROM - 1;
+            drop(most);
+            assert!(joined.charge(id, 1, None).is_some(), "{name}");
+        }
     }
 
     /// G25: a peer that has had enough gets no more blocks. Asking for anything else ends its

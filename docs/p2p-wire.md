@@ -326,12 +326,12 @@ These are not part of the protocol, and another node can do them differently.
 - **Blocks being checked.** While the node checks a block that has arrived and writes it to disk, it asks nobody else for it.
 - **Compact blocks.** The node pushes a block as soon as its body matches the header, if it is the next one after the validated chain. A peer that got it this way gets no announcement. The thread that gives blocks to the store also rebuilds compact ones, so that only one at a time takes the memory of a full block. The node asks for a compact block with form `1` only if it has a mempool, and only for the block after its validated chain. After a restart it has no recent blocks in memory. It then answers form `1` with the full `block`, and `getblocktxn` with `notfound`, until new blocks have come.
 - **Who pushes.** Each peer that delivers a new block goes to the front of the three. If none of them is outbound, an outbound one that has the validated tip joins them. A peer whose push was of no use, or that took more than 20 s, is not selected again for 10 minutes. The 20 s count from the push, also if the node has to request the full block, and also if another peer brings the block first. While the node is behind, it selects nobody. Without a mempool it selects nobody either, because three pushes would then bring nearly the whole block three times.
-- **G25.** A day is a fixed period of 24 h that starts with the node. The whole answer is counted before it is sent, so that many at once cannot exceed the limit. A block counts as 2 MiB, the longest one, until it is sent, so that the node reads nothing from its disk for a peer that may not have it. What was not sent in the end is given back. Otherwise peers could use up the limit for everybody by asking and leaving. `notfound` does not count, because C7 pays for it.
+- **G25.** A day is a fixed period of 24 h that starts with the node. The whole answer is counted before it is sent, so that many at once cannot exceed the limit. A block counts as 2 MiB, the longest one, until it is sent, so that the node reads no block from its disk for a peer that may not have it. What was not sent in the end is given back. Otherwise peers could use up the limit for everybody by asking and leaving. `notfound` does not count, because C7 pays for it.
 
 ## 9. Transactions
 
 - A node announces a transaction with `txinv`, by `wtxid`, after accepting it into its own [mempool](./mempool.md). It never announces one to a peer whose `flags` bit 0 is clear. A parent that is in no block yet MUST be announced before its child, and without the parent the child is not announced.
-- The receiver asks with `gettx`, from one peer at a time, and also asks another announcer after 60 s. It prefers outbound peers and otherwise picks at random, so that announcing first gives no control.
+- The receiver asks with `gettx`, from one peer at a time, and also asks another announcer after 60 s. It prefers outbound peers and otherwise picks at random, so that announcing first gives no control. If only inbound peers have announced a transaction, it waits 2 s for an outbound one.
 - The answer is one `tx` per ID, in order, or `notfound`. A node serves only transactions that it announced on that connection. Otherwise `gettx` would reveal what is in its mempool.
 - `feefilter` asks the peer not to announce transactions below a fee rate, counted over the weight of wave 2 §4.5. It is a request, and a transaction below it is no offence.
 
@@ -339,10 +339,10 @@ The receiver checks in this order, so that the expensive step comes last: size, 
 
 | Result | Action |
 | --- | --- |
-| Does not decode, or a key or signature is invalid | Disconnect |
-| Input unknown, or valid only in one of the two blocks after the next | Keep in the orphan pool within its limits |
-| Input already spent, below the fee floor, valid only later than that, or over a policy limit | Drop |
-| A verification budget is used up | Keep it waiting (G15), and request nothing more from this peer until it is checked |
+| Does not decode, or a signature is invalid | Disconnect |
+| Input unknown, valid only in one of the two blocks after the next, or too much connected to it for now | Keep in the orphan pool within its limits |
+| Input already spent, a wrong key, below the fee floor, valid only later than that, or over a policy limit | Drop. A wrong key costs the node one hash, and the sender the bytes (C21) |
+| A verification budget is used up | Keep it waiting (G15), and request nothing more from this peer until it is checked. A budget is used up when nothing is left in it, so one transaction can take it below zero |
 
 Two transactions can share a `txid` and differ in their signatures. The mempool holds one per `txid`, so a node must not treat a second `wtxid` as proof of misbehaviour.
 
@@ -352,7 +352,7 @@ Two transactions can share a `txid` and differ in their signatures. The mempool 
 
 **OPEN-8: saving announcement bandwidth.** Set reconciliation (Minisketch as in BIP 330, or rateless IBLT) sends less than announcing every ID to every peer. At about 1.94 transactions per second, full announcement costs about 62 bytes per second per link `[estimate]`, so version 1 announces every ID.
 
-**OPEN-9: hiding where a transaction came from.** Working default: announce to each peer after a random, exponentially distributed delay with a mean of 2 s for peers the node chose and 5 s for others. Dandelion-style routing hides more, but adds states and failure cases.
+**OPEN-9: hiding where a transaction came from.** Working default: announce to each peer after a random, exponentially distributed delay with a mean of 2 s for peers the node chose and 5 s for others. All inbound peers hear the same at the same moments. Every 10 minutes each peer hears again of the next 1,000 waiting transactions, whoever made them ([mempool](./mempool.md) section 7), so that a lost one is repaired without a sign of its maker. Otherwise somebody with many connections could take the earliest of many delays, which says more about when the node got the transaction. The order of the IDs in a `txinv` must not show the order of arrival either. Dandelion-style routing hides more, but adds states and failure cases.
 
 ## 10. Finding peers
 
@@ -410,7 +410,7 @@ An attacker who controls all of a node's connections can hide the real chain fro
 - **What the others see.** Nothing. If they noticed a check, they would pass the blocks on just in time. So after the first sync, nothing that arrives on a temporary connection may change what any other peer gets. This matters because anyone can put questions to the node, and can have an honest peer of the node send it something:
   - A node names its best header in the `getheaders` that follows an announcement with an unknown parent. So it checks the headers in the first answer of a temporary peer and keeps only their number and the work of that chain. It ignores what that peer announces and starts no sync with it.
   - A node passes addresses on, and an address that only the temporary peer can have sent would show the check. Someone who gives a seed made-up addresses would see one within seconds. So the node drops every `addr` from a temporary peer, and `last_seen` does not show when a check has ended.
-  - The node asks no other peer for a block that only a temporary one has shown. The same will hold for transactions.
+  - The node asks no other peer for a block that only a temporary one has shown. It requests no transaction from a temporary peer, and announces none to it. Otherwise it would pass on a payment that the hiding peers have kept from it, or a payment that they have made for this node alone would show up elsewhere.
   - In the other direction, the node does not announce its blocks to a temporary peer. A stranger could find a block there that hostile peers have made for this node alone.
 
   Once the peer is a full one, none of this applies, and the node asks it again like the others.
@@ -530,13 +530,13 @@ A limit shared by several peers can itself be a weapon, if hostile peers use it 
 | C12 | Full blocks requested and not yet received | 16 | Do not send |
 | C13 | Time for a set of outstanding requests | `deadline(sum of their maximum answers)` | Disconnect |
 | C14 | Transactions requested and not yet received | 16 | Do not send |
-| C15 | Announced transactions remembered but not yet requested | 2,000 | Ignore the extra IDs |
+| C15 | Announced transactions remembered but not yet requested | 1,000 | Forget the last ones of the oldest message, and ignore what is too much in one message |
 | C16 | Signatures verified for unconfirmed transactions from this peer | 64 burst, then 8 per second | Keep the transaction waiting, and request no more from this peer until it is checked |
-| C17 | IDs remembered as known to this peer | 4,096 | Forget the oldest |
+| C17 | IDs remembered as known to this peer | 2,048 | Forget the oldest |
 | C18 | Requests from this peer waiting for an answer | 40 | Stop reading until one is answered |
 | C19 | Answer bytes waiting to be sent | 256 KiB. Large answers are read from disk in parts | Stop producing until the peer reads |
 | C20 | Deferred future headers from this peer | 32 | Evict that peer's latest timestamp |
-| C21 | Bytes of `tx` answers that did not enter the mempool | 4 MiB burst, then 16 KiB per second | Request no transactions from this peer until the budget refills |
+| C21 | Bytes of `tx` answers that did not enter the mempool | 4 MiB burst, then 64 KiB per second | Request no transactions from this peer until the budget refills |
 | C22 | Header syncs with this peer that failed (section 7.1) | 1 per 10 min | Send it no `getheaders` until then |
 | C23 | Answer bytes sent to this peer | 32 MiB burst, then 2 MiB per second | Wait before sending more |
 | C24 | The node's own messages that wait to be sent: requests, announcements, pushes | 256 KiB, each frame counted with 64 bytes on top | Do not send |
@@ -565,17 +565,17 @@ C23 also acts on an honest peer that downloads from one node at more than 2 MiB 
 | G12 | Deferred future headers | 1,024 | Evict the latest timestamp |
 | G13 | How far ahead a deferred header may be | 7,200 s | Drop |
 | G14 | Invalid block IDs remembered | 4,096 | Forget the oldest |
-| G15 | Transactions waiting for checks | 16 MiB, of which 8 MiB only for outbound peers | Wait |
+| G15 | Transactions waiting for checks | 16 MiB, of which 8 MiB only for outbound peers. Each counts 1,024 bytes on top. A peer with 1 MiB waiting is asked for nothing more | Drop the last to arrive from the address, or outbound peer, with the most |
 | G16 | Signatures verified for unconfirmed transactions | 64 burst, then 64 per second, for inbound peers. The same again for outbound peers | Keep the transaction waiting |
-| G17 | Orphan transactions | 100 entries, 4 MiB, 5 min each | Drop the oldest |
-| G18 | Rejected `wtxid`s remembered, cleared when the best block changes | 16,384 | Forget the oldest |
+| G17 | Orphan transactions | 100 entries, 4 MiB, 5 min each | Drop the oldest from the address, or outbound peer, with the most: the most entries if there are too many, and otherwise the most bytes. If several have as many, the oldest of theirs. If the oldest of all went, one peer could push out everyone's |
+| G18 | Rejected `wtxid`s remembered, for one hour or until blocks leave the active chain | 16,384 | Forget the oldest |
 | G19 | Mempool | 256 MiB | Evict the lowest fee rate ([mempool](./mempool.md#5-when-it-is-full)) |
 | G20 | Address table | 81,920 entries and 16 MiB | Replace within the same slot, or drop the new one if the old one is still good (section 10.1) |
 | G21 | Stored headers that are on neither the best chain nor a sync in progress | 100,000 | Forget the branch with the least work |
 | G22 | All memory for peers, without the mempool and the header index | 384 MiB | Refuse new connections, then evict inbound peers |
 | G23 | Bytes of `tx` answers from inbound peers that did not enter the mempool | 16 MiB burst, then 256 KiB per second | Until the budget refills, request transactions only from outbound peers and from inbound address groups that used less than 1 MiB in the last hour |
 | G24 | Header syncs with inbound peers that failed | 6 per hour, of which at most 2 with one address group | Until then, no header sync with that group, or with any inbound peer once all 6 are used |
-| G25 | Answer bytes sent to inbound peers. Not counted: a block among the last 10, once per address, and a transaction announced on that connection, once | 256 GiB per 24 h. For one address group, 32 GiB once all groups together have used 128 GiB, and 1 GiB once they have used 256 GiB | That group gets `notfound` for blocks that count, and is disconnected if it asks for anything else that counts |
+| G25 | Answer bytes sent to inbound peers. Not counted: a block among the last 10, once per address, and a transaction announced on that connection, once, unless it was announced only because of its child or again with all that waits | 256 GiB per 24 h. For one address group, 32 GiB once all groups together have used 128 GiB, and 1 GiB once they have used 256 GiB | That group gets `notfound` for blocks that count, and is disconnected if it asks for anything else that counts |
 | G26 | Recent blocks kept in memory for compact relay | 10 blocks and 40 MiB | Drop the oldest, and answer `getblocktxn` for it with `notfound` |
 | G27 | Addresses remembered as passed on, for 20 h | 100,000, of which at most 1,000 in one address group | Forget the oldest, first within a group that is over its share |
 | G28 | Block bodies on disk that wait for their parent | 1,023 blocks and 2 GiB. They use no memory | Do not request more. G7 already implies it |
@@ -587,9 +587,9 @@ The parts of G5 keep peers from blocking each other. A slow peer can hold memory
 
 A new inbound peer needs a place in G1 only once its handshake is complete, so an unfinished connection never pushes out a peer. A connection that has lost its place still holds a socket until the node has stopped working for it, for example reading a block from disk. G31 bounds those too. The node MUST also stop reading data for a peer that has gone. Without both, a few addresses that connect, ask for a block and leave used up all file handles of a test node.
 
-**Implemented:** C1 to C14, C18 to C20, C22 to C24, G1 to G14, G20, G21 and G24 to G31, in [`crates/node/src/p2p`](../crates/node/src/p2p/mod.rs). The other rows belong to the relay of transactions. G22 is not checked yet, because most of what it adds up does not exist.
+**Implemented:** all rows of the tables but G22, in [`crates/node/src/p2p`](../crates/node/src/p2p/mod.rs). G22 is not checked yet, because most of what it adds up does not exist.
 
-G22 leaves room for the other memory rows at the same time. G4, G5, G8, G15, G17, G20 and G26 add up to 180 MiB. C15, C17 and C19 take about 54 MiB for 123 peers at 32 bytes per ID, C18 at most 39 MiB, if every request is a `getblocktxn` of full length, and C24 31 MiB. In our node G27 takes at most 22 MiB and G29 less than 15 MiB (`crates/node/tests/p2p_memory.rs`). Together that is 341 MiB, before container overhead `[computed]`. G22 was 320 MiB in earlier drafts, which left out C18, C24 and G29. The header index stays outside of G22: its cache of 32 MiB is there without peers too, and to evict peers would not make it smaller. The list that G21 makes for a moment comes on top (section 7.3).
+G22 leaves room for the other memory rows at the same time. G4, G5, G8, G15, G17, G20 and G26 add up to 180 MiB. C19 takes 31 MiB for 123 peers, C18 at most 39 MiB, if every request is a `getblocktxn` of full length, and C24 31 MiB. In our node G27 takes at most 22 MiB, G29 less than 15 MiB, and C15 and C17 with all that belongs to them less than 66 MiB (`crates/node/tests/p2p_memory.rs`). Together that is 384 MiB, before container overhead `[computed]`. G22 was 320 MiB in earlier drafts, which left out C18, C24 and G29. The header index stays outside of G22: its cache of 32 MiB is there without peers too, and to evict peers would not make it smaller. The list that G21 makes for a moment comes on top (section 7.3).
 
 G25 does not count the first copy of a recent block, because new blocks have to spread. Every further copy counts. To tell them apart, a node remembers up to 20,000 pairs of recent block and address, and counts everything once that table is full. An address group is a /16 for IPv4 and a /32 for IPv6, as in section 10.1. The value of G25, about 3 MiB per second on average, is the operator's to change.
 

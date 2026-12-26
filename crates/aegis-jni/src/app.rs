@@ -97,8 +97,10 @@ pub struct App {
     pub extras: Vec<Extra>,
     /// The last completed backup check of the enrolled account (§4.5).
     pub backup: Option<BackupRecord>,
-    /// Addresses, by script, whose public key is known to be public (§4.6),
+    /// Addresses, by script, whose public key is proven to be public (§4.6),
     /// oldest first and kept for good, also when another account is enrolled.
+    /// Receive, change and moves avoid them for good too, so nothing may enter
+    /// on a server's word alone: see [`keys_to_record`].
     /// Of the checks, only that of a move reads it.
     pub public_keys: Vec<Bytes>,
     /// The nonce of every signature that passed the check (§5.4 step 6),
@@ -820,7 +822,7 @@ impl App {
 
     /// Record the chain's spends of approved inputs (§5.5) before acting on
     /// approvals, so a payment replaced or mined on chain cannot be shown again.
-    /// Record the keys it shows to be public (§4.6) as well.
+    /// Record the keys it proves to be public (§4.6) as well.
     /// `later`: there is a new [`App::latest_seen`] to write as well.
     fn observe<S: Sink>(&mut self, sink: &mut S, chain: &ChainInput, now: u64, later: bool) -> Result<(), Value> {
         let n = self.network();

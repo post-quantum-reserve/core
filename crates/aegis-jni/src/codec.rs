@@ -796,16 +796,20 @@ pub fn ledger_backup(b: &[u8]) -> R<Option<BackupRecord>> {
 
 /// The ledger's list of addresses whose public key is known to be public
 /// (§4.6), oldest first. A ledger written before the list existed has no such
-/// field and reads as empty; the next sync fills it again.
+/// field and reads as empty; the next sync fills it again. The same goes for
+/// the older field `public_keys`, which is ignored and no longer written: a
+/// server could fill it with addresses that were never spent from, which took
+/// them out of use for good, and nothing in it tells the false ones from the
+/// true ones.
 pub fn ledger_public_keys(b: &[u8]) -> R<Vec<Bytes>> {
     let v: Value = serde_json::from_slice(b).map_err(|e| format!("ledger: {e}"))?;
     let o = obj(&v, "ledger")?;
-    if !o.contains_key("public_keys") {
+    if !o.contains_key("proven_keys") {
         return Ok(Vec::new());
     }
-    let keys = scripts_of(o, "public_keys")?;
+    let keys = scripts_of(o, "proven_keys")?;
     if keys.iter().collect::<std::collections::BTreeSet<_>>().len() != keys.len() {
-        return Err("duplicate public_keys script".into());
+        return Err("duplicate proven_keys script".into());
     }
     Ok(keys)
 }
@@ -868,7 +872,7 @@ pub fn ledger_encode(
         "given_out": given_out.iter().map(|s| hex(s)).collect::<Vec<_>>(),
         "extras": extras.iter().map(extra_json).collect::<Vec<_>>(),
         "backup": backup.map(backup_json),
-        "public_keys": public_keys.iter().map(|s| hex(s)).collect::<Vec<_>>(),
+        "proven_keys": public_keys.iter().map(|s| hex(s)).collect::<Vec<_>>(),
         "signed_nonces": signed_nonces.iter().map(|n| hex(&[n.nonce, n.digest].concat())).collect::<Vec<_>>(),
         "latest_seen": latest_seen,
     })
