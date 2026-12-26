@@ -295,17 +295,23 @@ pub(crate) struct TxRequest {
 pub(crate) fn tx_request(body: &[u8]) -> Result<TxRequest, BodyError> {
     let f = Fields::parse(body)?;
     let kind = need(1, f.int(1)?)?;
-    let details = Fields::parse(f.bytes(2)?.unwrap_or_default())?;
+    let raw_details = f.bytes(2)?.unwrap_or_default();
+    let details = Fields::parse(raw_details)?;
     let results = Fields::parse(f.bytes(3)?.unwrap_or_default())?;
     let (index, prev_txid) = (details.int(1)?, details.bytes(2)?);
-    // The one field each kind of request cannot do without.
+    // The one field each kind of request cannot do without, and what brief §4
+    // says it never has.
     match kind {
         0 | 1 => {
             need(1, index)?;
         }
         2 => {
             need(2, prev_txid)?;
+            if index.is_some() {
+                return Err(BodyError::Range(1));
+            }
         }
+        3 if !raw_details.is_empty() => return Err(BodyError::Range(2)),
         _ => {}
     }
     let signed = match (results.int(1)?, results.bytes(2)?) {

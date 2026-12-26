@@ -305,6 +305,15 @@ fn requests_outside_the_plan_are_refused() {
     assert_eq!(refused(&p, &request(1, None, Some(&id), &[])), missing(1));
     assert_eq!(refused(&p, &request(2, Some(0), None, &[])), missing(2));
     assert_eq!(refused(&p, &i(1, 0)), missing(1));
+    // Type 2 never has an index, and type 3 has no details at all (brief §4).
+    let outside = |f| Reason::Body(21, BodyError::Range(f));
+    assert_eq!(
+        refused(&p, &request(2, Some(0), Some(&id), &[])),
+        outside(1)
+    );
+    for (index, txid) in [(Some(0), None), (None, Some(&id[..]))] {
+        assert_eq!(refused(&p, &request(3, index, txid, &[])), outside(2));
+    }
     // Signature and index come together.
     assert_eq!(
         refused(&p, &request(0, Some(0), None, &i(1, 0))),
