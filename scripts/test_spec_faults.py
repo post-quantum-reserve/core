@@ -52,13 +52,14 @@ class SpecFaultTests(unittest.TestCase):
         stub = f"""#!{sys.executable}
 import sys
 text = open("Toy/ToySpec.lean").read()
+target = sys.argv[2] if len(sys.argv) > 2 else ""
 if sys.argv[1] == "exe":
     print("row 7" if "row := 7" in text else "row 8")
-elif sys.argv[2] == "Toy.ToySpec" and "broken" in text:
+elif target == "Toy.ToySpec" and "broken" in text:
     sys.exit("error: Toy/ToySpec.lean:1:0: unexpected token")
-elif sys.argv[2] == "Toy.ToyProofs" and "limit := 5" not in text:
+elif target == "Toy.ToyProofs" and "limit := 5" not in text:
     sys.exit("error: Toy/ToyProofs.lean:3:2: unsolved goals")
-elif sys.argv[2] == "Toy" and "other := 9" not in text:
+elif target == "Toy" and "other := 9" not in text:
     sys.exit("error: Toy/OtherProofs.lean:2:2: unsolved goals")
 """
         with tempfile.TemporaryDirectory() as tmp:
