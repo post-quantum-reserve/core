@@ -1,0 +1,24 @@
+[package]
+name = "mining-pool"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+description = "Mining pool prototype for Testnet v0 that never holds miners' coins (#95)"
+
+[[bin]]
+name = "pqr-pool"
+path = "src/main.rs"
+
+[dependencies]
+core-types = { path = "../core-types" }
+getrandom = "=0.4.4"
+node = { path = "../node" }
+node-rpc = { path = "../node-rpc" }
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = { version = "=1.0.157", features = ["raw_value"] }
+wallet = { path = "../wallet" }
+
+[dev-dependencies]
+devnet = { path = "../devnet" }
