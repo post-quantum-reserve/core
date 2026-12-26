@@ -31,7 +31,7 @@ use aegis_qr::descriptor::{kind_of, read_account, read_line, supported, Branches
 use aegis_qr::ur::UrEncoder;
 use aegis_qr::MAX_MESSAGE_LEN;
 use aegis_check::rules::{
-    input_funding, is_shared_change, script_kind, Account, Bytes, Chain, Decision, Finding, Intended, PerChain, Psbt, Rules, ScriptKind, Txid, DAY,
+    input_funding, is_shared_change, script_kind, Account, Bytes, Chain, Decision, Finding, FundingSource, Intended, PerChain, Psbt, Rules, ScriptKind, Txid, DAY,
 };
 use aegis_check::signed::{check_signed_with_history, unsigned_tx, Approved, SignedFinding, SignedNonce};
 use aegis_check::state::{
@@ -446,7 +446,7 @@ fn explain_shared_change(mut v: Value, ctx: &aegis_check::rules::Context, p: &Ps
     unused.chain.used.retain(|s| !taken(s));
     let own = summarize(&unused, p, n);
     v["shared_change"] = json!(true);
-    v["tampering"] = json!(own.findings.iter().any(Finding::is_tampering));
+    v["tampering"] = json!(fs.iter().any(|f| f.is_tampering() && !is_shared_change(ctx, p, f)));
     v["findings"] = core::iter::once(describe::CHANGE_USED_BY_ANOTHER.to_string())
         .chain(own.findings.iter().map(|f| describe::finding(f, n)))
         .collect();
@@ -486,6 +486,9 @@ fn summary_json(s: &Summary, relay_error: Option<String>) -> Value {
         "inputs": s.inputs.iter().map(|i| json!({
             "outpoint": format!("{}:{}", i.txid_display, i.outpoint.vout),
             "sats": i.sats,
+            // False: the wallet's claim, which no previous transaction backs
+            // (§5.1#2 allows that for Taproot inputs alone).
+            "verified": i.source == Some(FundingSource::Verified),
         })).collect::<Vec<_>>(),
         "fee": s.fee,
         "vsize": s.vsize,
