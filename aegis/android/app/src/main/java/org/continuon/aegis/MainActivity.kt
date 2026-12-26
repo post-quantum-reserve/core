@@ -653,11 +653,15 @@ class MainActivity : Activity() {
         val at = epoch
         // Not on the screen's own thread: the file may be large or far away.
         toast("Reading the file…")
+        val on = shown ?: this
+        val reading = on.note
         Thread {
             val got = runCatching { checkNotNull(contentResolver.openInputStream(uri)).use { PickedFile.read(it) } }
             val bytes = got.getOrNull()
             val psbt = if (code == REQ_OPEN_PSBT && bytes != null) PickedFile.psbt(bytes) else null
             mainExecutor.execute {
+                // It would cover the end of the payment's summary for seconds.
+                reading?.let { (on.window.decorView as ViewGroup).removeView(it) }
                 when {
                     // The owner has gone on to another screen meanwhile.
                     isDestroyed || epoch != at -> {}

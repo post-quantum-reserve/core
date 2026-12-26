@@ -295,8 +295,7 @@ pub(crate) struct TxRequest {
 pub(crate) fn tx_request(body: &[u8]) -> Result<TxRequest, BodyError> {
     let f = Fields::parse(body)?;
     let kind = need(1, f.int(1)?)?;
-    let raw_details = f.bytes(2)?.unwrap_or_default();
-    let details = Fields::parse(raw_details)?;
+    let details = Fields::parse(f.bytes(2)?.unwrap_or_default())?;
     let results = Fields::parse(f.bytes(3)?.unwrap_or_default())?;
     let (index, prev_txid) = (details.int(1)?, details.bytes(2)?);
     // The one field each kind of request cannot do without, and what brief §4
@@ -311,7 +310,8 @@ pub(crate) fn tx_request(body: &[u8]) -> Result<TxRequest, BodyError> {
                 return Err(BodyError::Range(1));
             }
         }
-        3 if !raw_details.is_empty() => return Err(BodyError::Range(2)),
+        // A field that the brief does not list is skipped: newer firmware adds some.
+        3 if index.is_some() || prev_txid.is_some() => return Err(BodyError::Range(2)),
         _ => {}
     }
     let signed = match (results.int(1)?, results.bytes(2)?) {

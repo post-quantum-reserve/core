@@ -305,7 +305,7 @@ fn requests_outside_the_plan_are_refused() {
     assert_eq!(refused(&p, &request(1, None, Some(&id), &[])), missing(1));
     assert_eq!(refused(&p, &request(2, Some(0), None, &[])), missing(2));
     assert_eq!(refused(&p, &i(1, 0)), missing(1));
-    // Type 2 never has an index, and type 3 has no details at all (brief §4).
+    // Type 2 never has an index, and type 3 has neither (brief §4).
     let outside = |f| Reason::Body(21, BodyError::Range(f));
     assert_eq!(
         refused(&p, &request(2, Some(0), Some(&id), &[])),
@@ -314,6 +314,14 @@ fn requests_outside_the_plan_are_refused() {
     for (index, txid) in [(Some(0), None), (None, Some(&id[..]))] {
         assert_eq!(refused(&p, &request(3, index, txid, &[])), outside(2));
     }
+    // A field that the brief does not list is skipped there too: with one, the
+    // session ends for the same reason as without, that nothing is signed.
+    let reason = |body: &[u8]| {
+        let (mut s, _) = open_signing(&p);
+        ended(&give(&mut s, 21, body)).reason.clone()
+    };
+    let newer = [i(1, 3), b(2, &i(9, 1))].concat();
+    assert_eq!(reason(&newer), reason(&request(3, None, None, &[])));
     // Signature and index come together.
     assert_eq!(
         refused(&p, &request(0, Some(0), None, &i(1, 0))),
