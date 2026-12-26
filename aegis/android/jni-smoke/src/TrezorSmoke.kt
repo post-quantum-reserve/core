@@ -61,7 +61,7 @@ fun trezorSmoke() {
     s.run.screensMatched(false) // too late to matter
     st = s.until(Phase.ENROLLED)
     check(st.enrolled!!.getString("path") == "m/84'/1'/0'" && s.device.got == listOf(0, 11, 29, 29, 27), "enrolled")
-    val h = Native.appOpen(null, null)
+    val h = Native.appOpen(null, null, 1_000)
     val save = { sink: Mem -> JSONObject(s.run.save { Native.trezorSave(it, h, sink, 1_800_000_000) }!!) }
     check(save(Mem(false)).getString("result") == "error", "not stored without the owner's unlock")
     check(save(Mem(true)).getString("result") == "ok", "stored after it")
@@ -146,13 +146,14 @@ fun trezorSmoke() {
 private fun signing() {
     val fx = JSONObject(java.io.File(System.getProperty("aegis.trezor")).readText())
     val (chain, txid, now) = Triple(fx.getJSONObject("chain").toString(), fx.getString("txid"), fx.getLong("now"))
-    val h = Native.appOpen(null, null)
-    // The payee was added ten days ago, by both clocks.
+    val h = Native.appOpen(null, null, 1_000)
+    // The payee was added ten days ago.
     val added = now - 10 * 86_400
     val then = fx.getJSONObject("chain").let { JSONObject(it.toString()).put("mtp", added).put("synced_at", added).toString() }
     fun ok(r: String, what: String, want: String = "ok") = check(JSONObject(r).getString("result") == want, "$what: $r".take(200))
     ok(Native.appEnroll(h, Mem(true), fx.getString("descriptor"), "regtest", now - 40 * 86_400), "enroll")
     ok(Native.appAddPayee(h, Mem(true), "Alice", fx.getString("payee"), "scanned", 86_400, added, then), "payee")
+    check(Native.appTick(h, 1_000 + 10 * 86_400), "and by the phone's running time")
 
     fun start(device: SoftTrezor): Pair<TrezorRun, SoftTrezor> =
         TrezorRun(device, 300) { Native.trezorSign(it, h, Mem(false), txid, chain, now) }.also { it.start {} } to device

@@ -1,9 +1,9 @@
 ---
 name: cross-model-review
-description: Use when performing an independent code, Lean 4 spec, RFC, or security review pass on a PR or draft RFC in post-quantum-reserve/core under AGENTS.md section 1.7 and REVIEW.md. Enforces clean-checkout isolation, SHA-pinned diffs, TEST-FIRST proof, and canonical Reviewer output.
+description: Use when performing an independent code, Lean 4 spec, RFC, or security review pass on a PR or draft RFC in continuon-org/core under AGENTS.md section 1.7 and REVIEW.md. Enforces clean-checkout isolation, SHA-pinned diffs, TEST-FIRST proof, and canonical Reviewer output.
 license: MIT OR Apache-2.0
 metadata:
-  repository: post-quantum-reserve/core
+  repository: continuon-org/core
   version: "1.0"
 ---
 

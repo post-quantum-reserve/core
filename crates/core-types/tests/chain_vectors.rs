@@ -2,9 +2,10 @@
 //! (`#114`, `vectors/chain_vectors.json` emitted from `ChainSpec.lean`).
 //!
 //! `block_work` and `chains` replay `core_types::chainwork`, and `pow` replays
-//! `core_types::block::pow_valid`. This crate has no fork-choice function: `crates/node` leaves the
-//! choice to its `ChainRules` interface, which only tests implement. So `forks` checks only that the
-//! order of `ChainWork` picks the chains Lean allows.
+//! `core_types::block::pow_valid`. `pow_chains` applies it to whole chains, where only genesis is
+//! exempt. This crate has no fork-choice function: `crates/node` leaves the choice to its
+//! `ChainRules` interface, which only tests implement. So `forks` checks only that the order of
+//! `ChainWork` picks the chains Lean allows.
 
 use core_types::asert::expand;
 use core_types::block::pow_valid;
@@ -283,6 +284,23 @@ fn lean_pow_vectors_match_rust() {
             row.get("valid").as_bool(),
             "pow row {idx}"
         );
+    }
+}
+
+#[test]
+fn lean_pow_chain_vectors_match_rust() {
+    let doc = document();
+    let rows = doc.get("pow_chains").as_arr();
+    assert_eq!(rows.len(), 5, "expected exactly 5 pow_chains rows");
+    for (idx, row) in rows.iter().enumerate() {
+        let n_bits = n_bits_list(row.get("n_bits"));
+        let digests = row.get("digests").as_arr();
+        assert_eq!(n_bits.len(), digests.len(), "pow_chains row {idx}");
+        let mut headers = n_bits.iter().zip(digests);
+        // Genesis must exist and is exempt; every later header must meet its own target.
+        let valid = headers.next().is_some()
+            && headers.all(|(&n, d)| pow_valid(&parse_digest(d.as_str()), n));
+        assert_eq!(valid, row.get("valid").as_bool(), "pow_chains row {idx}");
     }
 }
 

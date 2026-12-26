@@ -3,7 +3,7 @@ name: address-review-feedback
 description: Use when responding to PR review comments, requested changes, or multi-model findings before re-review. Verifies bug claims TEST-FIRST before editing, defers out-of-scope low nits, prevents unnecessary branch churn, and prepares clean reaffirmation diffs.
 license: MIT OR Apache-2.0
 metadata:
-  repository: post-quantum-reserve/core
+  repository: continuon-org/core
   version: "1.0"
 ---
 

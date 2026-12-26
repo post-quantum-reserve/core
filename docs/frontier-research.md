@@ -1,6 +1,6 @@
 # What could change PQR’s design decisions?
 
-Research notes, 12 December 2026 · [Baseline e64e8b9](https://github.com/post-quantum-reserve/core/tree/e64e8b9805d1382f37cc91be413afe77da046a07) · Pre-launch: no coin exists yet.
+Research notes, 12 December 2026 · [Baseline e64e8b9](https://github.com/continuon-org/core/tree/e64e8b9805d1382f37cc91be413afe77da046a07) · Pre-launch: no coin exists yet.
 
 Start with **what an heir can establish**. A missing authorization rule could matter before Mainnet freeze. Optional sync tooling and service economics can be studied independently. None of these studies changes the [Testnet v0 target](../rfcs/specs/wave2-tier1-consensus.md), adds a release gate or reopens the [closed comparisons](comparative-chain-canvass.md). The observations below are source readings and arithmetic. External implementations have not been independently reproduced here.
 
