@@ -11,7 +11,7 @@ use aegis_check::rules::{Chain, OutPoint, PerChain, TxOut};
 use aegis_check::state::Method;
 use aegis_check::tx::{self, Tx, TxIn};
 use aegis_jni::app::{address_script, parse_descriptor, parse_setting, App, Sink};
-use aegis_jni::codec::{config_decode, hex, ledger_decode, txid_display, unhex};
+use aegis_jni::codec::{config_decode, hex, ledger_decode, network_parse, txid_display, unhex};
 use aegis_check::address::Network;
 use serde_json::{json, Value};
 
@@ -484,6 +484,38 @@ fn descriptors() {
     assert_eq!(refusal("84h/0h/0h", tpub), "The extended key is for another network.");
     let deep = "zpub6t8YykaREUPj31TvWqNTp7oUvvo9xb1Rq7HMvQXvghRqbXsCjot11ipG2b7quAFMc94dqXmBXAJC7Pxnd2yciT7hLsiFZVrBrYKUDP8VDKU";
     assert_eq!(refusal("84h/0h/0h", deep), "The extended key is not the account key at that path.");
+}
+
+/// The cases of the shared reader (`aegis-qr/tests/descriptor.rs`), through the
+/// app's own enrollment (#686, F-13).
+#[test]
+fn enrollment_accepts_the_same_accounts_as_the_command_line() {
+    let v: Value = serde_json::from_str(include_str!("../../aegis-qr/tests/data/descriptors.json")).unwrap();
+    for c in v["cases"].as_array().unwrap() {
+        let n = network_parse(c["network"].as_str().unwrap()).unwrap();
+        let mut app = App::open(None, None).unwrap();
+        let r = app.enroll(&mut Mem::authed(), c["text"].as_str().unwrap(), n, NOW);
+        assert_eq!(r["result"] == "ok", c["accepted"].as_bool().unwrap(), "{}: {r}", c["name"]);
+        assert_eq!(app.enroll.is_some(), c["accepted"].as_bool().unwrap(), "{}", c["name"]);
+    }
+}
+
+/// An account that an earlier version of the app accepted still opens, with
+/// everything recorded for it.
+#[test]
+fn an_account_saved_by_an_earlier_version_still_opens() {
+    let (_, m) = enrolled();
+    let (c, _, l) = m.last();
+    let mut config: Value = serde_json::from_slice(c).unwrap();
+    for old in [
+        DESCRIPTOR.replace("/<0;1>/*", "/0/*"),
+        DESCRIPTOR.replace("73c5da0a", "00000000"),
+        DESCRIPTOR.replace("wpkh(", "tr(").replace("84h", "86h"),
+    ] {
+        config["enroll"]["descriptor"] = json!(old);
+        let app = App::open(Some(config.to_string().as_bytes()), Some(l)).unwrap();
+        assert_eq!(app.state.payees.len(), 1, "{old}");
+    }
 }
 
 #[test]

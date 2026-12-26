@@ -431,13 +431,7 @@ fn parse_account(network: Network, obj: &Value) -> Result<(Account, Option<Enrol
 
     if has_desc {
         let desc = req_str(obj, "descriptor")?;
-        let enrollment = parse_descriptor(desc)?;
-        if !xpub_matches_network(&enrollment.xpub, network) {
-            return Err(CliError::Config(format!(
-                "account descriptor xpub version does not match network '{}'",
-                network_name(network)
-            )));
-        }
+        let enrollment = parse_descriptor(desc, network)?;
         let account = enrollment.account(highest_used, window);
         return Ok((account, Some(enrollment)));
     }
@@ -506,13 +500,7 @@ fn parse_account(network: Network, obj: &Value) -> Result<(Account, Option<Enrol
                 network_name(network)
             )));
         }
-        let enrollment = parse_descriptor(&chosen.to_descriptor_string())?;
-        if !xpub_matches_network(&enrollment.xpub, network) {
-            return Err(CliError::Config(format!(
-                "account UR xpub version does not match network '{}'",
-                network_name(network)
-            )));
-        }
+        let enrollment = parse_descriptor(&chosen.to_descriptor_string(), network)?;
         let account = enrollment.account(highest_used, window);
         return Ok((account, Some(enrollment)));
     }

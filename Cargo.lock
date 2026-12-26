@@ -68,8 +68,10 @@ dependencies = [
 name = "aegis-qr"
 version = "0.1.0"
 dependencies = [
+ "aegis-check",
  "k256",
  "miniz_oxide",
+ "serde_json",
  "sha2 0.10.9",
 ]
 

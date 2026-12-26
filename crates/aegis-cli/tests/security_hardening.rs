@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use aegis_check::address::Network;
 use aegis_check::rules::Finding;
 use aegis_cli::codec::{base64_decode, format_display_txid, hex_encode, parse_descriptor};
 use aegis_cli::evidence::is_presign_tampering;
@@ -836,7 +837,7 @@ fn state_window_wider_than_context_derives_owner_keys_for_it() {
     // state payee holding it must be refused (§4.2, §5.3).
     let f = Fixture::new("state_window");
     let desc = f.ctx["account"]["descriptor"].as_str().expect("descriptor");
-    let enrollment = parse_descriptor(desc).expect("descriptor");
+    let enrollment = parse_descriptor(desc, Network::Regtest).expect("descriptor");
     let owner_30 = enrollment
         .derive(aegis_check::rules::Chain::External, 30)
         .expect("derive");
