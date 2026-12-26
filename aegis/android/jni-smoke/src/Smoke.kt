@@ -47,6 +47,7 @@ fun fileSmoke(psbt: ByteArray) {
     val magic = "70736274ff"
     val most = unhex(magic) + ByteArray(4 * 1024 * 1024 - 5)
     check(PickedFile.psbt(most).contentEquals(most) && PickedFile.psbt(most + 0) == null, "a binary PSBT of 4 MiB is the largest")
+    check(!PickedFile.tooLarge(most) && PickedFile.tooLarge(most + 0) && !PickedFile.tooLarge(ByteArray(most.size + 1)), "one byte more is too large, not another kind of file")
 }
 
 /** Each window needs guardWindow for itself, so the app makes one only in the
@@ -58,6 +59,15 @@ fun windowSmoke() {
     val windows = files.flatMap { f -> f.readLines().filter { makes.containsMatchIn(it) && !it.contains("GuardedDialog(this,") }.map { f to it.trim() } }
     check(windows.map { it.first.name }.sorted() == listOf("GuardedDialog.kt", "MainActivity.kt"), "windows: ${windows.map { it.second }}")
     for ((f, line) in windows) check(f.readText().contains(if (line.contains("AlertDialog")) "guardWindow(checkNotNull(window))" else "guardWindow(window)"), "${f.name} guards its window")
+    // What the guards do, and where the app must use them.
+    for ((name, parts) in mapOf(
+        "GuardedDialog.kt" to listOf("w.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)", "w.setHideOverlayWindows(true)", "= guard.pass(ev)"),
+        "MainActivity.kt" to listOf("= guard.pass(ev)", ".use { PickedFile.read(it) }"),
+        "SummaryView.kt" to listOf(".any { claimed(", "if (claimed(n)) \" (not checked)\""),
+    )) {
+        val text = files.single { it.name == name }.readText()
+        for (p in parts) check(text.contains(p), "$name has $p")
+    }
 }
 
 fun main() {

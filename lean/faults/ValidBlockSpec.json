@@ -1,0 +1,417 @@
+{
+ "spec": "lean/consensus-rules/ConsensusRules/ValidBlockSpec.lean",
+ "proofs": [
+  "ConsensusRules.ValidBlockProofs",
+  "ConsensusRules.ValidBlockNonvacuity"
+ ],
+ "vectors": {
+  "export-valid-block-vectors": "vectors/valid_block_vectors.json"
+ },
+ "faults": [
+  {
+   "name": "header no parent link",
+   "edits": [
+    [
+     "decide (h.prevHash = blockId net.env.hash parent) &&",
+     "true &&"
+    ]
+   ]
+  },
+  {
+   "name": "header links to genesis",
+   "edits": [
+    [
+     "decide (h.prevHash = blockId net.env.hash parent) &&",
+     "decide (h.prevHash = blockId net.env.hash genesis) &&"
+    ]
+   ]
+  },
+  {
+   "name": "header no timestamp rule",
+   "edits": [
+    [
+     "timestampValid (chain.map timestampOf) (timestampOf h) &&",
+     "true &&"
+    ]
+   ]
+  },
+  {
+   "name": "header timestamps skip genesis",
+   "edits": [
+    [
+     "timestampValid (chain.map timestampOf)",
+     "timestampValid (chain.tail.map timestampOf)"
+    ]
+   ]
+  },
+  {
+   "name": "header no n_bits rule",
+   "edits": [
+    [
+     "nBitsValid (nBitsOf genesis) (timestampOf genesis) (timestampOf parent) chain.length\n        (nBitsOf h) &&",
+     "true &&"
+    ]
+   ]
+  },
+  {
+   "name": "header anchor is the parent",
+   "edits": [
+    [
+     "nBitsValid (nBitsOf genesis) (timestampOf genesis)",
+     "nBitsValid (nBitsOf parent) (timestampOf genesis)"
+    ]
+   ]
+  },
+  {
+   "name": "header anchor time is the parent",
+   "edits": [
+    [
+     "(timestampOf genesis) (timestampOf parent) chain.length",
+     "(timestampOf parent) (timestampOf parent) chain.length"
+    ]
+   ]
+  },
+  {
+   "name": "header own time for n_bits",
+   "edits": [
+    [
+     "(timestampOf genesis) (timestampOf parent) chain.length",
+     "(timestampOf genesis) (timestampOf h) chain.length"
+    ]
+   ]
+  },
+  {
+   "name": "header height one more",
+   "edits": [
+    [
+     "(timestampOf parent) chain.length",
+     "(timestampOf parent) (chain.length + 1)"
+    ]
+   ]
+  },
+  {
+   "name": "header no proof of work",
+   "edits": [
+    [
+     " &&\n      powValid (powHash net.env.hash net.blake3 h).1 (nBitsOf h)",
+     ""
+    ]
+   ]
+  },
+  {
+   "name": "header work against the parent target",
+   "edits": [
+    [
+     "(powHash net.env.hash net.blake3 h).1 (nBitsOf h)",
+     "(powHash net.env.hash net.blake3 h).1 (nBitsOf parent)"
+    ]
+   ]
+  },
+  {
+   "name": "header work on the block id",
+   "edits": [
+    [
+     "(powHash net.env.hash net.blake3 h).1",
+     "(blockId net.env.hash h).1"
+    ]
+   ]
+  },
+  {
+   "name": "scheme names swapped",
+   "edits": [
+    [
+     "  | .sha2_128s => .slhDsaSha2_128s\n  | .shake_128s => .slhDsaShake_128s",
+     "  | .sha2_128s => .slhDsaShake_128s\n  | .shake_128s => .slhDsaSha2_128s"
+    ]
+   ]
+  },
+  {
+   "name": "measure drops the witness length",
+   "edits": [
+    [
+     "wireBytes := (transactionCodec.encode t).length",
+     "wireBytes := (transactionCodec.encode t).length - t.witness.1.length"
+    ]
+   ]
+  },
+  {
+   "name": "measure drops the schemes",
+   "edits": [
+    [
+     "schemes := t.witness.1.map fun w => weightScheme w.scheme",
+     "schemes := t.witness.1.tail.map fun w => weightScheme w.scheme"
+    ]
+   ]
+  },
+  {
+   "name": "measure counts burns",
+   "edits": [
+    [
+     "(outputsOf t.base).countP TxOut.isSpendable\n\n",
+     "(outputsOf t.base).length\n\n"
+    ]
+   ]
+  },
+  {
+   "name": "block no roots",
+   "edits": [
+    [
+     "b.rootsMatch net.env.hash &&\n        Weight",
+     "true &&\n        Weight"
+    ]
+   ]
+  },
+  {
+   "name": "block no weight",
+   "edits": [
+    [
+     " &&\n        Weight.weightValid net.extraSigWeight (b.txs.1.map txMeasure) then",
+     " then"
+    ]
+   ]
+  },
+  {
+   "name": "block weight skips the coinbase",
+   "edits": [
+    [
+     "(b.txs.1.map txMeasure) then",
+     "(b.txs.1.tail.map txMeasure) then"
+    ]
+   ]
+  },
+  {
+   "name": "block no header rules",
+   "edits": [
+    [
+     "if headerValid net st.headers b.header && b.rootsMatch",
+     "if b.rootsMatch"
+    ]
+   ]
+  },
+  {
+   "name": "block spends one height later",
+   "edits": [
+    [
+     "connectBlock net.env st.headers.length st.utxo b.txs.1 with",
+     "connectBlock net.env (st.headers.length + 1) st.utxo b.txs.1 with"
+    ]
+   ]
+  },
+  {
+   "name": "block keeps the old coins",
+   "edits": [
+    [
+     "| some u => some ⟨st.headers ++ [b.header], u⟩",
+     "| some _ => some ⟨st.headers ++ [b.header], st.utxo⟩"
+    ]
+   ]
+  },
+  {
+   "name": "block header put first",
+   "edits": [
+    [
+     "| some u => some ⟨st.headers ++ [b.header], u⟩",
+     "| some u => some ⟨b.header :: st.headers, u⟩"
+    ]
+   ]
+  },
+  {
+   "name": "genesis body any height",
+   "edits": [
+    [
+     "| .coinbase c => decide (c.blockHeight.1 = 0)",
+     "| .coinbase _ => true"
+    ]
+   ]
+  },
+  {
+   "name": "genesis body may be a spend",
+   "edits": [
+    [
+     "    | .spend _ => false\n  | _ => false",
+     "    | .spend _ => true\n  | _ => false"
+    ]
+   ]
+  },
+  {
+   "name": "genesis body any length",
+   "edits": [
+    [
+     "    | .spend _ => false\n  | _ => false",
+     "    | .spend _ => false\n  | _ => true"
+    ]
+   ]
+  },
+  {
+   "name": "genesis any nonce",
+   "edits": [
+    [
+     "decide (b.header.nonce = zeroHash) &&",
+     "true &&"
+    ]
+   ]
+  },
+  {
+   "name": "genesis any prev_hash",
+   "edits": [
+    [
+     "decide (b.header.prevHash = zeroHash) &&",
+     "true &&"
+    ]
+   ]
+  },
+  {
+   "name": "genesis any id",
+   "edits": [
+    [
+     "decide (blockId net.env.hash b.header = net.env.genesisId) &&",
+     "true &&"
+    ]
+   ]
+  },
+  {
+   "name": "genesis no roots",
+   "edits": [
+    [
+     "b.rootsMatch net.env.hash && genesisBody",
+     "genesisBody"
+    ]
+   ]
+  },
+  {
+   "name": "genesis no body rule",
+   "edits": [
+    [
+     "b.rootsMatch net.env.hash && genesisBody b.txs.1 then",
+     "b.rootsMatch net.env.hash then"
+    ]
+   ]
+  },
+  {
+   "name": "chain skips an invalid block",
+   "edits": [
+    [
+     "    | none => none\n    | some st' => validFrom net st' rest",
+     "    | none => validFrom net st rest\n    | some st' => validFrom net st' rest"
+    ]
+   ]
+  },
+  {
+   "name": "chain stops early",
+   "edits": [
+    [
+     "    | some st' => validFrom net st' rest",
+     "    | some st' => if rest.length = 1 then some st' else validFrom net st' rest"
+    ]
+   ]
+  },
+  {
+   "name": "chain only genesis checked",
+   "edits": [
+    [
+     "    | some st => validFrom net st rest",
+     "    | some st => validFrom net st (rest.take 0)"
+    ]
+   ]
+  },
+  {
+   "name": "fork choice on invalid chains",
+   "edits": [
+    [
+     "(known.filter fun d => (validChain net d).isSome) c",
+     "known c"
+    ]
+   ]
+  },
+  {
+   "name": "fork choice n_bits zero",
+   "edits": [
+    [
+     "  | some b => nBitsOf b.header\n",
+     "  | some b => 0 * nBitsOf b.header\n"
+    ]
+   ]
+  },
+  {
+   "name": "undo forgets the removed coins",
+   "edits": [
+    [
+     "removed := before.filter fun kv => decide (lookup after kv.1 ≠ lookup before kv.1)",
+     "removed := (before.filter fun kv => decide (lookup after kv.1 ≠ lookup before kv.1)).tail"
+    ]
+   ]
+  },
+  {
+   "name": "undo keeps the created coins",
+   "edits": [
+    [
+     "created := (after.map (·.1)).filter fun op => decide (lookup after op ≠ lookup before op)",
+     "created := ((after.map (·.1)).filter fun op => decide (lookup after op ≠ lookup before op)).tail"
+    ]
+   ]
+  },
+  {
+   "name": "undo restores nothing",
+   "edits": [
+    [
+     "removeSpent u d.created ++ d.removed",
+     "removeSpent u d.created"
+    ]
+   ]
+  },
+  {
+   "name": "undo removes nothing",
+   "edits": [
+    [
+     "removeSpent u d.created ++ d.removed",
+     "u ++ d.removed"
+    ]
+   ]
+  },
+  {
+   "name": "step record reversed",
+   "edits": [
+    [
+     "undoOf s.state.utxo st.utxo :: s.undo",
+     "undoOf st.utxo s.state.utxo :: s.undo"
+    ]
+   ]
+  },
+  {
+   "name": "step record at the end",
+   "edits": [
+    [
+     "undoOf s.state.utxo st.utxo :: s.undo",
+     "s.undo ++ [undoOf s.state.utxo st.utxo]"
+    ]
+   ]
+  },
+  {
+   "name": "disconnect keeps the header",
+   "edits": [
+    [
+     "⟨s.state.headers.dropLast, d.apply",
+     "⟨s.state.headers, d.apply"
+    ]
+   ]
+  },
+  {
+   "name": "disconnect keeps the block",
+   "edits": [
+    [
+     "⟨s.blocks.dropLast, ⟨",
+     "⟨s.blocks, ⟨"
+    ]
+   ]
+  },
+  {
+   "name": "disconnect keeps the record",
+   "edits": [
+    [
+     "d.apply s.state.utxo⟩, ds⟩",
+     "d.apply s.state.utxo⟩, d :: ds⟩"
+    ]
+   ]
+  }
+ ]
+}

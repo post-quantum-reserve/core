@@ -299,9 +299,10 @@ fn descriptor(e: &Enrollment) -> Option<String> {
 }
 
 /// How many pages an address takes on a Safe 3, if it says more than one. On a
-/// Safe 5 the same number counts another screen (brief §6). Only a hint.
+/// Safe 5 the same number counts another screen (brief §6). Only a
+/// hint, so a number that no address needs is left out, like a missing one.
 fn pages(m: Option<Model>, b: &ButtonRequest) -> Option<u32> {
-    b.pages.filter(|n| m == Some(Model::Safe3) && b.code == Some(10) && *n > 1)
+    b.pages.filter(|n| m == Some(Model::Safe3) && b.code == Some(10) && (2..10).contains(n))
 }
 
 fn model(m: Model) -> &'static str {
@@ -402,7 +403,7 @@ mod tests {
     fn only_a_safe_3_counts_pages() {
         let b = |code, pages| ButtonRequest { code: Some(code), pages, screen: String::new() };
         assert_eq!(pages(Some(Model::Safe3), &b(10, Some(2))), Some(2));
-        for n in [None, Some(0), Some(1)] {
+        for n in [None, Some(0), Some(1), Some(10), Some(u32::MAX)] {
             assert_eq!(pages(Some(Model::Safe3), &b(10, n)), None);
         }
         assert_eq!(pages(Some(Model::Safe3), &b(20, Some(2))), None);
