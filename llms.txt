@@ -8,6 +8,8 @@
 
 The [Testnet v0 target](./rfcs/specs/wave2-tier1-consensus.md) pays zero at genesis. Lean proofs cover its emission schedule as a model over natural numbers. Rust matches that model on 21 anchors and passes a division-free check at further heights, which is testing, not proof. A separate proof covers the Lean translation of that Rust file at every height (#541). No node enforces the schedule yet, and the Mainnet parameters are open. See the [evidence register in §8](./ARCHITECTURE.md) and [formalization inventory](./lean/formalization.yaml).
 
+To check one claim, such as the supply cap, run `python3 tools/claim-check/claim_check.py supply-cap` in a copy of this repository. It shows the rule, the Lean statement, the strength of the evidence, what is not proved, and commands that check it without this tool. It reads files and nothing else, and an unlisted claim gets "Not known". [How to use it and read an answer](./tools/claim-check/SKILL.md).
+
 ## Mandatory Reading Before Contributing
 - [Constitution](./CONSTITUTION.md): Non-negotiable values (strictly 0% premine / 100% pure PoW L1 emission, hard supply cap, permanent L1 ossification, quantum-safe cryptography, permissive licenses, Lean 4 formal verification).
 - [Architecture Baseline](./ARCHITECTURE.md): Testnet v0 Tier-1 consensus baseline (`SLH-DSA-128s`, linear Nakamoto PoW, `T = 120 s`, `W_MAX = B_MAX = 2 MiB`, ≈ 1.94–2.06 tx/s `[estimate]`; §8 formal admission required before live consensus wiring), adversary model (`A1`-`A5`), **rejected alternatives** (including no custom STARK VM at genesis), and Lean proof bar.
