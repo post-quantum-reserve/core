@@ -146,12 +146,63 @@ class TestSelfVerifyProtocol(unittest.TestCase):
         self.assertIn("lean/mersenne31", pkgs)
         self.assertIn("lean/domain-merkle", pkgs)
 
+    def run_g2_with_exports(self, root: Path, table: str) -> dict:
+        """G2 on a small tree, with a `lake` whose programs print "{}"."""
+        (root / "scripts").mkdir()
+        (root / "scripts" / "lean_check.py").write_text(table, encoding="utf-8")
+        (root / "lean" / "demo").mkdir(parents=True)
+        (root / "lean" / "demo" / "lakefile.lean").write_text("lean_exe axioms\n", encoding="utf-8")
+        (root / "vectors").mkdir()
+        for name in ("listed.json", "other.json"):
+            (root / "vectors" / name).write_text("{}", encoding="utf-8")
+
+        def run(cmd, cwd):
+            return subprocess.CompletedProcess(cmd, 0, "{}", "")
+
+        with mock.patch("shutil.which", return_value="lake"), mock.patch.object(
+            vp, "_run_cmd", side_effect=run
+        ):
+            return vp.verify_g2_lean(root)
+
+    def test_g2_compares_every_vector_file(self) -> None:
+        ran = []
+
+        def run(cmd, cwd):
+            ran.append((cwd.name, cmd[-1]))
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        with mock.patch("shutil.which", return_value="lake"), mock.patch.object(
+            vp, "_run_cmd", side_effect=run
+        ):
+            result = vp.verify_g2_lean(REPO_ROOT)
+        committed = {f"vectors/{f.name}" for f in (REPO_ROOT / "vectors").glob("*.json")}
+        self.assertEqual(set(result["vectors"]), committed)
+        self.assertEqual({v["status"] for v in result["vectors"].values()}, {"fail"})
+        self.assertIn(("wire-codec", "export-vectors"), ran)
+
+    def test_g2_fails_for_a_vector_file_that_no_program_prints(self) -> None:
+        both = 'VECTORS = {"demo": {"a": "listed.json", "b": "other.json"}}\n'
+        one = 'VECTORS = {"demo": {"a": "listed.json"}}\n'
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(self.run_g2_with_exports(Path(tmp), both)["status"], "pass")
+        with tempfile.TemporaryDirectory() as tmp:
+            result = self.run_g2_with_exports(Path(tmp), one)
+        self.assertEqual(result["status"], "fail")
+        self.assertEqual(result["vectors"]["vectors/listed.json"]["status"], "pass")
+        self.assertEqual(result["vectors"]["vectors/other.json"]["status"], "fail")
+
+    def test_g2_fails_when_the_list_of_programs_cannot_be_read(self) -> None:
+        for table in ("", "VECTORS = {}\n", "VECTORS = load()\n", "VECTORS = {\n", "VECTORS = [1]\n",
+                      'VECTORS = {"demo": {"a": 1}}\n', "VECTORS = {}\n" * 2):
+            with self.subTest(table=table), tempfile.TemporaryDirectory() as tmp:
+                self.assertEqual(self.run_g2_with_exports(Path(tmp), table)["status"], "fail")
+
     def test_domain_merkle_export_mismatch_fails_g2(self) -> None:
         target = "vectors/domain_merkle_vectors.json"
 
         def run(cmd, cwd):
             output = ""
-            exports = {(pkg, exe): vec for pkg, exe, vec in vp.VECTOR_EXPORTS}
+            exports = {(pkg, exe): vec for pkg, exe, vec in vp.read_vector_exports(REPO_ROOT)}
             path = exports.get((cwd.relative_to(REPO_ROOT).as_posix(), cmd[-1]))
             if path:
                 output = (REPO_ROOT / path).read_text(encoding="utf-8")

@@ -8,7 +8,7 @@ silent divergence in any one of them fails CI instead of reaching the wire:
 
 | Primitive | Oracle | Compared against |
 |---|---|---|
-| SHA3-256 | `libcrux-sha3` (formally verified) | RustCrypto `sha3` |
+| SHA3-256 | `libcrux-sha3` (its makers mark 0.0.13 "pre-verification") | RustCrypto `sha3` |
 | SHAKE256 (32-byte output) | `libcrux-sha3` | RustCrypto `shake` |
 | SHA-256 | `libcrux-sha2` | RustCrypto `sha2`, clean-room `pq_bench::sha256` |
 | BLAKE3 (`hash` mode, 32-byte output) | designers' `blake3` | `blake3_clean`, written in this crate from the paper |
