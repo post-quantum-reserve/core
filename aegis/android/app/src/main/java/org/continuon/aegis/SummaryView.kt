@@ -7,9 +7,6 @@ import org.json.JSONObject
 // The parts of the payment summary (phone-verifier.md §6) that the owner reads
 // both before Confirm and again before the release of a held payment (§5.6).
 
-/** An amount that only the wallet's own data states. */
-private fun claimed(input: JSONObject) = !input.isNull("sats") && !input.getBoolean("verified")
-
 /** The network, every output, the fee and the total. */
 internal fun Ui.paid(s: JSONObject) {
     val net = s.getString("network")
