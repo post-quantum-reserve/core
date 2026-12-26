@@ -30,6 +30,34 @@ jobs:
           fetch-depth: 2
           persist-credentials: false
 
+      # macOS and Windows take some names for the same file: names that differ only in case, a.rs. and a.rs, or
+      # the short name EMISSI~1.RS. Users there could then build another file than the one that is proved here,
+      # or one that nothing uses on Linux, such as Build.rs. This always runs and covers the whole repository,
+      # because crates/Core-Types/src/emission.rs can replace the file in crates/core-types too.
+      - name: Refuse names that are another file on macOS or Windows
+        id: names
+        run: |
+          set -euo pipefail
+          git ls-files -z > "$RUNNER_TEMP/names"
+          python3 -I - "$RUNNER_TEMP/names" <<'PY'
+          import re, sys
+          from pathlib import Path
+
+          # Cargo and Git look for these, so there they work in any spelling.
+          special = {".cargo", ".gitattributes", "build.rs", "rust-toolchain", "rust-toolchain.toml"}
+          seen = {}
+          for path in Path(sys.argv[1]).read_text("utf-8", "replace").split("\0")[:-1]:
+              for end in re.finditer(r"/|$", path):
+                  part = path[:end.start()]
+                  name = part.rpartition("/")[2]
+                  if not re.fullmatch(r"[\w.@+-]*[\w@+-]", name, re.ASCII):
+                      sys.exit(f"error: {part!r} has a character other than letters, digits and _ . @ + -, or a dot at the end")
+                  if name not in special and name.lower() in special:
+                      sys.exit(f"error: on macOS and Windows, {part} works like {name.lower()}")
+                  if (other := seen.setdefault(part.lower(), part)) != part:
+                      sys.exit(f"error: on macOS and Windows, {part} and {other} are the same")
+          PY
+
       - name: Skip when no input of the proofs changed
         id: inputs
         run: |

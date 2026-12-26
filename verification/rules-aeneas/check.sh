@@ -119,11 +119,13 @@ PY
 echo "=== Translating core-types ==="
 # Every function in the list of claims in Axioms.lean must be here. Charon follows calls, so everything
 # that these use is translated too. `--start-from` takes a method of a type by its path, as for `div_rem`.
-# The form `{core_types::u256::U256}::div_rem` fails. -Ztrace-macros prints the input and output of every macro
-# call, for the check below.
-(
-  cd "$here/../../crates/core-types"
-  CARGO_TARGET_DIR="$tmp/target" charon cargo --preset=aeneas --rustc-arg=-Ztrace-macros \
+# The form `{core_types::u256::U256}::div_rem` fails. -Ztrace-macros reports what every macro_rules!
+# macro reads and writes, for the check below. A profile in Cargo.toml can turn off the overflow checks, so
+# turn them on.
+translate() { # <target> <new folder>
+  mkdir "$2"
+  (cd "$here/../../crates/core-types" && CARGO_TARGET_DIR="$2/target" charon cargo --preset=aeneas \
+    --rustc-arg=-Ztrace-macros --rustc-arg=-Coverflow-checks=on \
     --start-from core_types::emission::scheduled_supply_after \
     --start-from core_types::emission::subsidy_at_height \
     --start-from core_types::merkle::domain_merkle_root \
@@ -131,23 +133,37 @@ echo "=== Translating core-types ==="
     --start-from core_types::u256::U256::div_rem \
     --start-from core_types::asert::compress \
     --start-from core_types::asert::expand \
-    --dest-file "$tmp/generated.llbc" -- --locked
-) 2>&1 | tee "$tmp/charon.log"
-# The source can also ask how it is compiled, so refuse that in every file that the compiler read.
-# debug_assert! is code that a release build leaves out. Another file, such as /proc/self/environ or
-# .git/HEAD, can tell the source the same. And a #[no_mangle] function named bcmp replaces the one
-# that compares arrays in the finished program, which no translation shows. The word cfg in #[cfg(test)] is
-# harmless in an attribute, but a macro could take it from there and write cfg!(panic = "abort").
+    --dest-file "$2/generated.llbc" -- --locked --target "$1" --message-format=json) > "$2/compiler.json" \
+    || { python3 -I -c 'import json, sys
+for line in sys.stdin: print((json.loads(line).get("message") or {}).get("rendered") or "")' < "$2/compiler.json"; exit 1; }
+}
+# The compiler works out array lengths, `const` blocks and more before Charon reads the code, so Charon shows
+# only the result for one system. So translate for the system of the released programs, and once more for one
+# that differs from it as much as possible, also in the size of usize.
+translate x86_64-unknown-linux-musl "$tmp/release"
+translate i686-pc-windows-gnu "$tmp/other"
+# These two agree on much that a third system answers in another way. So the source may not ask how or for
+# what it is compiled, in any file that the compiler read. Without a name from the standard library it can do
+# that only with the words below: the rest of what Rust always has in scope depends on the size of usize at
+# most. debug_assert! is code that a release build leaves out. Another file, such as /proc/self/environ or
+# .git/HEAD, can tell the source the same. And a #[no_mangle] function named bcmp replaces the one that
+# compares arrays in the finished program, which no translation shows. A macro can take a word from where it
+# is allowed and write cfg!(panic = "abort") with it, so no macro may read or write any of these.
 if [ -n "$(find "$here/../.." -name .lake -prune -o -name $'*\n*' -print -quit)" ]; then
   echo "error: a file name with a line break hides a file from this check" >&2
   exit 1
 fi
-python3 -I - "$here/../.." "$tmp/target" "$tmp/charon.log" <<'PY'
-import re, sys
+python3 -I - "$here/../.." "$tmp/release" <<'PY'
+import json, re, sys
 from pathlib import Path
 
-root, target, log = (Path(arg).resolve() for arg in sys.argv[1:])
-files = {name for deps in target.rglob("core_types-*.d")
+root, out = (Path(arg).resolve() for arg in sys.argv[1:])
+asks = re.compile(r"\b(?:std|core|alloc|extern|cfg\w*|env|option_env|file|include(?:_str|_bytes)?|stringify"
+                  r"|debug_assert\w*|(?:size|align)_of\w*|(?:to|from)_(?:ne_bytes|[bl]e)"
+                  r"|unsafe|no_mangle|export_name|link_section|(?:global_)?asm)\b")
+allowed = re.compile(r'#\[cfg\((?:test|kani)\)\]|\bcore-types\b|\bcore::(?:cmp::Ordering|sync::atomic)\b'
+                     r'|\binclude_str!\("\.\./\.\./\.\./vectors/\w+\.json"\)', re.ASCII)
+files = {name for deps in (out / "target").rglob("core_types-*.d")
          for name in re.findall(r"^(\S.*):$", deps.read_text(encoding="utf-8"), re.M)}
 if "crates/core-types/src/lib.rs" not in files:
     sys.exit("error: cannot tell which source files were translated")
@@ -155,21 +171,23 @@ for name in sorted(files):
     if (not re.fullmatch(r"crates/core-types/src/(\w+/)*\w+\.rs", name, re.ASCII)
             or (root / name).resolve() != root / name):
         sys.exit(f"error: core-types may not read {name}, which is not one of its source files")
-    text = re.sub(r"#\[cfg\((?:test|kani)\)\]", "", (root / name).read_text(encoding="utf-8"))
-    if found := re.search(r"\b(?:cfg\w*|env|option_env|debug_assert\w*|unsafe|no_mangle|export_name"
-                          r"|link_section|(?:global_)?asm)\b", text):
-        sys.exit(f"error: {name}: only #[cfg(test)] and #[cfg(kani)] are allowed here, because"
-                 f" {found[0]} can give users other code than the code that is proved")
-macros = log.read_text(encoding="utf-8")
-if "= note: expanding `" not in macros:
+    if found := asks.search(allowed.sub(" ", (root / name).read_text(encoding="utf-8"))):
+        sys.exit(f"error: {name}: {found[0]} can give users other code than the code that is proved. The rules may use"
+                 " this word, also in a comment, only as in #[cfg(test)], #[cfg(kani)], core::cmp::Ordering,"
+                 " core::sync::atomic or a test vector")
+messages = [json.loads(line).get("message") for line in (out / "compiler.json").read_text("utf-8").splitlines()]
+macros = [m["children"] for m in messages if m and m["message"] == "trace_macro"]
+if not macros:
     sys.exit("error: cannot tell what the macros of core-types do")
-if re.search(r"\bcfg", macros):
-    sys.exit("error: no macro of core-types may read or write cfg, because that can give users other code"
-             " than the code that is proved. The calls are listed above")
+for call in macros:
+    for step in call:
+        if found := asks.search(step["message"]):
+            sys.exit(f"error: {found[0]} in a macro of core-types can give users other code than the code that is"
+                     f" proved:\n{call[0]['message']}\n{step['message']}")
 PY
 # Aeneas writes what it finds in the Rust into the Lean file as it is. So `impl X<'/', '-'>` starts a comment
 # there, and a name such as λ is a keyword. The rules need neither.
-python3 -I - "$tmp/generated.llbc" <<'PY'
+python3 -I - "$tmp/release/generated.llbc" <<'PY'
 import json, re, sys
 from pathlib import Path
 
@@ -184,11 +202,17 @@ del llbc["translated"]["target_information"]  # the sizes of all types, used or 
 if '"Char"' in json.dumps(llbc):
     sys.exit("error: the translated Rust may not use a char")
 PY
-aeneas -emit-json -backend lean "$tmp/generated.llbc" -dest "$tmp/out"
+for folder in "$tmp/release" "$tmp/other"; do
+  aeneas -emit-json -backend lean "$folder/generated.llbc" -dest "$folder/out"
+done
+if ! diff -u "$tmp/release/out/Generated.lean" "$tmp/other/out/Generated.lean"; then
+  echo "error: the translated Rust gives other code on 32-bit Windows than in the released programs" >&2
+  exit 1
+fi
 # A function elsewhere in the Rust can have the same name in Lean as one of these, or even the same path,
 # if it is inside another function. So list the ones that Charon found by looking up the paths above, as the
 # compiler does for users. Axioms.lean then compares them with the claims.
-python3 -I - "$tmp/generated.llbc" "$tmp/out/translation.json" "$tmp/started" <<'PY'
+python3 -I - "$tmp/release/generated.llbc" "$tmp/release/out/translation.json" "$tmp/started" <<'PY'
 import json, sys
 from pathlib import Path
 
@@ -201,14 +225,14 @@ PY
 # Aeneas does not escape a double quote, so a string in the Rust could end early and go on as Lean code.
 # The rules need no strings. Names from the Rust can mislead Lean too, but they cannot run code, so
 # Axioms.lean checks them after the build.
-if grep '"' "$tmp/out/Generated.lean" | grep -vxE '@\[reducible, rust_trait_impl "[][A-Za-z0-9_:<>@, ]+"\]'; then
+if grep '"' "$tmp/release/out/Generated.lean" | grep -vxE '@\[reducible, rust_trait_impl "[][A-Za-z0-9_:<>@, ]+"\]'; then
   echo "error: the translated Rust may not use a string" >&2
   exit 1
 fi
 
 if $bless; then
-  cp "$tmp/out/Generated.lean" "$here/RulesAeneas/Generated.lean"
-elif ! diff -u "$here/RulesAeneas/Generated.lean" "$tmp/out/Generated.lean"; then
+  cp "$tmp/release/out/Generated.lean" "$here/RulesAeneas/Generated.lean"
+elif ! diff -u "$here/RulesAeneas/Generated.lean" "$tmp/release/out/Generated.lean"; then
   echo "error: Generated.lean is out of date. Run check.sh --bless and check the proofs." >&2
   exit 1
 fi

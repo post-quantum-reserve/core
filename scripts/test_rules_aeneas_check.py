@@ -31,7 +31,7 @@ LEAN_FOLDERS = [PACKAGE, "lean/CoreLemmas", "lean/domain-merkle", "lean/monetary
 CHARON = """#!/usr/bin/env bash
 set -e
 for arg; do [[ $arg != --rustc-arg=* ]] || flags+=("${arg#*=}"); done
-RUSTC_BOOTSTRAP=1 cargo rustc -q --lib --locked -- "${flags[@]}"
+RUSTC_BOOTSTRAP=1 cargo rustc -q --lib --locked --message-format=json -- "${flags[@]}"
 while [ "$1" != --dest-file ]; do shift; done
 echo "$LLBC" > "$2"
 """
@@ -211,7 +211,20 @@ class Check(unittest.TestCase):
                      'macro_rules! ask { (#[$c:ident(test)]) => { $c!(panic = "abort") } }\n'
                      'pub const P: bool = ask!(#[cfg(test)]);\n',
                      'macro_rules! ask { ($_:tt [$c:ident $__:tt]) => { $c!(windows) } }\n'
-                     'macro_rules! hide { () => { ask!(#[cfg(kani)]) } }\npub const P: bool = hide!();\n']:
+                     'macro_rules! hide { () => { ask!(#[cfg(kani)]) } }\npub const P: bool = hide!();\n',
+                     # The compiler works these out for one system, and Charon sees only the result.
+                     "pub const P: usize = const { size_of::<Vec<u8>>() };\n",
+                     "pub const P: bool = const { std::path::MAIN_SEPARATOR as u32 == 92 };\n",
+                     "extern crate std as s;\npub fn f(x: u64) -> u64 { x as s::ffi::c_long as u64 }\n",
+                     "extern crate proc_macro;\n",
+                     "pub const P: usize = [(); file!().len()].len();\n",
+                     "pub const P: usize = [(); stringify!(a  + b).len()].len();\n",
+                     "use file/**/as f;\npub const P: usize = [(); f!().len()].len();\n",
+                     'pub const P: usize = [(); include_bytes!("lib.rs").len()].len();\n',
+                     "pub const P: u8 = const { u16::to_ne_bytes(1)[0] };\n",
+                     # A macro takes a word from where it is allowed.
+                     "macro_rules! ask { ($c:ident::cmp::Ordering) => { $c::ffi::c_char::MIN == 0 } }\n"
+                     "pub const P: bool = ask!(core::cmp::Ordering);\n"]:
             self.refused(source, code, "can give users other code", append=True)
         # The finished program compares arrays with the function of this name, so all are equal then.
         lib = (REPO_ROOT / CRATE / "src/lib.rs").read_text(encoding="utf-8")
@@ -223,6 +236,33 @@ class Check(unittest.TestCase):
         for code in ['include!("../../../other.rs");\n', '#[path = "../../../other.rs"]\npub mod other;\n',
                      'pub const E: &[u8] = include_bytes!("/proc/self/environ");\n']:
             self.refused(source, code, "not one of its source files", append=True)
+
+    def test_the_first_translation_is_for_the_released_programs(self) -> None:
+        script = (REPO_ROOT / PACKAGE / "check.sh").read_text(encoding="utf-8")
+        target = re.search(r'^translate (\S+) "\$tmp/release"$', script, re.M)
+        assert target, "no translation for the released programs"
+        release = (REPO_ROOT / "scripts/release-toolchain.env").read_text(encoding="utf-8")
+        self.assertIn(f"\nRUST_TARGET={target[1]}\n", release)
+
+    @unittest.skipUnless(shutil.which("charon") and shutil.which("aeneas"), "needs Charon and Aeneas")
+    def test_the_real_translation_must_be_the_same_on_another_system(self) -> None:
+        for tool in "charon", "aeneas":
+            (self.tmp / "tools" / tool).unlink()
+        result = self.check()
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.log.unlink()
+        source = f"{CRATE}/src/emission.rs"
+        rust = (REPO_ROOT / source).read_text(encoding="utf-8")
+        period = "FRONTIER_PERIOD_BLOCKS: u64 = "
+        self.assertIn(f"{period}2_629_800;\n", rust)
+        # On a system where this is 2,629,800, the translation shows only that number.
+        for fault in ["(usize::BITS == 32) as u64", "(1u64 << 32) as usize as u64"]:
+            self.refused(source, rust.replace(f"{period}2_629_800;", f"{period}const {{ 2_629_800 + {fault} }};"),
+                         "gives other code on 32-bit Windows")
+        # Without its overflow checks, the translation would say that a sum may wrap around.
+        self.write("Cargo.toml", "\n[profile.dev]\noverflow-checks = false\n", append=True)
+        result = self.check()
+        self.assertEqual(result.returncode, 0, result.stdout)
 
     def test_a_proof_file_may_not_run_code(self) -> None:
         proofs = f"{PACKAGE}/RulesAeneas/Proofs.lean"

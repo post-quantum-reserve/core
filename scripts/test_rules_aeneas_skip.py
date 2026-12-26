@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Runs the skip step of rules-aeneas.yml in throwaway repos.
+"""Runs the first two steps of rules-aeneas.yml in throwaway repos.
 
-The job reports success when it skips, so a wrong skip would let an unproved change through.
+The job reports success when it skips, so a wrong skip would let an unproved change through. The step before
+it looks at the names of all files.
 """
 
 from __future__ import annotations
@@ -20,15 +21,15 @@ WORKFLOW = REPO_ROOT / ".github" / "workflows" / "rules-aeneas.yml"
 LAKEFILE = REPO_ROOT / "verification" / "rules-aeneas" / "lakefile.lean"
 
 
-def skip_script() -> str:
+def step_script(step: str) -> str:
     text = WORKFLOW.read_text(encoding="utf-8")
-    block = re.search(r"\n +id: inputs\n +run: \|\n(.*?)\n\n", text, re.S)
-    assert block, "skip step not found in rules-aeneas.yml"
+    block = re.search(rf"\n +id: {step}\n +run: \|\n(.*?)\n\n {{6}}(?=\S)", text, re.S)
+    assert block, f"step {step} not found in rules-aeneas.yml"
     return textwrap.dedent(block.group(1)) + "\n"
 
 
 @unittest.skipUnless(shutil.which("git") and shutil.which("bash"), "needs git and bash")
-class SkipStep(unittest.TestCase):
+class Steps(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.tmp)
@@ -39,6 +40,7 @@ class SkipStep(unittest.TestCase):
             "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
             "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid",
             "GIT_CONFIG_NOSYSTEM": "1", "GITHUB_OUTPUT": str(self.tmp / "output"),
+            "RUNNER_TEMP": str(self.tmp),
         }
         self.git("init", "-q", "-b", "main")
         self.commit("README.md", "base")
@@ -56,9 +58,37 @@ class SkipStep(unittest.TestCase):
     def proofs_run(self, event: str = "pull_request") -> bool:
         output = self.tmp / "output"
         output.write_text("", encoding="utf-8")
-        subprocess.run(["bash", "-c", skip_script()], cwd=self.repo, check=True,
+        subprocess.run(["bash", "-c", step_script("inputs")], cwd=self.repo, check=True,
                        env=dict(self.env, GITHUB_EVENT_NAME=event), capture_output=True)
         return {"changed=true\n": True, "changed=false\n": False}[output.read_text(encoding="utf-8")]
+
+    def test_no_name_is_another_file_on_macos_or_windows(self) -> None:
+        proved = "crates/core-types/src/emission.rs"
+        plain = [proved, "crates/core-types/.cargo/config.toml", "crates/core-types/build.rs", "docs/a+b@2x-1.md"]
+        for path in plain:
+            self.commit(path, "text")
+        for message, paths in {
+            "are the same": ["crates/core-types/src/EMISSION.rs", "crates/Core-Types/src/new.rs", "crates/core-types/SRC"],
+            # Windows drops a dot or space at the end. On macOS, the letter \u017f is an s.
+            "has a character other than": [
+                "crates/core-types/src/emission.rs.", "crates/core-types/src/emission.rs ",
+                "crates/core-types/src/EMISSI~1.RS", "crates/core-types/src/emission.rs::$DATA",
+                "crates\\core-types\\src\\emission.rs", "crates/core-types/src/emi\u017f\u017fion.rs"],
+            "works like": ["crates/node/Build.rs", ".CARGO/config.toml", "Rust-Toolchain.toml", "docs/.GitAttributes"],
+        }.items():
+            for path in paths:
+                with self.subTest(path=path):
+                    self.assertEqual(self.names_step(), "")
+                    self.commit(path, "text")
+                    self.assertIn(message, self.names_step(status=1))
+                    self.git("rm", "-q", "-r", "--", path)
+                    self.git("commit", "-q", "-m", "remove")
+
+    def names_step(self, status: int = 0) -> str:
+        result = subprocess.run(["bash", "-c", step_script("names")], cwd=self.repo, env=self.env, text=True,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        self.assertEqual(result.returncode, status, result.stdout)
+        return result.stdout
 
     def test_every_input_runs_the_proofs(self) -> None:
         # Every folder that the Lake package takes locked specs from must be an input.

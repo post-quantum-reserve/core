@@ -3,7 +3,7 @@
 //!
 //! Prototype until its `ARCHITECTURE.md` §8(a) admission PR registers the spec in
 //! `lean/consensus-registry.yaml`: no consensus code may call it before then. For every `u64`
-//! height, `verification/rules-aeneas` proves that the Lean translation of this file computes the
+//! height, `verification/rules-aeneas` proves that the Lean translation of this module computes the
 //! schedule. CI also compares the compiled code with it on `vectors/emission_vectors.json`.
 
 use crate::{Amount, BlockHeight};
