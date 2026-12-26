@@ -38,6 +38,7 @@ use aegis_check::state::{
     LOOSEN_DELAY,
 };
 use aegis_check::summary::{summarize, Role, Summary};
+use aegis_check::timer::Timer;
 use aegis_check::time::Clocks;
 use aegis_check::tx::{parse_tx, sha256d, Tx};
 use aegis_report::{build_psbt_report, build_signed_report, ChainTip, ReportError, ReportMeta, ReportScope};
@@ -750,7 +751,7 @@ impl App {
     /// Without it, as in tests of the clocks alone, no wait reads the timer.
     pub fn open_at(config: Option<&[u8]>, ledger: Option<&[u8]>, uptime: u64) -> R<App> {
         let mut app = App::open(config, ledger)?;
-        app.state.timer.get_or_insert_default().advance(uptime);
+        app.state.timer.get_or_insert_with(|| Timer::new(uptime)).advance(uptime);
         Ok(app)
     }
 

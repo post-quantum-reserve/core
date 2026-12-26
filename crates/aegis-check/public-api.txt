@@ -1290,6 +1290,7 @@ pub aegis_check::timer::Timer::payees: alloc::vec::Vec<(aegis_check::rules::Byte
 pub aegis_check::timer::Timer::uptime: u64
 impl aegis_check::timer::Timer
 pub fn aegis_check::timer::Timer::advance(&mut self, u64)
+pub fn aegis_check::timer::Timer::new(u64) -> aegis_check::timer::Timer
 impl core::clone::Clone for aegis_check::timer::Timer
 pub fn aegis_check::timer::Timer::clone(&self) -> Self
 impl core::cmp::Eq for aegis_check::timer::Timer

@@ -68,6 +68,16 @@ fn txids(s: &State) -> Vec<Txid> {
 }
 
 impl Timer {
+    /// The first timer of this phone, or of a ledger from before it was kept.
+    /// Nothing counts yet: the phone may have been on for weeks, and it is not
+    /// known when the records there are were made.
+    pub fn new(uptime: u64) -> Timer {
+        Timer {
+            uptime,
+            ..Timer::default()
+        }
+    }
+
     /// Count up to `uptime`, the seconds since the phone started. A reading
     /// below the last one means that the phone restarted in between, and then
     /// `uptime` is all that has surely passed. A restart that a higher reading
@@ -106,10 +116,11 @@ mod tests {
 
     #[test]
     fn restarts_and_lost_saves_only_lose_time() {
-        let mut t = Timer::default();
-        t.advance(5_000);
-        t.advance(5_060);
-        assert_eq!((t.count, t.uptime), (5_060, 5_060));
+        let mut t = Timer::new(4_000);
+        t.advance(4_000);
+        assert_eq!(t.count, 0);
+        t.advance(9_060);
+        assert_eq!((t.count, t.uptime), (5_060, 9_060));
         // Restarted, 100 seconds ago.
         t.advance(100);
         assert_eq!(t.count, 5_160);

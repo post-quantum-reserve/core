@@ -101,7 +101,7 @@ fun main() {
     check(JSONObject(Native.appRecoveryCard(h)).getString("card").contains("Master fingerprint: 73c5da0a"), "recovery card")
     // The running timer: a payee is cooling off, so its count is saved without an unlock.
     check(Native.appTick(h, 5_000) && !Native.appTick(h, -1) && !Native.appTick(0, 5_000), "the timer moves on")
-    check(JSONObject(Native.appSaveTimer(h, auth)).getBoolean("saved") && JSONObject(String(auth.last!!.third)).getJSONObject("timer").getLong("count") == 5_000L, "the timer is saved")
+    check(JSONObject(Native.appSaveTimer(h, auth)).getBoolean("saved") && JSONObject(String(auth.last!!.third)).getJSONObject("timer").getLong("count") == 4_000L, "the timer is saved")
     Native.appFree(h)
     val h2 = Native.appOpen(auth.last!!.first, auth.last!!.third, 5_000)
     check(h2 != 0L && JSONObject(Native.appView(h2, 1_800_000_000, 1_800_000_000)).getJSONArray("payees").length() == 1, "reopen from written bytes")

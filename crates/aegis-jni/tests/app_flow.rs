@@ -3599,7 +3599,8 @@ const BACK: u64 = NOW - 26 * 3600;
 /// [`enrolled`] as the app opens it, 40 days after the phone started.
 fn phone() -> (App, Mem) {
     let (_, mut m) = enrolled();
-    let mut app = started(&m, 40 * DAY);
+    let mut app = started(&m, 0);
+    app.tick(40 * DAY);
     assert_eq!(app.observe_chain(&mut m, &chain(BACK), BACK)["result"], "ok");
     (app, m)
 }
@@ -3795,9 +3796,12 @@ fn records_from_before_the_timer_wait_once_more() {
     let (mut app, mut m) = enrolled();
     let txid = waiting(&mut app, &mut m, NOW - 2 * DAY);
     assert_eq!(ledger_timer(&m.last().2).unwrap(), None);
-    let mut app = started(&m, 500);
+    // The phone has been on for weeks: none of that counts, however long ago it began.
+    let mut app = started(&m, 40 * DAY);
+    assert_eq!(app.view(NOW, NOW)["approvals"][0]["left"], DAY);
+    app.tick(41 * DAY - 1);
     assert_eq!(app.release(&mut m, &txid, &chain(NOW), NOW)["result"], "too_early");
-    app.tick(DAY);
+    app.tick(41 * DAY);
     assert_eq!(app.release(&mut m, &txid, &chain(NOW), NOW)["result"], "show");
 }
 
