@@ -34,8 +34,8 @@ use aegis_check::bip32::{Enrollment, Xpub};
 use aegis_check::psbt::{decode, DecodeResult};
 use aegis_check::relay::{write_psbt_v0, Field};
 use aegis_check::rules::{
-    Approval, CapKind, ChainState, Context, HoldRecord, Intended, OutPoint, Payee, PerChain, Psbt,
-    Rules, ScriptKind, TxOut, DAY,
+    Approval, CapKind, ChainState, Context, HoldRecord, Intended, OutPoint, Paid, Payee, PerChain,
+    Psbt, Rules, ScriptKind, TxOut, DAY,
 };
 use aegis_check::signed::{check_signed, Approved};
 use aegis_check::tx::{write_compact, write_var_bytes, Tx, TxIn};
@@ -346,8 +346,16 @@ fn default_report_leaks_no_keys_fingerprints_paths_or_payee_names_and_neither_le
             debit: 20_000,
             voided: false,
             paid: vec![
-                (PAYEE_PRIMARY.into(), 20_000),
-                (PAYEE_UNENROLLED_LABEL.into(), 5_000),
+                Paid {
+                    payee: PAYEE_PRIMARY.into(),
+                    script: payee_1_script.clone(),
+                    amount: 20_000,
+                },
+                Paid {
+                    payee: PAYEE_UNENROLLED_LABEL.into(),
+                    script: unhex("00141111111111111111111111111111111111111111"),
+                    amount: 5_000,
+                },
             ],
         }],
         chain: ChainState {

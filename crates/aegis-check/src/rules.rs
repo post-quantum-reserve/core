@@ -271,6 +271,16 @@ pub struct Payee {
     pub month_cap: Option<u64>,
 }
 
+/// One output an approval paid to a payee: the payee's name when the owner
+/// confirmed, the script and the amount in satoshis.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Paid {
+    pub payee: alloc::string::String,
+    /// Empty in a record written before scripts were kept.
+    pub script: Bytes,
+    pub amount: u64,
+}
+
 /// An earlier approval, counted in the rolling caps (§5.2).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Approval {
@@ -279,8 +289,8 @@ pub struct Approval {
     pub debit: u64,
     /// One of its inputs is confirmed spent by a different transaction.
     pub voided: bool,
-    /// Amounts paid to each payee, by payee name. Entries for the same name add up.
-    pub paid: Vec<(alloc::string::String, u64)>,
+    /// What it paid to payees, one entry for each such output.
+    pub paid: Vec<Paid>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -846,6 +856,8 @@ struct View<'a> {
     reserved_elsewhere: BTreeSet<&'a [u8]>,
     /// `payeeOf` as a map: each script's first payee entry, in book order.
     payee_by_script: BTreeMap<&'a [u8], &'a Payee>,
+    /// `onName` as a map: the names each script is enrolled under.
+    names_by_script: BTreeMap<&'a [u8], BTreeSet<&'a str>>,
     /// `paidTo` per name: the outputs whose script is on any entry with
     /// that name.
     paid: BTreeMap<&'a str, Amount>,
@@ -905,6 +917,7 @@ impl<'a> View<'a> {
             used,
             reserved_elsewhere,
             payee_by_script,
+            names_by_script,
             paid,
         }
     }
@@ -912,6 +925,13 @@ impl<'a> View<'a> {
     /// `payeeOf`, from the map.
     fn payee_of(&self, s: &[u8]) -> Option<&'a Payee> {
         self.payee_by_script.get(s).copied()
+    }
+
+    /// `onName`: `s` is on an entry with the payee's name.
+    fn on_name(&self, e: &Payee, s: &[u8]) -> bool {
+        self.names_by_script
+            .get(s)
+            .is_some_and(|names| names.contains(e.name.as_str()))
     }
 
     /// `paidTo`, from the per-name totals.
@@ -1383,13 +1403,17 @@ fn window_total(ctx: &Context, p: &Psbt, len: u64) -> Amount {
     counted(ctx, p, len).map(|h| h.debit as Amount).sum()
 }
 
-fn payee_window_total(ctx: &Context, p: &Psbt, e: &Payee, len: u64) -> Amount {
-    counted(ctx, p, len)
+/// Approved in the window to this payee: every earlier payment to one of its
+/// addresses, whatever the payee was called then, and every one made under its
+/// name, whatever the address was. So removing a payee and adding it again, with
+/// another name or another address, keeps what was approved.
+fn payee_window_total(v: &View, e: &Payee, len: u64) -> Amount {
+    counted(v.ctx, v.p, len)
         .map(|h| {
             h.paid
                 .iter()
-                .filter(|q| q.0 == e.name)
-                .map(|q| q.1 as Amount)
+                .filter(|q| q.payee == e.name || v.on_name(e, &q.script))
+                .map(|q| q.amount as Amount)
                 .sum::<Amount>()
         })
         .sum()
@@ -1503,15 +1527,15 @@ pub struct PayeeTotals {
 }
 
 fn view_payee_totals(v: &View) -> Vec<PayeeTotals> {
-    let (ctx, p) = (v.ctx, v.p);
-    ctx.payees
+    v.ctx
+        .payees
         .iter()
         .map(|e| {
             let payment = v.paid_to(e);
             PayeeTotals {
                 payment,
-                day: payee_window_total(ctx, p, e, DAY) + payment,
-                month: payee_window_total(ctx, p, e, 30 * DAY) + payment,
+                day: payee_window_total(v, e, DAY) + payment,
+                month: payee_window_total(v, e, 30 * DAY) + payment,
             }
         })
         .collect()
@@ -1774,8 +1798,8 @@ pub fn check(ctx: &Context, p: &Psbt) -> Decision {
 
 // ---------------------------------------------------------------- Approval tally (not in Lean)
 
-/// What an approval records (§5.2, §5.3): the wallet-wide debit, the amount
-/// paid to each payee, and the change and self scripts to reserve. This is not
+/// What an approval records (§5.2, §5.3): the wallet-wide debit, what it pays
+/// to payees, and the change and self scripts to reserve. This is not
 /// part of the Lean `check`; it reads the same classification and sums the
 /// rules use, so the state layer ([`crate::state`]) never classifies outputs
 /// itself.
@@ -1784,8 +1808,8 @@ pub struct Tally {
     /// Verified inputs minus change and self outputs: payee outputs plus fee.
     /// Zero for an owner-only transfer, which the debit caps exempt.
     pub debit: u64,
-    /// Amount paid to each payee in this transaction, by name, nonzero only.
-    pub paid: Vec<(alloc::string::String, u64)>,
+    /// Every output that pays a payee, in order (`payeeOutputs`).
+    pub paid: Vec<Paid>,
     /// Scripts of the change and self outputs.
     pub owner_scripts: Vec<Bytes>,
 }
@@ -1805,18 +1829,17 @@ pub fn tally(ctx: &Context, p: &Psbt) -> Option<Tally> {
     } else {
         u64::try_from(in_sum - owner_return(&v)).ok()?
     };
-    let mut paid = Vec::new();
-    // Amounts are keyed by name: an entry whose name is already counted adds
-    // nothing, since the per-name total covers every entry with that name.
-    for e in &ctx.payees {
-        if paid.iter().any(|(n, _)| *n == e.name) {
-            continue;
-        }
-        let a = u64::try_from(v.paid_to(e)).ok()?;
-        if a > 0 {
-            paid.push((e.name.clone(), a));
-        }
-    }
+    let paid = p
+        .outputs
+        .iter()
+        .filter_map(|o| {
+            v.payee_of(&o.txout.script).map(|e| Paid {
+                payee: e.name.clone(),
+                script: o.txout.script.clone(),
+                amount: o.txout.value,
+            })
+        })
+        .collect();
     let owner_scripts = p
         .outputs
         .iter()

@@ -12,7 +12,7 @@
 
 ### Every program, and where it is covered
 
-`scripts/repo_lint.py` fails if a directory is missing here or a row names one that is gone.
+`scripts/repo_lint.py` fails if a directory is missing here or a row names one that is gone. Folders of tool settings, such as `.claude`, need no row.
 
 | Directory | What it is | Threats |
 | --- | --- | --- |
@@ -105,7 +105,7 @@ Everything in a pull request from a fork is hostile: code, title, comments, bran
 | **P7** | **Someone who changes a dependency, a compiler or a release** | Pinned dependencies and licences (`G0`). Anyone can rebuild a release and get the same bytes ([`reproducible-builds.md`](./reproducible-builds.md)) | No node or wallet release exists. CI compares builds of `pqr-wallet` and the Aegis APK, but not yet of `pqr-node` or `pqr-wallet-online` |
 | **P8** | **Someone who gives a node false launch values,** to start it on another chain | The node derives the first block itself and stops if its ID is not the expected one, which finds a mistake in the launch file | It does not find a false file, because the expected ID is in the same file. Until a release carries the ID, people have to compare it with each other. The node also does not check the Bitcoin and drand values. That takes [`launch.py`](../tools/genesis-beacon/LAUNCH.md) and several independent sources |
 | **P9** | **A payer who takes a payment back,** by replacing it while it waits or by a reorganization | No program calls a payment final before it is in a block | Every waiting payment can be replaced ([`mempool.md`](./mempool.md) §4). A shop has to decide how many blocks to wait for. The node shows the work above a payment and gives no advice |
-| **P10** | **Someone who links payments to a person** or an internet address | Peers hear of a payment after random delays, and the order of announcements does not show who made it (OPEN-9) | All payments are public on the chain. An observer of the plain connection (P2) sees which node sends what, and Tor is undecided (OPEN-10) |
+| **P10** | **Someone who links payments to a person** or an internet address | Peers hear of a payment after random delays, and the order of announcements does not show who made it (OPEN-9) | All payments are public on the chain. Nobody has measured how well the delays hide the payer from someone connected to many nodes. An observer of the plain connection (P2) sees which node sends what, and Tor is undecided (OPEN-10) |
 
 ### Named threat: one farm gets the first chips (exclusive first-batch chip capture)
 

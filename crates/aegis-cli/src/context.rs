@@ -4,7 +4,7 @@ use aegis_check::address::Network;
 use aegis_check::bip32::{Enrollment, Xpub};
 use aegis_check::rules::{
     Account, Approval, CapKind, Chain, ChainState, Context, DerivedKey, HoldRecord, Intended,
-    KeyOrigin, OutPoint, Payee, PerChain, Rules, ScriptKind, TxOut,
+    KeyOrigin, OutPoint, Paid, Payee, PerChain, Rules, ScriptKind, TxOut,
 };
 use aegis_check::state::{PayeeEntry, MAX_WINDOW};
 use aegis_check::tx::{self, Tx};
@@ -13,6 +13,7 @@ use aegis_qr::account::{
     EnrolledDescriptor,
 };
 use aegis_qr::bip21::{is_bip21, parse_bip21, MAX_MONEY_SATS};
+use aegis_qr::descriptor::{supported, DescriptorError};
 use serde_json::Value;
 
 use crate::codec::{
@@ -431,13 +432,7 @@ fn parse_account(network: Network, obj: &Value) -> Result<(Account, Option<Enrol
 
     if has_desc {
         let desc = req_str(obj, "descriptor")?;
-        let enrollment = parse_descriptor(desc)?;
-        if !xpub_matches_network(&enrollment.xpub, network) {
-            return Err(CliError::Config(format!(
-                "account descriptor xpub version does not match network '{}'",
-                network_name(network)
-            )));
-        }
+        let enrollment = parse_descriptor(desc, network)?;
         let account = enrollment.account(highest_used, window);
         return Ok((account, Some(enrollment)));
     }
@@ -506,13 +501,7 @@ fn parse_account(network: Network, obj: &Value) -> Result<(Account, Option<Enrol
                 network_name(network)
             )));
         }
-        let enrollment = parse_descriptor(&chosen.to_descriptor_string())?;
-        if !xpub_matches_network(&enrollment.xpub, network) {
-            return Err(CliError::Config(format!(
-                "account UR xpub version does not match network '{}'",
-                network_name(network)
-            )));
-        }
+        let enrollment = parse_descriptor(&chosen.to_descriptor_string(), network)?;
         let account = enrollment.account(highest_used, window);
         return Ok((account, Some(enrollment)));
     }
@@ -537,6 +526,12 @@ fn parse_account(network: Network, obj: &Value) -> Result<(Account, Option<Enrol
             account_path,
         };
         if matches!(kind, ScriptKind::P2wpkh | ScriptKind::P2tr) {
+            // The same limits as for a description (§4.1).
+            let limits = match fingerprint {
+                [0, 0, 0, 0] => Err(DescriptorError::UnknownFingerprint),
+                _ => supported(&enrollment, network),
+            };
+            limits.map_err(|e| CliError::Config(format!("account: {e}")))?;
             enrollment
                 .derive(Chain::External, 0)
                 .map_err(|e| CliError::Config(format!("account xpub/path mismatch: {e:?}")))?;
@@ -671,6 +666,32 @@ fn parse_rules(val: &Value) -> Result<Rules, CliError> {
     })
 }
 
+/// What an approval paid to a payee: `[name, script, sats]`, or an object with
+/// `payee`, `script` and `amount`. Without a script, as in files written before
+/// scripts were kept, the payment counts by the payee's name alone.
+pub(crate) fn parse_paid(entry: &Value) -> Result<Paid, CliError> {
+    let bad = |what: &str| CliError::Config(format!("approval 'paid' {what}"));
+    let (payee, script, amount) = match entry.as_array().map(Vec::as_slice) {
+        Some([n, a]) => (n, None, a),
+        Some([n, s, a]) => (n, Some(s), a),
+        Some(_) => return Err(bad("entry must be [name, script, sats]")),
+        None => (&entry["payee"], entry.get("script"), &entry["amount"]),
+    };
+    Ok(Paid {
+        payee: payee
+            .as_str()
+            .ok_or_else(|| bad("payee name must be a string"))?
+            .to_string(),
+        script: match script {
+            None => Vec::new(),
+            Some(s) => hex_decode(s.as_str().ok_or_else(|| bad("script must be hex"))?)?,
+        },
+        amount: amount
+            .as_u64()
+            .ok_or_else(|| bad("amount must be u64"))?,
+    })
+}
+
 fn parse_history(val: Option<&Value>) -> Result<Vec<Approval>, CliError> {
     let Some(v) = val else {
         return Ok(Vec::new());
@@ -699,25 +720,7 @@ fn parse_history(val: Option<&Value>) -> Result<Vec<Approval>, CliError> {
                     .as_array()
                     .ok_or_else(|| CliError::Config("approval 'paid' must be an array".into()))?;
                 for entry in p_arr {
-                    if let Some(pair) = entry.as_array() {
-                        if pair.len() != 2 {
-                            return Err(CliError::Config(
-                                "approval 'paid' tuple must have [name, sats]".into(),
-                            ));
-                        }
-                        let n = pair[0].as_str().ok_or_else(|| {
-                            CliError::Config("approval 'paid' payee name must be a string".into())
-                        })?;
-                        let amt = pair[1].as_u64().ok_or_else(|| {
-                            CliError::Config("approval 'paid' amount must be u64".into())
-                        })?;
-                        paid.push((n.to_string(), amt));
-                    } else {
-                        paid.push((
-                            req_str(entry, "payee")?.to_string(),
-                            req_u64(entry, "amount")?,
-                        ));
-                    }
+                    paid.push(parse_paid(entry)?);
                 }
             }
         }
@@ -1261,4 +1264,29 @@ pub fn parse_intended_flag(network: Network, spec: &str) -> Result<Intended, Cli
         amount,
         script,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The form with separate fields follows §4.1 as a description does.
+    #[test]
+    fn an_account_in_separate_fields_has_the_same_limits() {
+        // The account of the BIP 84 test vector.
+        let xpub = "zpub6rFR7y4Q2AijBEqTUquhVz398htDFrtymD9xYYfG1m4wAcvPhXNfE3EfH1r1ADqtfSdVCToUG868RvUUkgDKf31mGDtKsAYz2oz2AGutZYs";
+        let good = serde_json::json!({"kind": "p2wpkh", "xpub": xpub, "fingerprint": "73c5da0a", "account_path": "m/84'/0'/0'"});
+        assert!(parse_account(Network::Mainnet, &good).is_ok());
+        for (field, bad) in [
+            ("fingerprint", "00000000"),
+            ("account_path", "m/86'/0'/0'"),
+            ("account_path", "m/84'/1'/0'"),
+            ("account_path", "m/84/0/0'"),
+            ("account_path", "m/84'/0'/1'"),
+        ] {
+            let mut v = good.clone();
+            v[field] = bad.into();
+            assert!(parse_account(Network::Mainnet, &v).is_err(), "{field} {bad}");
+        }
+    }
 }

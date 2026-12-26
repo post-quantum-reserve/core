@@ -140,6 +140,15 @@ fn owner_input(txid: Txid, vout: u32, value: u64, ext: &DerivedKey) -> Input {
     }
 }
 
+/// An earlier payment to a payee's name, at an address no payee has now.
+fn paid(payee: &str, amount: u64) -> Paid {
+    Paid {
+        payee: payee.into(),
+        script: p2wpkh_script(0xbf, 9),
+        amount,
+    }
+}
+
 fn plain_output(value: u64, script: Bytes) -> Output {
     Output {
         txout: TxOut { value, script },
@@ -473,28 +482,28 @@ fn two_payee_entries_with_one_name_report_exact_payee_index_and_totals() {
         time: 4_913_601,
         debit: 32_000,
         voided: false,
-        paid: vec![("Shop".into(), 25_000), ("Other".into(), 7_000)],
+        paid: vec![paid("Shop", 25_000), paid("Other", 7_000)],
     };
     let h_voided = Approval {
         txid: [0xc2; 32],
         time: 4_999_000,
         debit: 88_000,
         voided: true,
-        paid: vec![("Shop".into(), 88_000)],
+        paid: vec![paid("Shop", 88_000)],
     };
     let h_same_txid = Approval {
         txid,
         time: 4_999_000,
         debit: 77_000,
         voided: false,
-        paid: vec![("Shop".into(), 77_000)],
+        paid: vec![paid("Shop", 77_000)],
     };
     let h_expired_30d = Approval {
         txid: [0xc3; 32],
         time: 2_408_000,
         debit: 99_000,
         voided: false,
-        paid: vec![("Shop".into(), 99_000)],
+        paid: vec![paid("Shop", 99_000)],
     };
 
     // 2. Approval inside 24h window (plus voided, same-txid and >=30d-expired records).
@@ -530,7 +539,7 @@ fn two_payee_entries_with_one_name_report_exact_payee_index_and_totals() {
             time: 4_913_600,
             debit: 60_001,
             voided: false,
-            paid: vec![("Shop".into(), 60_001)],
+            paid: vec![paid("Shop", 60_001)],
         },
         h_voided,
         h_same_txid,
@@ -559,7 +568,7 @@ fn two_payee_entries_with_one_name_report_exact_payee_index_and_totals() {
     // 4. Separate approvals in both 24h (`25_001`) and 30d-only (`44_999`, last counted second) windows.
     ctx.history = vec![
         Approval {
-            paid: vec![("Shop".into(), 25_001), ("Other".into(), 7_000)],
+            paid: vec![paid("Shop", 25_001), paid("Other", 7_000)],
             ..h_day
         },
         Approval {
@@ -567,7 +576,7 @@ fn two_payee_entries_with_one_name_report_exact_payee_index_and_totals() {
             time: 2_408_001,
             debit: 44_999,
             voided: false,
-            paid: vec![("Shop".into(), 44_999)],
+            paid: vec![paid("Shop", 44_999)],
         },
     ];
     let both_shop = PayeeTotals {

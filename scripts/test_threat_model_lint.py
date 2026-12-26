@@ -67,8 +67,9 @@ class ThreatModelLintTests(unittest.TestCase):
 
     def test_a_row_must_say_where_or_why(self) -> None:
         for status in (
-            "", "TODO", "Covered", "Covered:", "Out of scope:", "Out of scope", "Not Covered: A1",
-            "Covered: x", "Covered: TODO", "Covered: section 4", "Out of scope: -", "Out of scope: TODO",
+            "", "-", "Covered", "Covered:", "Out of scope:", "Out of scope", "Not Covered: A1",
+            "Covered: x", "Covered: section 4", "Out of scope: -", "Out of scope: no reason", "Out of scope: a - b",
+            "Covered: the Aegis model",
             "Out of scope: <!-- why is that so -->",
         ):
             with self.subTest(status):
@@ -79,11 +80,40 @@ class ThreatModelLintTests(unittest.TestCase):
         rows = ROWS.replace("Out of scope: run by hand", "Covered: A1 and P42")
         self.assert_one(self.lint(HEADER + rows), "'P42' is not an attacker")
 
+    def test_an_attacker_needs_a_visible_row_with_text(self) -> None:
+        for row in ("| **P1** | | | |", "<!--\n| **P1** | Someone |\n-->", "Text about **P1**"):
+            with self.subTest(row):
+                text = row + "\n\n" + HEADER + ROWS.replace("Out of scope: run by hand", "Covered: P1")
+                self.assert_one(self.lint(text), "'P1' is not an attacker")
+
+    def test_correct_statuses_pass(self) -> None:
+        for status in (
+            "Out of scope: only `cargo test` runs it", "Out of scope: tests — never shipped to anybody",
+            "Out of scope: **no program** depends on it", "Out of scope: benchmarks on an A100 GPU",
+        ):
+            with self.subTest(status):
+                self.assertEqual(self.lint(HEADER + ROWS.replace("Out of scope: run by hand", status)), [])
+        row = "| `aegis/app` | The app | Covered: the Aegis model |\n"
+        self.assertEqual(self.lint(HEADER + ROWS + row, "aegis/app/x"), [])
+
+    def test_an_unfinished_row_fails(self) -> None:
+        for old, new in (
+            ("Out of scope: run by hand", "Covered: TODO (A1)"),
+            ("Out of scope: run by hand", "Out of scope: tbd: say why later"),
+            ("A tool", "TODO"),
+        ):
+            with self.subTest(new):
+                self.assert_one(self.lint(HEADER + ROWS.replace(old, new)), "not finished")
+
     def test_a_row_must_say_what_it_is(self) -> None:
         self.assert_one(self.lint(HEADER + ROWS.replace("A tool", "")), "second cell")
 
     def test_a_row_in_a_comment_does_not_count(self) -> None:
         text = HEADER + ROWS + "<!--\n| `crates/new` | x | Covered: A1 |\n-->\n"
+        self.assert_one(self.lint(text, "crates/new/Cargo.toml"), "'crates/new' has no row")
+
+    def test_a_comment_that_is_never_closed_hides_the_rest(self) -> None:
+        text = HEADER + ROWS + "<!--\n| `crates/new` | x | Covered: A1 |\n"
         self.assert_one(self.lint(text, "crates/new/Cargo.toml"), "'crates/new' has no row")
 
     def test_a_malformed_row_fails(self) -> None:

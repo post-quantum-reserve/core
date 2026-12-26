@@ -33,5 +33,5 @@ Before admitting code into consensus or fork-choice paths (`crates/core-types`, 
 
 ## 4. Independent Vectors & Honest Documentation
 
-1. Export deterministic boundary and malformed-case JSON vectors via `lake exe export-vectors` and verify byte-for-byte match against `vectors/*.json` *(never regenerate `vectors/*.json` blindly just to make a failing Rust test pass — verify both sides independently)*.
+1. Export deterministic boundary and malformed-case JSON vectors via `lake exe export-vectors` and verify byte-for-byte match against `vectors/*.json` *(never regenerate `vectors/*.json` blindly just to make a failing Rust test pass — verify both sides independently)*. G2 runs each such program from clean sources: list it in `VECTORS` in [`scripts/lean_check.py`](../../../scripts/lean_check.py), and let it import only locked files and files named `*Vectors.lean` or `Export*.lean`.
 2. Add Rust tests parsing `vectors/*.json` in both debug and `--release`, and document explicitly what is `[proved]` in Lean vs `[tested]` in Rust (`L008`).

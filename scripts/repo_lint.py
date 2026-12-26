@@ -29,9 +29,6 @@ RUST_CONSENSUS_CRATE_DIRS = ("crates/core-types", "crates/node")
 RUST_CONSENSUS_SRC_DIRS = ("crates/core-types/src", "crates/node/src")
 
 LEAN_TOOLCHAIN_PIN_RE = re.compile(r"^leanprover/lean4:v\d+\.\d+\.\d+$")
-G2_AXIOMS_EXE_GREP_ERE = (
-    r'^[[:space:]]*lean_exe[[:space:]]+axioms([[:space:]]|$)|^[[:space:]]*name[[:space:]]*=[[:space:]]*"axioms"'
-)
 G2_AXIOMS_EXE_LINE_RE = re.compile(
     r'^[ \t\r\f\v]*lean_exe[ \t\r\f\v]+axioms(?:[ \t\r\f\v]|$)|^[ \t\r\f\v]*name[ \t\r\f\v]*=[ \t\r\f\v]*"axioms"'
 )
@@ -1165,7 +1162,7 @@ DISCOVERY_TREE_MAIN_PREFIX = "https://github.com/continuon-org/core/tree/main/"
 
 
 def has_g2_axioms_exe(lake_text: str) -> bool:
-    """Match Gate G2's exact line-oriented grep -qE check in .github/workflows/ci-gates.yml."""
+    """Whether a lakefile declares the `axioms` executable that AGENTS.md §2 requires, on one line."""
     return any(G2_AXIOMS_EXE_LINE_RE.search(line) is not None for line in lake_text.split("\n"))
 
 
@@ -3541,10 +3538,19 @@ THREAT_MODEL_HEADING = "### Every program, and where it is covered"
 # Each directory inside these needs a row of its own. Every other top-level directory needs one row.
 THREAT_MODEL_SPLIT_DIRS = ("aegis", "crates", "hardware", "tools")
 THREAT_MODEL_IGNORED_DIRS = frozenset({"__pycache__", "node_modules", "target"})
-# "Covered:" names an attacker of the page (A1, P1) or the other model. "Out of scope:" gives a reason
-# of at least three words.
-THREAT_MODEL_COVERED_RE = re.compile(r"^Covered: .*(?:\b[AP]\d+\b|Aegis model)")
-THREAT_MODEL_OUT_RE = re.compile(r"^Out of scope: (?:\w\S*\s+){2,}\w")
+# An attacker of the page counts only if its row says something about it.
+THREAT_MODEL_ATTACKER_RE = re.compile(r"^\| \*\*([AP]\d+)\*\* \|.*\w", flags=re.MULTILINE)
+THREAT_MODEL_UNFINISHED_RE = re.compile(r"\b(?:TODO|TBD|FIXME)\b", flags=re.IGNORECASE)
+
+
+def _threat_model_status_ok(status: str, paths: list[str]) -> bool:
+    """"Covered:" names an attacker (A1, P1), or for Aegis its own model. "Out of scope:" gives a
+    reason of at least three words."""
+    if status.startswith("Covered: "):
+        aegis = "Aegis model" in status and all("aegis" in path for path in paths)
+        return aegis or re.search(r"\b[AP]\d+\b", status) is not None
+    prefix, reason = status[:14], status[14:]
+    return prefix == "Out of scope: " and sum(bool(re.search(r"\w", w)) for w in reason.split()) >= 3
 
 
 def _threat_model_dirs(root_resolved: Path) -> list[str]:
@@ -3596,7 +3602,7 @@ def check_threat_model(files_root: Path) -> list[LintFinding]:
         return [finding(0, "Missing required threat model.")]
     # A row in a comment is not on the page. Blank it, and keep the line numbers.
     visible = re.sub(r"<!--.*?(?:-->|\Z)", lambda m: "\n" * m.group().count("\n"), text, flags=re.DOTALL)
-    attackers = set(re.findall(r"^\| \*\*([AP]\d+)\*\*", visible, flags=re.MULTILINE))
+    attackers = set(THREAT_MODEL_ATTACKER_RE.findall(visible))
     lines = visible.split("\n")
     if lines.count(THREAT_MODEL_HEADING) != 1:
         return [finding(0, f"Expected the heading '{THREAT_MODEL_HEADING}' exactly once.")]
@@ -3621,17 +3627,19 @@ def check_threat_model(files_root: Path) -> list[LintFinding]:
             continue
         if not re.search(r"\w", cells[1]):
             findings.append(finding(number, "The second cell must say what it is."))
-        if not THREAT_MODEL_COVERED_RE.match(cells[2]) and not THREAT_MODEL_OUT_RE.match(cells[2]):
+        if THREAT_MODEL_UNFINISHED_RE.search(line):
+            findings.append(finding(number, "The row is not finished."))
+        if not _threat_model_status_ok(cells[2], paths):
             findings.append(
                 finding(
                     number,
-                    "The last cell must say 'Covered: <attackers, such as P3, or the Aegis model>' or "
+                    "The last cell must say 'Covered: <attackers, such as P3, or for Aegis code the Aegis model>' or "
                     "'Out of scope: <why, in at least three words>'.",
                 )
             )
-        for name in re.findall(r"\b[AP]\d+\b", cells[2]):
+        for name in re.findall(r"\b[AP]\d+\b", cells[2]) if cells[2].startswith("Covered: ") else ():
             if name not in attackers:
-                findings.append(finding(number, f"'{name}' is not an attacker in the tables of this page."))
+                findings.append(finding(number, f"'{name}' is not an attacker with a filled row on this page."))
         for path in paths:
             if path in listed:
                 findings.append(finding(number, f"'{path}' is already listed in line {listed[path]}."))

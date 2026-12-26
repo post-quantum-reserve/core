@@ -115,10 +115,13 @@ def rules (r : Rules) : Json :=
     ("payment_cap", num r.paymentCap), ("day_cap", num r.dayCap), ("month_cap", num r.monthCap),
     ("allow_rbf", Json.bool r.allowRbf)]
 
+def paid (q : Paid) : Json :=
+  Json.arr #[Json.str q.payee, hex q.script, num q.amount]
+
 def approval (h : Approval) : Json :=
   Json.mkObj [("txid", hex h.txid), ("time", num h.time), ("debit", num h.debit),
     ("voided", Json.bool h.voided),
-    ("paid", arr (fun (q : String × Nat) => Json.arr #[Json.str q.1, num q.2]) h.paid)]
+    ("paid", arr paid h.paid)]
 
 def tagged (t : String) (args : List Json) : Json :=
   Json.mkObj [("tag", Json.str t), ("args", Json.arr args.toArray)]
