@@ -271,6 +271,7 @@ pub fn seed_state_from_context(ctx: &Context) -> State {
         approvals,
         spent: Vec::new(),
         given_out: Vec::new(),
+        timer: None,
     }
 }
 
@@ -859,6 +860,7 @@ pub(crate) fn decode_state_json_with_network(
             approvals,
             spent,
             given_out,
+            timer: None,
         },
         network,
     ))
@@ -871,17 +873,12 @@ pub(crate) fn check_payees_against_account(
     st: &State,
     account: &aegis_check::rules::Account,
 ) -> Result<(), CliError> {
-    for p in &st.payees {
-        for a in &p.addresses {
-            if account.keys.iter().any(|k| k.script == a.script) {
-                return Err(CliError::Config(format!(
-                    "state payee '{}' contains a script derived from the owner's own account (§4.2)",
-                    p.name
-                )));
-            }
-        }
+    match st.own_payee(account) {
+        Some(name) => Err(CliError::Config(format!(
+            "state payee '{name}' contains a script derived from the owner's own account (§4.2)"
+        ))),
+        None => Ok(()),
     }
-    Ok(())
 }
 
 #[cfg(test)]

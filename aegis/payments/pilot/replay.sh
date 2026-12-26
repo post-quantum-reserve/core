@@ -114,6 +114,21 @@ fi
 cat "$work/forged.log"
 grep -Fx "'Aegis.exact' depends on axioms: [Aegis.forged]" "$work/forged.log"
 echo 'Forged module rejected'
+# Control: an `unsafe def` can "prove" anything by calling itself, over no unusual axioms.
+# The audit must reject it because it is not a theorem.
+cat > "$work/olean/Unsafe.lean" <<'LEAN'
+set_option linter.defProp false in
+unsafe def Aegis.planted : 1 = 2 := Aegis.planted
+LEAN
+in_olean lean -DwarningAsError=true -o Unsafe.olean Unsafe.lean
+if audit Unsafe none:Aegis.planted > "$work/unsafe.log" 2>&1; then
+  cat "$work/unsafe.log"
+  echo 'Audit accepted an unsafe definition' >&2
+  exit 1
+fi
+cat "$work/unsafe.log"
+grep -Fx 'Aegis.planted: not a theorem' "$work/unsafe.log"
+echo 'Unsafe definition rejected'
 if [[ ${AEGIS_PROOFLIB:-0} == 1 ]]; then
   cd ../ProofLib
   lake build ProofLib.VDec.V2

@@ -37,6 +37,18 @@ class RestartProbe : Activity() {
         return a
     }
 
+    /** The waits also run on the phone's running time, which a test cannot move
+     * (§3.1), so put 91,000 seconds onto the saved count. The next step's
+     * process reads it. */
+    private fun age() {
+        val vault = Vault(this)
+        val saved = vault.load()
+        val doc = JSONObject(String(checkNotNull(saved.ledger)))
+        val timer = doc.getJSONObject("timer")
+        timer.put("count", timer.getLong("count") + 91_000)
+        check(vault.Writer(null).write(checkNotNull(saved.config), false, doc.toString().toByteArray()))
+    }
+
     // run.sh passes a fresh token per step, so a stale log line never counts.
     private fun pass(step: String) =
         Log.i("AegisRestart", "PASS $step token=${intent.getStringExtra("token") ?: "-"} pid=${Process.myPid()}")
@@ -58,7 +70,7 @@ class RestartProbe : Activity() {
 
     companion object {
         // Per process: run.sh force-stops the app before each step.
-        private var startedToken: String? = null
+        private var started: String? = null
     }
 
     override fun onCreate(state: Bundle?) {
@@ -68,14 +80,15 @@ class RestartProbe : Activity() {
         // step again would repeat its checks and call authenticate() a second
         // time, which cancels the first prompt (code 5). The first instance
         // owns the step. A new step in the same process means force-stop
-        // didn't give a fresh process, so it fails at once.
-        val token = intent.getStringExtra("token") ?: "-"
-        startedToken?.let { owner ->
-            if (owner == token) Log.i("AegisRestart", "RELAUNCH ignored pid=${Process.myPid()}")
-            else Log.e("AegisRestart", "FAIL stale process pid=${Process.myPid()} already ran token=$owner")
+        // didn't give a fresh process, so it fails at once. The step is
+        // compared too, since the README's manual loop passes no token.
+        val launch = "${intent.getStringExtra("step")} token=${intent.getStringExtra("token") ?: "-"}"
+        started?.let { owner ->
+            if (owner == launch) Log.i("AegisRestart", "RELAUNCH ignored pid=${Process.myPid()}")
+            else Log.e("AegisRestart", "FAIL stale process pid=${Process.myPid()} already ran $owner")
             return
         }
-        startedToken = token
+        started = launch
         check(packageName == "org.continuon.aegis.restart")
         val step = intent.getStringExtra("step")
         val earlier = File(filesDir, "held.test")
@@ -96,6 +109,7 @@ class RestartProbe : Activity() {
                 check(Aegis.init(this)) { Aegis.openError.toString() }
                 val hold = Aegis.ledger { h, s -> Native.appConfirm(h, s, fixture("psbt"), chain(t), t, instruction, "WAIT") }
                 check(hold.getString("result") == "held") { hold.toString() }
+                age()
                 verify("held")
                 sealedFile.copyTo(earlier)
                 pass("init")
@@ -136,6 +150,7 @@ class RestartProbe : Activity() {
             val next = Aegis.ledger { h, s -> Native.appConfirm(h, s, fixture("psbt"), chain(t), t, instruction, "WAIT") }
             check(next.getString("result") == "held" && next.getString("txid") == id)
             check(Aegis.release(id, before).getString("decision") == "HOLD")
+            age()
             verify("held")
             sealedFile.copyTo(earlier, overwrite = true)
             pass("cancel")

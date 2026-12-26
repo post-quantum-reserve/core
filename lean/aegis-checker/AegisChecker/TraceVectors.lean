@@ -405,11 +405,9 @@ def secondHeld (t : Nat) : ApprovalRecord :=
     hold := some { txid := txB, confirmedAt := t, tipAtConfirm := 200, caps := [(.month, 100000)] }
     releaseAt := t + day }
 
-/-- While A is live, B is a WAIT over the 30-day cap, and B paying change to A's
-reserved index 0 is a REJECT: that output is not a fresh change address, so a
-derivation entry on it is not allowed (§5.1#7), it wrongly claims the owner, and all
-200,000 count as leaving the wallet (51,000 + 200,000 = 251,000 in 30 days).
-Voiding A frees both. -/
+/-- While A is live, B is a WAIT over the 30-day cap, also when it pays its change
+to index 0, which A reserved: the address is unused on chain, so B holds a second
+reservation of it (§5.3). Voiding A frees the cap and A's reservation. -/
 def t5_void_frees : StateTrace :=
   { name := "voided_frees_reservation_and_cap", init := lowMonth [released]
     steps := [
@@ -418,11 +416,10 @@ def t5_void_frees : StateTrace :=
         reserved := [(changeScript 0, txA), (changeScript 1, txB)] },
       { op := .cancel txB, out := .ok, post := lowMonth [released], reserved := resA },
       { op := .confirm (at' (now + hour)) (second 0)
-        out := .err (.notApprovable .reject [
-          .unknownOutput (changeScript 0), .outputClaimsOwner (changeScript 0),
-          .outputKeyNotAllowed (changeScript 0) .bip32Derivation,
-          .paymentCapExceeded 200000, .monthCapExceeded 251000])
-        post := lowMonth [released], reserved := resA },
+        out := .held txB (now + hour + day)
+        post := lowMonth [released, { secondHeld (now + hour) with reserved := [changeScript 0] }]
+        reserved := [(changeScript 0, txA), (changeScript 0, txB)] },
+      { op := .cancel txB, out := .ok, post := lowMonth [released], reserved := resA },
       { op := .observeSpends [(coinA, txOther, 6)] (clk (now + hour)), out := .ok
         post := lowMonth [as released .voided], reserved := [] },
       { op := .confirm (at' (now + hour)) (second 0), out := .showQr txB

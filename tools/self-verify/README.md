@@ -1,6 +1,6 @@
 # Self-Verification Bootstrap (`tools/self-verify`)
 
-A single-command, zero-dependency Python 3 verification runner and local artifact fingerprint tool for `post-quantum-reserve/core`.
+A single-command, zero-dependency Python 3 verification runner and local artifact fingerprint tool for `continuon-org/core`.
 
 ## What It Checks
 

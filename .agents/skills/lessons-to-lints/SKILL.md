@@ -3,7 +3,7 @@ name: lessons-to-lints
 description: Use after recurring PR review findings, merged bug fixes, or CI failures to convert mistake classes into deterministic types, automated lints in scripts/repo_lint.py, conflict-free lessons/entries/<id>.json records, replay fixtures, and regression tests.
 license: MIT OR Apache-2.0
 metadata:
-  repository: post-quantum-reserve/core
+  repository: continuon-org/core
   version: "1.0"
 ---
 

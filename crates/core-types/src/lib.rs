@@ -5,12 +5,17 @@
 #![forbid(unsafe_code)]
 
 pub mod asert;
+pub mod block;
+pub mod chain_rules;
 pub mod chainwork;
+pub mod codec;
 pub mod emission;
 pub mod merkle;
 pub mod mersenne31;
+pub mod spend;
 pub mod timestamps;
 pub mod u256;
+pub mod weight;
 
 /// 32-byte cryptographic digest.
 pub type Hash32 = [u8; 32];

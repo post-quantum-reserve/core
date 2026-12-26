@@ -93,6 +93,33 @@ fn the_same_account_passes_and_is_recorded_without_an_unlock() {
     }
 }
 
+/// The Account screen's scan of the same code (§4.1): every account it can
+/// enroll, in the code's order, and the types of those it cannot.
+#[test]
+fn a_code_with_several_accounts_offers_each_and_names_the_rest() {
+    let plain = |d: &str| d.replace('\'', "h");
+    let mut app = App::open(None, None).unwrap();
+    let want = json!({
+        "state": "complete",
+        "descriptors": [plain(ACCOUNT), plain(TAPROOT)],
+        "unsupported": ["Legacy (BIP 44)", "Nested SegWit (BIP 49)"],
+    });
+    assert_eq!(app.enroll_frame(SPARE_QR), want);
+    // Shown in parts, and with only an account version 1 does not support:
+    // the scan completes, so that the screen can stop and say so.
+    let parts = frames();
+    for (i, f) in parts.iter().enumerate() {
+        let r = app.enroll_frame(f);
+        if i + 1 == parts.len() {
+            assert_eq!(r, want);
+        } else {
+            assert_eq!(r["state"], "incomplete", "{r}");
+        }
+    }
+    let r = app.enroll_frame(NESTED);
+    assert_eq!(r, json!({"state": "complete", "descriptors": [], "unsupported": ["Nested SegWit (BIP 49)"]}));
+}
+
 #[test]
 fn another_seed_fails_names_the_difference_and_is_recorded() {
     let (mut app, mut m) = enrolled(OTHER);

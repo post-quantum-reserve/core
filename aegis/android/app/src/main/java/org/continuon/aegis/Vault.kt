@@ -40,28 +40,57 @@ import javax.crypto.spec.GCMParameterSpec
  *
  * The app serializes Vault access. Publication is two-phase: a pending
  * marker for the next generation and digest is created first, then the file
- * is written, synced and read back, then the committed marker replaces the
- * pending one. On open, a pending marker whose digest matches the file is
- * promoted (the write landed but the process died before committing it);
- * any other pending marker is dropped (the write never landed). A rollback
- * to the previous file is accepted only in that window, for a write that was
- * never acknowledged.
+ * is written and synced, then [settle] reads it back, syncs its folder and
+ * replaces the pending marker with the committed one. [settle] is the only
+ * way to a commit: a write that was interrupted, by a failure or the end of
+ * the process, is finished by the same steps before the next use. A pending
+ * marker that does not match the file is dropped (the write never landed). A
+ * rollback to the previous file is accepted only in that window, for a write
+ * that was never acknowledged.
+ *
+ * What the app holds in memory counts only while the marker it was loaded or
+ * saved under is still the committed one ([inStep]). A write that landed after
+ * its failure was reported moves the marker on, so the app must load again,
+ * and until then a [Writer] saves nothing on top of what it remembers.
  */
 class Vault(context: Context) {
     private val file = AtomicFile(File(context.filesDir, "aegis.sealed"))
     private val ks = KeyStore.getInstance(KEYSTORE).apply { load(null) }
 
     /** The decrypted documents, after the config signature checked out. */
-    class Loaded(val config: ByteArray?, val ledger: ByteArray?, internal val sig: ByteArray?)
+    class Loaded(val config: ByteArray?, val ledger: ByteArray?, internal val sig: ByteArray?, internal val marker: String?)
 
+    /** What was last loaded or saved, under its marker; null when that must be done again. */
     @Volatile
-    private var current: Loaded = Loaded(null, null, null)
+    private var current: Loaded? = null
+
+    /** Whether the documents last loaded or saved are the ones in the file. */
+    val inStep: Boolean get() = current.let { it != null && it.marker == marker }
+
+    /** The app may not know of the last write: load again before anything else. */
+    fun distrust() {
+        current = null
+    }
+
+    /** Set while the owner's recovery saves what the freeze kept out ([recover]). */
+    private var recovering = false
 
     private var marker: String? = null
 
+    /** [marker] was read once: until then null does not mean that there is none. */
+    private var opened = false
+
     private fun generation(alias: String) = alias.removePrefix(PREFIX).substringBefore('.').toLong()
 
-    private fun latest(): String? = ks.aliases().toList()
+    /** A Keystore that fails answers with an empty list and only logs it. The
+     * app has keys there before it writes its first file, so that is an error,
+     * and not a phone whose records or whose freeze are gone. Ask this, and not
+     * containsAlias, wherever "no" would let the app go on: that says "no" too
+     * when it fails. */
+    private fun aliases(): List<String> = ks.aliases().toList()
+        .also { check(it.isNotEmpty() || marker == null && !file.baseFile.exists()) { "The phone's Keystore does not answer." } }
+
+    private fun latest(names: List<String> = aliases()): String? = names
         .filter { it.startsWith(PREFIX) }
         .maxByOrNull(::generation)
 
@@ -80,14 +109,14 @@ class Vault(context: Context) {
     private fun checkedBytes(): ByteArray? {
         // A write in this process that landed but failed before its commit
         // marker is finished here, before the freeze decision.
-        if (resolvePending()) marker = latest()
+        settle()
         if (latest() != marker) freeze()
         val expected = marker
         if (expected == null) {
             // No commit marker yet. The seal key alone is an interrupted first
             // write (the key is made before the file), never a lost state:
             // once anything is committed a marker always exists.
-            if (file.baseFile.exists() || ks.containsAlias(FROZEN)) freeze()
+            if (file.baseFile.exists() || FROZEN in aliases()) freeze()
             return null
         }
         if (!file.baseFile.exists()) freeze()
@@ -98,18 +127,22 @@ class Vault(context: Context) {
 
     fun currentGeneration(): Long = marker?.let(::generation) ?: 0L
 
-    fun ready(): Boolean = try {
+    fun ready(): Boolean = opened && try {
         checkedBytes()
-        !ks.containsAlias(FROZEN)
+        FROZEN !in aliases()
     } catch (_: Exception) {
         false
     }
 
+    /** Whether the phone is known to be frozen. [ready] also says no when something fails for a moment. */
+    val frozen: Boolean get() = !ready() && runCatching { FROZEN in aliases() }.getOrDefault(false)
+
     /** Recovery never adopts an older or unanchored ledger. Only the latest
      * authenticated snapshot, a new chain import and owner presence qualify. */
-    /** [reopened] must reopen the app from the file as it is now; the freeze
-     * is lifted only after it succeeds, so a failed reopen can be retried. */
-    fun recover(signer: Signature, chain: String, reopened: () -> Boolean) {
+    /** [restored] must reopen the app from the file as it is now and save what
+     * [chain] shows, or throw. The freeze is lifted last, so nothing goes on
+     * without that save, and a recovery that failed or died can be tried again. */
+    fun recover(signer: Signature, chain: String, restored: () -> Unit) {
         checkedBytes()
         val expected = checkNotNull(marker)
         check(ks.containsAlias(FROZEN))
@@ -121,37 +154,61 @@ class Vault(context: Context) {
         verify.update(data)
         check(verify.verify(sig))
         checkedBytes()
-        check(reopened()) { "The restored state did not open; still frozen." }
+        recovering = true
+        try {
+            restored()
+        } finally {
+            recovering = false
+        }
         ks.deleteEntry(FROZEN)
-        check(ready())
+        check(FROZEN !in aliases())
     }
 
-    /** Finish or drop a publication interrupted between the two stores.
-     * Returns true when a landed write was promoted. */
-    private fun resolvePending(): Boolean {
-        val pending = ks.aliases().toList().filter { it.startsWith(PENDING) }
-        if (pending.isEmpty()) return false
-        var promoted = false
-        val committed = latest()
+    /**
+     * Finish or drop the write a pending marker announces. Every write ends
+     * here, right away or after an interruption. If a step fails, the pending
+     * marker stays and the next call tries again.
+     */
+    private fun settle() {
+        val names = aliases()
+        val pending = names.filter { it.startsWith(PENDING) }
+        if (pending.isEmpty()) return
+        // From the same list: a write that landed must not be taken for one that did not.
+        val committed = latest(names)
         val nextGen = (committed?.let(::generation) ?: 0L) + 1
         val raw = if (file.baseFile.exists()) file.readFully() else null
         for (p in pending) {
             val name = PREFIX + p.removePrefix(PENDING)
-            if (raw != null && checkpoint(nextGen, raw) == name) {
-                generateKey(name)
+            // The committed marker itself: Keystore made it, but reported a failure.
+            if (raw != null && (name == committed || generation(name) == nextGen) && checkpoint(generation(name), raw) == name) {
+                // Until its folder is synced, a power cut can bring the old
+                // file back. The marker would then match no file for good.
+                syncFolder()
+                if (name != committed) generateKey(name)
                 check(ks.containsAlias(name))
-                if (committed != null) runCatching { ks.deleteEntry(committed) }
-                promoted = true
+                marker = name
+                // If cleanup is interrupted, latest() still selects the highest one.
+                for (old in names) if (old.startsWith(PREFIX) && old != name) runCatching { ks.deleteEntry(old) }
             }
             runCatching { ks.deleteEntry(p) }
         }
-        return promoted
+    }
+
+    private fun syncFolder() {
+        val dir = Os.open(file.baseFile.parent!!, OsConstants.O_RDONLY, 0)
+        try {
+            Os.fsync(dir)
+        } finally {
+            Os.close(dir)
+        }
     }
 
     fun load(): Loaded {
-        resolvePending()
+        current = null
+        settle()
         marker = latest()
-        val raw = checkedBytes() ?: return current
+        opened = true
+        val raw = checkedBytes() ?: return Loaded(null, null, null, null).also { current = it }
         require(raw.size > IV_LEN) { "sealed file truncated" }
         val c = Cipher.getInstance(AES_MODE)
         c.init(Cipher.DECRYPT_MODE, sealKey(), GCMParameterSpec(128, raw, 0, IV_LEN))
@@ -163,8 +220,7 @@ class Vault(context: Context) {
         v.initVerify(ks.getCertificate(CONFIG_ALIAS).publicKey)
         v.update(config)
         check(v.verify(sig)) { "The payee book and rules failed their signature check." }
-        current = Loaded(config, ledger, sig)
-        return current
+        return Loaded(config, ledger, sig, marker).also { current = it }
     }
 
     /**
@@ -176,23 +232,28 @@ class Vault(context: Context) {
         var error: String? = null
             private set
 
+        /** Whether there was anything to save. */
+        var used = false
+            private set
+
         override fun write(config: ByteArray, configChanged: Boolean, ledger: ByteArray): Boolean =
             try {
-                check(ready()) { "HOLD: ledger continuity requires recovery." }
+                used = true
+                if (recovering) checkedBytes() else check(ready()) { "HOLD: ledger continuity requires recovery." }
+                val cur = checkNotNull(current.takeIf { inStep }) { "The stored state has changed." }
                 val sig: ByteArray = if (configChanged) {
                     val s = authed ?: throw IllegalStateException("Unlock the phone to change the payee book or rules.")
                     authed = null // one authentication, one config write
                     s.update(config)
                     s.sign()
                 } else {
-                    val cur = current
                     if (cur.config == null || !cur.config.contentEquals(config) || cur.sig == null) {
                         throw IllegalStateException("Config bytes differ from the signed copy.")
                     }
                     cur.sig
                 }
                 seal(config, sig, ledger)
-                current = Loaded(config, ledger, sig)
+                current = Loaded(config, ledger, sig, marker)
                 true
             } catch (e: Exception) {
                 error = e.message ?: e.javaClass.simpleName
@@ -229,26 +290,14 @@ class Vault(context: Context) {
             runCatching { ks.deleteEntry(pending) }
             throw e
         }
-        val dir = Os.open(file.baseFile.parent!!, OsConstants.O_RDONLY, 0)
-        try {
-            Os.fsync(dir)
-        } finally {
-            Os.close(dir)
-        }
-        check(file.readFully().contentEquals(raw)) { "Sealed write did not persist." }
         // A marker is published only after the entire encrypted snapshot.
-        // If cleanup is interrupted, latest() still selects the highest one.
-        val previous = marker
-        generateKey(next)
-        check(ks.containsAlias(next))
-        marker = next
-        runCatching { ks.deleteEntry(pending) }
-        if (previous != null) runCatching { ks.deleteEntry(previous) }
+        settle()
+        check(marker == next) { "Sealed write did not persist." }
     }
 
     /**
      * Seal a chain-source file (the snapshot, the header store or the server
-     * settings; [what] keeps them apart) without authentication, so an edit
+     * settings) or the record of a refused payment ([what] keeps them apart) without authentication, so an edit
      * to the file on disk is refused rather than read: injected spends could
      * otherwise void reservations (§5.2).
      *
@@ -306,7 +355,7 @@ class Vault(context: Context) {
     }
 
     private fun configKey() {
-        if (ks.containsAlias(CONFIG_ALIAS)) return
+        if (CONFIG_ALIAS in aliases()) return
         fun gen(strongBox: Boolean) {
             val g = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, KEYSTORE)
             g.initialize(

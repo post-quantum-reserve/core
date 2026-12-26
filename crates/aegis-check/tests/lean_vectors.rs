@@ -63,7 +63,7 @@ fn inputs_match_the_expectation_manifest() {
 #[test]
 fn rules_agree_with_every_lean_vector() {
     let vectors = lean_vectors();
-    assert!(vectors.len() >= 174, "only {} vectors", vectors.len());
+    assert!(vectors.len() >= 178, "only {} vectors", vectors.len());
     for v in &vectors {
         let fs = findings(&v.ctx, &v.psbt);
         // Exact parity: the same findings, in the same order, as Lean's `findings`.

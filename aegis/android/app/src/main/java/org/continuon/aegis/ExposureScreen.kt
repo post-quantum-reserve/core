@@ -30,6 +30,7 @@ private fun MainActivity.exposure(): Unit = page {
             text("${if (x.getBoolean("change")) "Change" else "Receive"} address ${x.getInt("index")}", size = 13f)
             text(x.getString("address"), mono = true, size = 13f)
             amounts(x, "At least ")
+            offerMove(this, x)
         }
         gap()
         text("Key not seen in any transaction the phone knows", bold = true)

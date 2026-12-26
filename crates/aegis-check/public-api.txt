@@ -117,6 +117,7 @@ pub aegis_check::bip32::Enrollment::xpub: aegis_check::bip32::Xpub
 impl aegis_check::bip32::Enrollment
 pub fn aegis_check::bip32::Enrollment::account(&self, aegis_check::rules::PerChain<core::option::Option<u32>>, aegis_check::rules::PerChain<u32>) -> aegis_check::rules::Account
 pub fn aegis_check::bip32::Enrollment::derive(&self, aegis_check::rules::Chain, u32) -> core::result::Result<aegis_check::rules::DerivedKey, aegis_check::bip32::Bip32Error>
+pub fn aegis_check::bip32::Enrollment::owns(&self, &[u8], aegis_check::rules::PerChain<core::option::Option<u32>>) -> bool
 impl core::clone::Clone for aegis_check::bip32::Enrollment
 pub fn aegis_check::bip32::Enrollment::clone(&self) -> Self
 impl core::cmp::Eq for aegis_check::bip32::Enrollment
@@ -781,6 +782,7 @@ pub fn aegis_check::rules::funding_outputs(&aegis_check::rules::Context, &aegis_
 pub fn aegis_check::rules::global_key_allowed(u32, aegis_check::rules::GlobalKey) -> bool
 pub fn aegis_check::rules::input_funding(&aegis_check::rules::Context, &aegis_check::rules::Psbt) -> alloc::vec::Vec<core::option::Option<aegis_check::rules::Funding>>
 pub fn aegis_check::rules::input_key_allowed(&aegis_check::rules::Account, u32, aegis_check::rules::InputKey) -> bool
+pub fn aegis_check::rules::is_shared_change(&aegis_check::rules::Context, &aegis_check::rules::Psbt, &aegis_check::rules::Finding) -> bool
 pub fn aegis_check::rules::locate<'a>(&'a aegis_check::rules::Account, &[u8]) -> core::option::Option<&'a aegis_check::rules::DerivedKey>
 pub fn aegis_check::rules::located_findings(&aegis_check::rules::Context, &aegis_check::rules::Psbt) -> alloc::vec::Vec<(aegis_check::rules::Place, aegis_check::rules::Finding)>
 pub fn aegis_check::rules::nominal_vsize(aegis_check::rules::ScriptKind, &aegis_check::rules::Psbt) -> u64
@@ -866,9 +868,33 @@ pub fn aegis_check::signed::Approved::eq(&self, &Self) -> bool
 impl core::fmt::Debug for aegis_check::signed::Approved
 pub fn aegis_check::signed::Approved::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::StructuralPartialEq for aegis_check::signed::Approved
+pub struct aegis_check::signed::Earlier
+pub aegis_check::signed::Earlier::compared: usize
+pub aegis_check::signed::Earlier::unverified: usize
+impl core::clone::Clone for aegis_check::signed::Earlier
+pub fn aegis_check::signed::Earlier::clone(&self) -> Self
+impl core::cmp::Eq for aegis_check::signed::Earlier
+impl core::cmp::PartialEq for aegis_check::signed::Earlier
+pub fn aegis_check::signed::Earlier::eq(&self, &Self) -> bool
+impl core::default::Default for aegis_check::signed::Earlier
+pub fn aegis_check::signed::Earlier::default() -> Self
+impl core::fmt::Debug for aegis_check::signed::Earlier
+pub fn aegis_check::signed::Earlier::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for aegis_check::signed::Earlier
+impl core::marker::StructuralPartialEq for aegis_check::signed::Earlier
+pub struct aegis_check::signed::EarlierTx<'a>
+pub aegis_check::signed::EarlierTx::confirmed: bool
+pub aegis_check::signed::EarlierTx::funding: alloc::vec::Vec<core::option::Option<&'a aegis_check::rules::TxOut>>
+pub aegis_check::signed::EarlierTx::tx: &'a aegis_check::tx::Tx
+impl<'a> core::clone::Clone for aegis_check::signed::EarlierTx<'a>
+pub fn aegis_check::signed::EarlierTx<'a>::clone(&self) -> Self
+impl<'a> core::fmt::Debug for aegis_check::signed::EarlierTx<'a>
+pub fn aegis_check::signed::EarlierTx<'a>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub struct aegis_check::signed::SignedCheck
 pub aegis_check::signed::SignedCheck::decision: aegis_check::rules::Decision
+pub aegis_check::signed::SignedCheck::earlier: core::option::Option<aegis_check::signed::Earlier>
 pub aegis_check::signed::SignedCheck::findings: alloc::vec::Vec<aegis_check::signed::SignedFinding>
+pub aegis_check::signed::SignedCheck::nonces: alloc::vec::Vec<aegis_check::signed::SignedNonce>
 pub aegis_check::signed::SignedCheck::tx: core::option::Option<alloc::vec::Vec<u8>>
 impl core::clone::Clone for aegis_check::signed::SignedCheck
 pub fn aegis_check::signed::SignedCheck::clone(&self) -> Self
@@ -878,10 +904,27 @@ pub fn aegis_check::signed::SignedCheck::eq(&self, &Self) -> bool
 impl core::fmt::Debug for aegis_check::signed::SignedCheck
 pub fn aegis_check::signed::SignedCheck::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::StructuralPartialEq for aegis_check::signed::SignedCheck
+pub struct aegis_check::signed::SignedNonce
+pub aegis_check::signed::SignedNonce::digest: [u8; 32]
+pub aegis_check::signed::SignedNonce::nonce: [u8; 32]
+impl core::clone::Clone for aegis_check::signed::SignedNonce
+pub fn aegis_check::signed::SignedNonce::clone(&self) -> Self
+impl core::cmp::Eq for aegis_check::signed::SignedNonce
+impl core::cmp::Ord for aegis_check::signed::SignedNonce
+pub fn aegis_check::signed::SignedNonce::cmp(&self, &Self) -> core::cmp::Ordering
+impl core::cmp::PartialEq for aegis_check::signed::SignedNonce
+pub fn aegis_check::signed::SignedNonce::eq(&self, &Self) -> bool
+impl core::cmp::PartialOrd for aegis_check::signed::SignedNonce
+pub fn aegis_check::signed::SignedNonce::partial_cmp(&self, &Self) -> core::option::Option<core::cmp::Ordering>
+impl core::fmt::Debug for aegis_check::signed::SignedNonce
+pub fn aegis_check::signed::SignedNonce::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for aegis_check::signed::SignedNonce
+impl core::marker::StructuralPartialEq for aegis_check::signed::SignedNonce
 pub fn aegis_check::signed::check_signed(&aegis_check::signed::Approved, &[u8]) -> aegis_check::signed::SignedCheck
-pub fn aegis_check::signed::check_signed_with_history(&aegis_check::signed::Approved, &[u8], &[(aegis_check::tx::Tx, alloc::vec::Vec<core::option::Option<aegis_check::rules::TxOut>>)]) -> aegis_check::signed::SignedCheck
+pub fn aegis_check::signed::check_signed_with_history(&aegis_check::signed::Approved, &[u8], &[aegis_check::signed::SignedNonce], core::option::Option<&[aegis_check::signed::EarlierTx<'_>]>) -> aegis_check::signed::SignedCheck
 pub fn aegis_check::signed::ecdsa_verify(&[u8], &[u8; 32], &[u8]) -> bool
 pub fn aegis_check::signed::schnorr_verify(&[u8], &[u8], &[u8]) -> bool
+pub fn aegis_check::signed::signed_p2wpkh_spend(&aegis_check::tx::Tx, usize, &aegis_check::rules::TxOut) -> bool
 pub fn aegis_check::signed::strict_der(&[u8]) -> core::option::Option<(&[u8], &[u8])>
 pub fn aegis_check::signed::unsigned_tx(&aegis_check::rules::Psbt) -> aegis_check::tx::Tx
 pub mod aegis_check::state
@@ -1070,20 +1113,30 @@ pub aegis_check::state::State::payees: alloc::vec::Vec<aegis_check::state::Payee
 pub aegis_check::state::State::pending: alloc::vec::Vec<(u64, aegis_check::state::Setting)>
 pub aegis_check::state::State::rules: aegis_check::rules::Rules
 pub aegis_check::state::State::spent: alloc::vec::Vec<aegis_check::rules::Txid>
+pub aegis_check::state::State::timer: core::option::Option<aegis_check::timer::Timer>
 pub aegis_check::state::State::window: aegis_check::rules::PerChain<u32>
 impl aegis_check::state::State
 pub fn aegis_check::state::State::add_address<S: aegis_check::state::Store>(&mut self, &mut S, &aegis_check::rules::Account, &str, aegis_check::rules::Bytes, aegis_check::state::Method, aegis_check::time::Clocks) -> core::result::Result<(), aegis_check::state::Error<<S as aegis_check::state::Store>::Error>>
 pub fn aegis_check::state::State::add_payee<S: aegis_check::state::Store>(&mut self, &mut S, &aegis_check::rules::Account, alloc::string::String, aegis_check::rules::Bytes, aegis_check::state::Method, u64, aegis_check::time::Clocks) -> core::result::Result<(), aegis_check::state::Error<<S as aegis_check::state::Store>::Error>>
+pub fn aegis_check::state::State::already_on_chain(&self, &[(aegis_check::rules::OutPoint, aegis_check::rules::Txid, u64)], &aegis_check::rules::Txid, core::option::Option<&aegis_check::rules::Intended>) -> core::option::Option<&'static str>
 pub fn aegis_check::state::State::approval(&self, &aegis_check::rules::Txid) -> core::option::Option<&aegis_check::state::ApprovalRecord>
 pub fn aegis_check::state::State::cancel<S: aegis_check::state::Store>(&mut self, &mut S, &aegis_check::rules::Txid) -> core::result::Result<(), aegis_check::state::Error<<S as aegis_check::state::Store>::Error>>
 pub fn aegis_check::state::State::confirm<S: aegis_check::state::Store>(&mut self, &mut S, aegis_check::state::External, &aegis_check::rules::Psbt) -> core::result::Result<aegis_check::state::Confirmed, aegis_check::state::Error<<S as aegis_check::state::Store>::Error>>
 pub fn aegis_check::state::State::context(&self, aegis_check::state::External, &aegis_check::rules::Psbt) -> aegis_check::rules::Context
+pub fn aegis_check::state::State::cooling_until(&self, &aegis_check::state::PayeeEntry, &aegis_check::state::PayeeAddress, aegis_check::time::Clocks) -> u64
+pub fn aegis_check::state::State::counting(&self) -> bool
+pub fn aegis_check::state::State::hold_timer(&self, &aegis_check::rules::Psbt) -> core::option::Option<(u64, u64)>
 pub fn aegis_check::state::State::new(aegis_check::rules::Rules) -> aegis_check::state::State
 pub fn aegis_check::state::State::observe_spends<S: aegis_check::state::Store>(&mut self, &mut S, &[(aegis_check::rules::OutPoint, aegis_check::rules::Txid, u64)], aegis_check::time::Clocks) -> core::result::Result<(), aegis_check::state::Error<<S as aegis_check::state::Store>::Error>>
+pub fn aegis_check::state::State::own_payee(&self, &aegis_check::rules::Account) -> core::option::Option<&str>
+pub fn aegis_check::state::State::pending_from(&self, aegis_check::time::Clocks) -> alloc::vec::Vec<(u64, &aegis_check::state::Setting)>
 pub fn aegis_check::state::State::release<S: aegis_check::state::Store>(&mut self, &mut S, aegis_check::state::External, &aegis_check::rules::Psbt) -> core::result::Result<aegis_check::state::ShowQr, aegis_check::state::Error<<S as aegis_check::state::Store>::Error>>
 pub fn aegis_check::state::State::remove_payee<S: aegis_check::state::Store>(&mut self, &mut S, &str) -> core::result::Result<alloc::vec::Vec<aegis_check::rules::Txid>, aegis_check::state::Error<<S as aegis_check::state::Store>::Error>>
 pub fn aegis_check::state::State::set<S: aegis_check::state::Store>(&mut self, &mut S, aegis_check::state::Setting, aegis_check::time::Clocks) -> core::result::Result<u64, aegis_check::state::Error<<S as aegis_check::state::Store>::Error>>
 pub fn aegis_check::state::State::settled(&self, aegis_check::time::Clocks) -> aegis_check::state::State
+pub fn aegis_check::state::State::wait_end(&self, &aegis_check::rules::Psbt, u64, aegis_check::time::Clocks) -> u64
+pub fn aegis_check::state::State::waited_a_day(&self, &aegis_check::rules::Txid) -> bool
+pub fn aegis_check::state::State::waiting(&self) -> bool
 impl aegis_check::state::State
 pub fn aegis_check::state::State::fresh_receive<'a>(&self, &'a aegis_check::rules::Account, &[aegis_check::rules::Bytes]) -> core::option::Option<&'a aegis_check::rules::DerivedKey>
 pub fn aegis_check::state::State::give_out<S: aegis_check::state::Store>(&mut self, &mut S, &aegis_check::rules::Account, &[aegis_check::rules::Bytes], aegis_check::time::Clocks) -> core::result::Result<aegis_check::receive::Receive, aegis_check::state::Error<<S as aegis_check::state::Store>::Error>>
@@ -1228,6 +1281,26 @@ pub fn aegis_check::time::RuleTime::fmt(&self, &mut core::fmt::Formatter<'_>) ->
 impl core::marker::Copy for aegis_check::time::RuleTime
 impl core::marker::StructuralPartialEq for aegis_check::time::RuleTime
 pub const aegis_check::time::MAX_CLOCK_AHEAD: u64
+pub mod aegis_check::timer
+pub struct aegis_check::timer::Timer
+pub aegis_check::timer::Timer::approvals: alloc::vec::Vec<(aegis_check::rules::Txid, u64)>
+pub aegis_check::timer::Timer::count: u64
+pub aegis_check::timer::Timer::loosenings: alloc::vec::Vec<((u64, aegis_check::state::Setting), u64)>
+pub aegis_check::timer::Timer::payees: alloc::vec::Vec<(aegis_check::rules::Bytes, u64)>
+pub aegis_check::timer::Timer::uptime: u64
+impl aegis_check::timer::Timer
+pub fn aegis_check::timer::Timer::advance(&mut self, u64)
+pub fn aegis_check::timer::Timer::new(u64) -> aegis_check::timer::Timer
+impl core::clone::Clone for aegis_check::timer::Timer
+pub fn aegis_check::timer::Timer::clone(&self) -> Self
+impl core::cmp::Eq for aegis_check::timer::Timer
+impl core::cmp::PartialEq for aegis_check::timer::Timer
+pub fn aegis_check::timer::Timer::eq(&self, &Self) -> bool
+impl core::default::Default for aegis_check::timer::Timer
+pub fn aegis_check::timer::Timer::default() -> Self
+impl core::fmt::Debug for aegis_check::timer::Timer
+pub fn aegis_check::timer::Timer::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for aegis_check::timer::Timer
 pub mod aegis_check::tx
 pub enum aegis_check::tx::ParseError
 pub aegis_check::tx::ParseError::BadWitness
@@ -1465,7 +1538,9 @@ pub fn aegis_check::rules::Psbt::fmt(&self, &mut core::fmt::Formatter<'_>) -> co
 impl core::marker::StructuralPartialEq for aegis_check::rules::Psbt
 pub struct aegis_check::SignedCheck
 pub aegis_check::SignedCheck::decision: aegis_check::rules::Decision
+pub aegis_check::SignedCheck::earlier: core::option::Option<aegis_check::signed::Earlier>
 pub aegis_check::SignedCheck::findings: alloc::vec::Vec<aegis_check::signed::SignedFinding>
+pub aegis_check::SignedCheck::nonces: alloc::vec::Vec<aegis_check::signed::SignedNonce>
 pub aegis_check::SignedCheck::tx: core::option::Option<alloc::vec::Vec<u8>>
 impl core::clone::Clone for aegis_check::signed::SignedCheck
 pub fn aegis_check::signed::SignedCheck::clone(&self) -> Self

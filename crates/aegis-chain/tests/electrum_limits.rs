@@ -851,9 +851,10 @@ fn small_reply_calls_stop_at_8191_8192_and_8193_bytes() {
                 "{name}, {len} bytes"
             );
         }
-        // The length is checked before the line is parsed: this is not JSON at all.
+        // The length is checked before the line is parsed: this is not JSON, and it holds one
+        // value, so the limit on values does not refuse it first.
         assert_eq!(
-            call(ScriptedTransport::new(["{".repeat(8193)])),
+            call(ScriptedTransport::new(["x".repeat(8193)])),
             Err(Error::TooMuchData),
             "{name} must not parse an oversized line"
         );

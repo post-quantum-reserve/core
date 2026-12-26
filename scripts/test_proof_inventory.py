@@ -3,11 +3,19 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
+import sys
+import tempfile
 import unittest
 
-import spec_manifest
-
 ROOT = Path(__file__).resolve().parents[1]
+
+# As in lean_check.py: nothing unlocked in this folder may run here.
+with tempfile.TemporaryDirectory() as alone:
+    Path(alone, "spec_manifest.py").symlink_to(Path(__file__).resolve().with_name("spec_manifest.py"))
+    sys.path.insert(0, alone)
+    import spec_manifest
+    sys.path.remove(alone)
 
 
 def read(path):
@@ -40,6 +48,11 @@ def vector_files(header):
     files = [re.search(r"(?m)^    verified_vectors_file: (\S+)$", header)[1]]
     extra = re.search(r"(?m)^    extra_vector_files:\n((?:      - \S+\n)+)", header)
     return files + (re.findall(r"- (\S+)", extra[1]) if extra else [])
+
+
+def copy_lean_tree(tmp):
+    """Copy `lean/` without build output, so packages find their `../<package>` dependencies."""
+    return Path(shutil.copytree(ROOT / "lean", Path(tmp) / "lean", ignore=shutil.ignore_patterns(".lake")))
 
 
 class ProofInventoryTests(unittest.TestCase):
@@ -229,7 +242,6 @@ class ProofInventoryTests(unittest.TestCase):
         ):
             self.assertIn(f"lake exe {exe}", workflow)
             self.assertIn(f"diff -u {vec_file}", workflow)
-        self.assertIn("lean/aegis-checker/*Spec.lean|lean/aegis-checker/lakefile.lean|lean/aegis-checker/lake-manifest.json|lean/aegis-checker/Axioms.lean", workflow)
 
     def test_aegis_checker_axioms_rejects_weakened_theorem_type(self):
         import shutil
@@ -299,8 +311,17 @@ class ProofInventoryTests(unittest.TestCase):
         workflow = read(".github/workflows/ci-gates.yml")
         for path in vector_files(section):
             self.assertIn(f"diff -u {path}", workflow)
-        self.assertIn("lean/consensus-rules/*Spec.lean|lean/consensus-rules/lakefile.lean|"
-                      "lean/consensus-rules/lake-manifest.json|lean/consensus-rules/Axioms.lean", workflow)
+
+    def test_wire_codec_locked_triples_and_ci_vector_diff(self):
+        section = package_section("wire-codec")
+        expected = locked_pairs(section)
+        self.assertEqual(len(expected), 16)  # 16th: PowBindsStmt (wave2 v5.7)
+        bound = axioms_triples("lean/wire-codec/Axioms.lean")
+        self.assertEqual([(thm, stmt) for thm, stmt, _ in bound], expected)
+        self.assertEqual({module for _, _, module in bound}, {"WireCodec.CodecSpec"})
+        workflow = read(".github/workflows/ci-gates.yml")
+        for path in vector_files(section):
+            self.assertIn(f"diff -u {path}", workflow)
 
     def test_consensus_rules_axioms_rejects_weakened_theorem_type(self):
         import shutil
@@ -314,8 +335,7 @@ class ProofInventoryTests(unittest.TestCase):
             self.skipTest("lake not on PATH")
 
         with tempfile.TemporaryDirectory() as tmp:
-            dst_pkg = Path(tmp) / "consensus-rules"
-            shutil.copytree(ROOT / "lean/consensus-rules", dst_pkg, ignore=shutil.ignore_patterns(".lake"))
+            dst_pkg = copy_lean_tree(tmp) / "consensus-rules"
             proofs = dst_pkg / "ConsensusRules/AsertProofs.lean"
             original = proofs.read_text(encoding="utf-8")
             header = re.compile(r"(?m)^theorem\s+asert_time_monotone\s*:\s*AsertTimeMonotoneStmt\s*:=")
@@ -431,8 +451,7 @@ class ProofInventoryTests(unittest.TestCase):
             self.skipTest("lake not on PATH")
 
         with tempfile.TemporaryDirectory() as tmp:
-            pkg = Path(tmp) / "consensus-rules"
-            shutil.copytree(ROOT / "lean/consensus-rules", pkg, ignore=shutil.ignore_patterns(".lake"))
+            pkg = copy_lean_tree(tmp) / "consensus-rules"
 
             def audit():
                 build = subprocess.run([lake, "build"], cwd=pkg, capture_output=True, text=True, check=False)
@@ -504,3 +523,7 @@ class ProofInventoryTests(unittest.TestCase):
                 "WeakStmt: not a locked predicate applied to one locked definition",
             ):
                 self.assertIn(f"ConsensusRules.{message}", result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

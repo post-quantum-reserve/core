@@ -54,8 +54,8 @@ use std::path::Path;
 use aegis_check::intake::without_account_xpub;
 use aegis_check::psbt::{self, decode, DecodeResult};
 use aegis_check::relay;
-use aegis_check::rules::{self, Context, Decision, OutPoint, Psbt, Txid};
-use aegis_check::signed::{check_signed, Approved};
+use aegis_check::rules::{self, Context, Decision, Intended, OutPoint, Psbt, Txid};
+use aegis_check::signed::{check_signed, check_signed_with_history, Approved, Earlier};
 use aegis_check::state::{self, Confirmed, External};
 use aegis_check::summary::summarize;
 use aegis_check::tx::Tx;
@@ -64,7 +64,6 @@ use serde_json::Value;
 
 use crate::chain_sync::{
     apply_chain_options, broadcast_raw_tx, parse_timeout_ms_arg, ChainOverlayResult, ChainSyncOpts,
-    SyncedSpends,
 };
 use crate::codec::{
     base64_encode, format_display_txid, hex_encode, load_input_bytes, parse_display_txid,
@@ -77,7 +76,7 @@ use crate::context::{
 use crate::error::CliError;
 use crate::evidence::{
     export_postsign_evidence, export_presign_evidence, has_presign_tampering,
-    is_postsign_tampering, needs_emergency_self_spend, PreSignEvidence, COMPROMISE_ADVISORY,
+    is_postsign_tampering, needs_emergency_self_spend, refusal_note, PreSignEvidence, COMPROMISE_ADVISORY,
     EMERGENCY_SELF_SPEND_ADVISORY,
 };
 use crate::report::{
@@ -237,19 +236,39 @@ pub(crate) fn load_context_with_overrides_and_chain(
     Ok((loaded, chain_res))
 }
 
+/// [`state::State::already_on_chain`] by the snapshot in use, which may be a
+/// cached one that recorded no spends in the state.
+fn on_chain(st: &state::State, chain: &ChainOverlayResult, id: &Txid, typed: Option<&Intended>) -> Option<&'static str> {
+    st.already_on_chain(&chain.snapshot.as_ref()?.spends(), id, typed)
+}
+
+fn hold_on_chain(warning: &str, why: &str) -> RunOutput {
+    RunOutput {
+        exit_code: EXIT_HOLD,
+        stdout: Vec::new(),
+        stderr: format!("{warning}HOLD: {why}\n"),
+    }
+}
+
+/// The status word and the sentence of a HOLD that needs no check.
+type Note = (&'static str, &'static str);
+
+/// The context to check `psbt` in. Then, for a payment approved before: why it
+/// needs no check any more, and whether the typed instruction differs from the
+/// recorded one.
 fn effective_context_for_psbt_with_spends(
     loaded: &LoadedContext,
     state_path: Option<&str>,
     allow_rbf_override: Option<bool>,
-    synced_spends: Option<&SyncedSpends>,
+    chain: &ChainOverlayResult,
     psbt: &Psbt,
-) -> Result<Context, CliError> {
+) -> Result<(Context, Option<Note>, bool), CliError> {
     let Some(sp) = state_path else {
-        return Ok(loaded.ctx.clone());
+        return Ok((loaded.ctx.clone(), None, false));
     };
     let store = JsonStateStore::new(sp, loaded.network);
     let mut st = store.load_or_seed(&loaded.ctx)?;
-    if let Some(ss) = synced_spends {
+    if let Some(ss) = &chain.synced_spends {
         st.observe_spends(
             &mut NoopStore,
             &ss.spends,
@@ -264,7 +283,21 @@ fn effective_context_for_psbt_with_spends(
         st.rules.allow_rbf = rbf;
     }
     let ext = stateful_external(loaded, &st)?;
-    Ok(st.context(ext, psbt))
+    let approval = st.approval(&psbt.txid);
+    let done = if st.spent.contains(&psbt.txid) || approval.is_some_and(|a| a.status.settled()) {
+        Some(("already_settled", "This payment is already settled or invalidated on chain. It cannot be confirmed again."))
+    } else {
+        on_chain(&st, chain, &psbt.txid, ext.intended.as_ref()).map(|why| ("already_on_chain", why))
+    };
+    // `context` takes the instruction recorded at Confirm. A typed one that
+    // differs is checked instead, as in the app.
+    let typed = ext.intended.clone().filter(|t| approval.is_some_and(|a| a.intended.as_ref() != Some(t)));
+    let differs = typed.is_some();
+    let mut ctx = st.context(ext, psbt);
+    if differs {
+        ctx.intended = typed;
+    }
+    Ok((ctx, done, differs))
 }
 
 fn effective_context_for_psbt(
@@ -273,7 +306,8 @@ fn effective_context_for_psbt(
     allow_rbf_override: Option<bool>,
     psbt: &Psbt,
 ) -> Result<Context, CliError> {
-    effective_context_for_psbt_with_spends(loaded, state_path, allow_rbf_override, None, psbt)
+    effective_context_for_psbt_with_spends(loaded, state_path, allow_rbf_override, &ChainOverlayResult::default(), psbt)
+        .map(|(ctx, ..)| ctx)
 }
 
 /// The context's external inputs for a command that reads `st`. In
@@ -504,14 +538,30 @@ fn run_check(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput, C
 
     match decode(&intake(&loaded, &psbt_bytes)) {
         DecodeResult::Ok(psbt) => {
-            let eff_ctx = effective_context_for_psbt_with_spends(
+            let (eff_ctx, done, differs) = effective_context_for_psbt_with_spends(
                 &loaded,
                 state_path,
                 overrides.allow_rbf,
-                chain_res.synced_spends.as_ref(),
+                &chain_res,
                 &psbt,
             )?;
             let mut summary = summarize(&eff_ctx, &psbt, loaded.network);
+            // Confirm refuses both, so say so rather than judge the payment as
+            // new: its reservations may be gone. The app does the same.
+            let refused = if differs && matches!(summary.decision, Decision::Matched | Decision::Wait) {
+                Some(("already_confirmed", "This payment was already confirmed with a different payee or amount. Check it without --intended, or cancel it first."))
+            } else if differs {
+                None
+            } else {
+                done
+            };
+            if let Some((status, detail)) = refused {
+                return Ok(RunOutput {
+                    exit_code: EXIT_HOLD,
+                    stdout: render_undecoded(Decision::Hold, loaded.network, status, detail, as_json).into_bytes(),
+                    stderr: chain_res.warning,
+                });
+            }
             if chain_res.unsynced {
                 ensure_stale_finding(&mut summary.findings);
                 summary.decision = rules::verdict(&summary.findings);
@@ -530,6 +580,7 @@ fn run_check(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput, C
                             txid: Some(psbt.txid),
                             raw_bytes: &psbt_bytes,
                             findings: &summary.findings,
+                            tampering: has_presign_tampering(&eff_ctx, &psbt, &summary.findings),
                             malformed_reason: None,
                         },
                     ));
@@ -541,8 +592,8 @@ fn run_check(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput, C
             } else {
                 render_summary_human(&summary)
             };
-            if !as_json && has_presign_tampering(&summary.findings) {
-                text.push_str(&format!("TAMPERING ALERT: {COMPROMISE_ADVISORY}\n"));
+            if !as_json {
+                text.push_str(&refusal_note(&eff_ctx, &psbt, &summary.findings));
             }
             Ok(RunOutput {
                 exit_code,
@@ -562,6 +613,7 @@ fn run_check(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput, C
                         txid: None,
                         raw_bytes: &psbt_bytes,
                         findings: &[],
+                        tampering: false,
                         malformed_reason: Some(&detail),
                     },
                 ));
@@ -696,6 +748,7 @@ fn run_confirm(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput,
                         txid: None,
                         raw_bytes: &psbt_bytes,
                         findings: &[],
+                        tampering: false,
                         malformed_reason: Some(&detail),
                     },
                 ));
@@ -737,6 +790,9 @@ fn run_confirm(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput,
     }
 
     let ext = stateful_external(&loaded, &st)?;
+    if let Some(why) = on_chain(&st, &chain_res, &psbt.txid, ext.intended.as_ref()) {
+        return Ok(hold_on_chain(&chain_res.warning, why));
+    }
 
     // Atomic exposure check: if the payment is an immediate MATCH, ensure the
     // canonical Relay PSBT v0 can actually be rebuilt BEFORE committing debits
@@ -770,6 +826,7 @@ fn run_confirm(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput,
                         txid: Some(psbt.txid),
                         raw_bytes: &psbt_bytes,
                         findings: &preview_fs,
+                        tampering: has_presign_tampering(&preview_ctx, &psbt, &preview_fs),
                         malformed_reason: None,
                     },
                 ));
@@ -782,9 +839,7 @@ fn run_confirm(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput,
             decision_name(d),
             reasons.join(", ")
         );
-        if has_presign_tampering(&preview_fs) {
-            msg.push_str(&format!("TAMPERING ALERT: {COMPROMISE_ADVISORY}\n"));
-        }
+        msg.push_str(&refusal_note(&preview_ctx, &psbt, &preview_fs));
         msg.push_str(&ev_warn);
         return Ok(RunOutput {
             exit_code: decision_exit_code(d),
@@ -856,6 +911,7 @@ fn run_confirm(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput,
                             txid: Some(psbt.txid),
                             raw_bytes: &psbt_bytes,
                             findings: &fs,
+                            tampering: has_presign_tampering(&preview_ctx, &psbt, &fs),
                             malformed_reason: None,
                         },
                     ));
@@ -868,9 +924,7 @@ fn run_confirm(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput,
                 decision_name(d),
                 reasons.join(", ")
             );
-            if has_presign_tampering(&fs) {
-                msg.push_str(&format!("TAMPERING ALERT: {COMPROMISE_ADVISORY}\n"));
-            }
+            msg.push_str(&refusal_note(&preview_ctx, &psbt, &fs));
             msg.push_str(&ev_warn);
             Ok(RunOutput {
                 exit_code: decision_exit_code(d),
@@ -1015,6 +1069,9 @@ fn run_release(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput,
     }
 
     let ext = stateful_external(&loaded, &st)?;
+    if let Some(why) = on_chain(&st, &chain_res, &psbt.txid, ext.intended.as_ref()) {
+        return Ok(hold_on_chain(&chain_res.warning, why));
+    }
     let preview_ctx = st.context(ext.clone(), &psbt);
     if chain_res.unsynced {
         let Some(a) = st.approval(&psbt.txid) else {
@@ -1059,9 +1116,7 @@ fn run_release(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput,
             decision_name(d),
             reasons.join(", ")
         );
-        if has_presign_tampering(&fs) {
-            msg.push_str(&format!("TAMPERING ALERT: {COMPROMISE_ADVISORY}\n"));
-        }
+        msg.push_str(&refusal_note(&preview_ctx, &psbt, &fs));
         return Ok(RunOutput {
             exit_code: decision_exit_code(d),
             stdout: Vec::new(),
@@ -1123,9 +1178,7 @@ fn run_release(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput,
                 decision_name(d),
                 reasons.join(", ")
             );
-            if has_presign_tampering(&fs) {
-                msg.push_str(&format!("TAMPERING ALERT: {COMPROMISE_ADVISORY}\n"));
-            }
+            msg.push_str(&refusal_note(&preview_ctx, &psbt, &fs));
             Ok(RunOutput {
                 exit_code: decision_exit_code(d),
                 stdout: Vec::new(),
@@ -1298,6 +1351,17 @@ fn run_sync_spends(args: &[String]) -> Result<RunOutput, CliError> {
         stdout: b"SPENDS_SYNCED\n".to_vec(),
         stderr: String::new(),
     })
+}
+
+/// What a MATCH says about nonces repeated from earlier payments (§5.4 step 6).
+fn nonce_history_note(earlier: Option<Earlier>) -> String {
+    match earlier {
+        None => "note: signature nonces not compared with earlier payments (needs --electrum or --chain-cache)\n".into(),
+        Some(e) => format!(
+            "note: signature nonces compared with earlier payments the server showed ({} signatures compared, {} spends not comparable)\n",
+            e.compared, e.unverified
+        ),
+    }
 }
 
 fn run_check_signed(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput, CliError> {
@@ -1528,7 +1592,13 @@ fn run_check_signed(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOu
         Err(e) => return Err(e),
     };
 
-    let sc = check_signed(&approved, &signed_bytes);
+    let sc = match &chain_res.snapshot {
+        Some(s) => {
+            check_signed_with_history(&approved, &signed_bytes, &[], Some(&s.earlier_spends()))
+        }
+        None => check_signed(&approved, &signed_bytes),
+    };
+    let history_note = nonce_history_note(sc.earlier);
     if sc.decision == Decision::Reject {
         if let Some(ev_path) = evidence_path {
             ev_warn = evidence_warning(export_postsign_evidence(
@@ -1582,14 +1652,14 @@ fn run_check_signed(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOu
                             Ok(RunOutput {
                                 exit_code: EXIT_MATCH,
                                 stdout: text.into_bytes(),
-                                stderr: format!("{}{ev_warn}", chain_res.warning),
+                                stderr: format!("{}{history_note}{ev_warn}", chain_res.warning),
                             })
                         } else {
                             Ok(RunOutput {
                                 exit_code: EXIT_MATCH,
                                 stdout: format!("{}\n", hex_encode(tx_bytes)).into_bytes(),
                                 stderr: format!(
-                                    "{}BROADCAST: {}\n",
+                                    "{}{history_note}BROADCAST: {}\n",
                                     chain_res.warning,
                                     format_display_txid(&txid)
                                 ),
@@ -1660,10 +1730,11 @@ fn run_check_signed(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOu
     if as_json {
         let txid = (sc.decision == Decision::Matched).then(|| approved.tx().txid());
         let text = render_signed_json(&sc, txid);
+        let note = txid.map_or("", |_| &history_note);
         return Ok(RunOutput {
             exit_code,
             stdout: text.into_bytes(),
-            stderr: format!("{}{ev_warn}", chain_res.warning),
+            stderr: format!("{}{note}{ev_warn}", chain_res.warning),
         });
     }
 
@@ -1671,7 +1742,7 @@ fn run_check_signed(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOu
         (Decision::Matched, Some(tx_bytes)) => Ok(RunOutput {
             exit_code: EXIT_MATCH,
             stdout: format!("{}\n", hex_encode(tx_bytes)).into_bytes(),
-            stderr: chain_res.warning,
+            stderr: chain_res.warning + &history_note,
         }),
         (d, _) => {
             let reasons: Vec<&str> = sc.findings.iter().map(signed_finding_tag).collect();

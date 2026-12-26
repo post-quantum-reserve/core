@@ -25,6 +25,7 @@ def lockedTriples : List (Name × Name × Name) := [
   (`ConsensusRules.compress_canonical, `ConsensusRules.CompressCanonicalStmt, `ConsensusRules.AsertSpec),
   (`ConsensusRules.compress_monotone, `ConsensusRules.CompressMonotoneStmt, `ConsensusRules.AsertSpec),
   (`ConsensusRules.expected_nbits_canonical, `ConsensusRules.ExpectedNBitsCanonicalStmt, `ConsensusRules.AsertSpec),
+  (`ConsensusRules.nbits_valid, `ConsensusRules.NBitsValidStmt, `ConsensusRules.AsertSpec),
   (`ConsensusRules.asert_range, `ConsensusRules.AsertRangeStmt, `ConsensusRules.AsertSpec),
   (`ConsensusRules.asert_schedule_fixed_point, `ConsensusRules.AsertScheduleFixedPointStmt, `ConsensusRules.AsertSpec),
   (`ConsensusRules.asert_half_life, `ConsensusRules.AsertHalfLifeStmt, `ConsensusRules.AsertSpec),
@@ -32,7 +33,69 @@ def lockedTriples : List (Name × Name × Name) := [
   (`ConsensusRules.asert_height_antitone, `ConsensusRules.AsertHeightAntitoneStmt, `ConsensusRules.AsertSpec),
   (`ConsensusRules.timestamps_monotone, `ConsensusRules.TimestampsMonotoneStmt, `ConsensusRules.AsertSpec),
   (`ConsensusRules.template_timestamp_valid, `ConsensusRules.TemplateTimestampValidStmt, `ConsensusRules.AsertSpec),
-  (`ConsensusRules.no_seven_equal_timestamps, `ConsensusRules.NoSevenEqualTimestampsStmt, `ConsensusRules.AsertSpec)]
+  (`ConsensusRules.no_seven_equal_timestamps, `ConsensusRules.NoSevenEqualTimestampsStmt, `ConsensusRules.AsertSpec),
+  (`ConsensusRules.timestamps_iff, `ConsensusRules.TimestampsIffStmt, `ConsensusRules.AsertSpec),
+  (`ConsensusRules.template_timestamp_least, `ConsensusRules.TemplateTimestampLeastStmt, `ConsensusRules.AsertSpec),
+  (`ConsensusRules.digest_big_endian, `ConsensusRules.DigestBigEndianStmt, `ConsensusRules.ChainSpec),
+  (`ConsensusRules.digest_bijection, `ConsensusRules.DigestBijectionStmt, `ConsensusRules.ChainSpec),
+  (`ConsensusRules.chain_pow_iff, `ConsensusRules.ChainPowIffStmt, `ConsensusRules.ChainSpec),
+  (`ConsensusRules.pow_target_monotone, `ConsensusRules.PowTargetMonotoneStmt, `ConsensusRules.ChainSpec),
+  (`ConsensusRules.block_work_floor, `ConsensusRules.BlockWorkFloorStmt, `ConsensusRules.ChainSpec),
+  (`ConsensusRules.block_work_complement, `ConsensusRules.BlockWorkComplementStmt, `ConsensusRules.ChainSpec),
+  (`ConsensusRules.block_work_range, `ConsensusRules.BlockWorkRangeStmt, `ConsensusRules.ChainSpec),
+  (`ConsensusRules.block_work_antitone, `ConsensusRules.BlockWorkAntitoneStmt, `ConsensusRules.ChainSpec),
+  (`ConsensusRules.tip_work_sum, `ConsensusRules.TipWorkSumStmt, `ConsensusRules.ChainSpec),
+  (`ConsensusRules.chain_work_prefix, `ConsensusRules.ChainWorkPrefixStmt, `ConsensusRules.ChainSpec),
+  (`ConsensusRules.tip_work_extend, `ConsensusRules.TipWorkExtendStmt, `ConsensusRules.ChainSpec),
+  (`ConsensusRules.tip_work_increases, `ConsensusRules.TipWorkIncreasesStmt, `ConsensusRules.ChainSpec),
+  (`ConsensusRules.work_fits, `ConsensusRules.WorkFitsStmt, `ConsensusRules.ChainSpec),
+  (`ConsensusRules.fork_choice_exists, `ConsensusRules.ForkChoiceExistsStmt, `ConsensusRules.ChainSpec),
+  (`ConsensusRules.fork_choice_iff, `ConsensusRules.ForkChoiceIffStmt, `ConsensusRules.ChainSpec),
+  (`ConsensusRules.fork_choice_agreement, `ConsensusRules.ForkChoiceAgreementStmt, `ConsensusRules.ChainSpec),
+  (`ConsensusRules.fork_choice_step, `ConsensusRules.ForkChoiceStepStmt, `ConsensusRules.ChainSpec),
+  (`ConsensusRules.fork_from_ancestor, `ConsensusRules.ForkFromAncestorStmt, `ConsensusRules.ChainSpec),
+  (`ConsensusRules.Weight.testnet_profile, `ConsensusRules.Weight.TestnetProfileStmt, `ConsensusRules.WeightSpec),
+  (`ConsensusRules.Weight.compact_size, `ConsensusRules.Weight.CompactSizeStmt, `ConsensusRules.WeightSpec),
+  (`ConsensusRules.Weight.tx_length, `ConsensusRules.Weight.TxLengthStmt, `ConsensusRules.WeightSpec),
+  (`ConsensusRules.Weight.tx_measure, `ConsensusRules.Weight.TxMeasureStmt, `ConsensusRules.WeightSpec),
+  (`ConsensusRules.Weight.measures_eq, `ConsensusRules.Weight.MeasuresStmt, `ConsensusRules.WeightSpec),
+  (`ConsensusRules.Weight.block_length, `ConsensusRules.Weight.BlockLengthStmt, `ConsensusRules.WeightSpec),
+  (`ConsensusRules.Weight.framed_block, `ConsensusRules.Weight.FramedBlockStmt, `ConsensusRules.WeightSpec),
+  (`ConsensusRules.Weight.block_weight_exact, `ConsensusRules.Weight.BlockWeightExactStmt, `ConsensusRules.WeightSpec),
+  (`ConsensusRules.Weight.weight_valid_iff, `ConsensusRules.Weight.WeightValidIffStmt, `ConsensusRules.WeightSpec),
+  (`ConsensusRules.Weight.wire_bound, `ConsensusRules.Weight.WireBoundStmt, `ConsensusRules.WeightSpec),
+  (`ConsensusRules.Weight.sig_inputs_bound, `ConsensusRules.Weight.SigInputsBoundStmt, `ConsensusRules.WeightSpec),
+  (`ConsensusRules.Weight.loose_spendable_bound, `ConsensusRules.Weight.LooseSpendableBoundStmt, `ConsensusRules.WeightSpec),
+  (`ConsensusRules.Weight.spendable_bound, `ConsensusRules.Weight.SpendableBoundStmt, `ConsensusRules.WeightSpec),
+  (`ConsensusRules.Weight.spendable_overflow, `ConsensusRules.Weight.SpendableOverflowStmt, `ConsensusRules.WeightSpec),
+  (`ConsensusRules.Weight.boundary_shapes, `ConsensusRules.Weight.BoundaryShapesStmt, `ConsensusRules.WeightSpec),
+  (`ConsensusRules.Weight.boundary_blocks, `ConsensusRules.Weight.BoundaryBlocksStmt, `ConsensusRules.WeightSpec),
+  (`ConsensusRules.Spend.spend_exact, `ConsensusRules.Spend.SpendExactStmt, `ConsensusRules.SpendSpec),
+  (`ConsensusRules.Spend.block_exact, `ConsensusRules.Spend.BlockExactStmt, `ConsensusRules.SpendSpec),
+  (`ConsensusRules.Spend.spend_conserves, `ConsensusRules.Spend.SpendConservesStmt, `ConsensusRules.SpendSpec),
+  (`ConsensusRules.Spend.block_conserves, `ConsensusRules.Spend.BlockConservesStmt, `ConsensusRules.SpendSpec),
+  (`ConsensusRules.Spend.chain_supply, `ConsensusRules.Spend.ChainSupplyStmt, `ConsensusRules.SpendSpec),
+  (`ConsensusRules.Spend.no_double_spend, `ConsensusRules.Spend.NoDoubleSpendStmt, `ConsensusRules.SpendSpec),
+  (`ConsensusRules.Spend.input_provenance, `ConsensusRules.Spend.InputProvenanceStmt, `ConsensusRules.SpendSpec),
+  (`ConsensusRules.Spend.created_fresh, `ConsensusRules.Spend.CreatedFreshStmt, `ConsensusRules.SpendSpec),
+  (`ConsensusRules.Spend.key_binding, `ConsensusRules.Spend.KeyBindingStmt, `ConsensusRules.SpendSpec),
+  (`ConsensusRules.Spend.wrong_key_rejects, `ConsensusRules.Spend.WrongKeyRejectsStmt, `ConsensusRules.SpendSpec),
+  (`ConsensusRules.Spend.cross_scheme_rejects, `ConsensusRules.Spend.CrossSchemeRejectsStmt, `ConsensusRules.SpendSpec),
+  (`ConsensusRules.Spend.measures_exact, `ConsensusRules.Spend.MeasuresStmt, `ConsensusRules.SpendSpec),
+  (`ConsensusRules.Spend.set_ops, `ConsensusRules.Spend.SetOpsStmt, `ConsensusRules.SpendSpec),
+  (`ConsensusRules.Spend.message_exact, `ConsensusRules.Spend.MessageStmt, `ConsensusRules.SpendSpec),
+  (`ConsensusRules.Spend.replay_steps, `ConsensusRules.Spend.ReplayStmt, `ConsensusRules.SpendSpec),
+  (`ConsensusRules.Spend.one_burn, `ConsensusRules.Spend.OneBurnStmt, `ConsensusRules.SpendSpec),
+  (`ConsensusRules.Spend.burn_bytes, `ConsensusRules.Spend.BurnBytesStmt, `ConsensusRules.SpendSpec),
+  (`ConsensusRules.Spend.maturity, `ConsensusRules.Spend.MaturityStmt, `ConsensusRules.SpendSpec),
+  (`ConsensusRules.ValidBlock.block_exact, `ConsensusRules.ValidBlock.BlockExactStmt, `ConsensusRules.ValidBlockSpec),
+  (`ConsensusRules.ValidBlock.genesis_exact, `ConsensusRules.ValidBlock.GenesisExactStmt, `ConsensusRules.ValidBlockSpec),
+  (`ConsensusRules.ValidBlock.chain_steps, `ConsensusRules.ValidBlock.ChainStepsStmt, `ConsensusRules.ValidBlockSpec),
+  (`ConsensusRules.ValidBlock.chain_parts, `ConsensusRules.ValidBlock.ChainPartsStmt, `ConsensusRules.ValidBlockSpec),
+  (`ConsensusRules.ValidBlock.chain_supply, `ConsensusRules.ValidBlock.ChainSupplyStmt, `ConsensusRules.ValidBlockSpec),
+  (`ConsensusRules.ValidBlock.block_limits, `ConsensusRules.ValidBlock.BlockLimitsStmt, `ConsensusRules.ValidBlockSpec),
+  (`ConsensusRules.ValidBlock.best_chain, `ConsensusRules.ValidBlock.BestChainStmt, `ConsensusRules.ValidBlockSpec),
+  (`ConsensusRules.ValidBlock.reorg, `ConsensusRules.ValidBlock.ReorgStmt, `ConsensusRules.ValidBlockSpec)]
 
 /-- Locked statements that are not a locked predicate applied to one locked
 definition (`AsertRangeFor asertNextTarget`), each with the reason it needs no
@@ -144,6 +207,12 @@ partial def reachable (env : Environment) : List Name → NameSet → NameSet
         | none => []
       reachable env (used ++ todo) (seen.insert n)
 
+/-- Whether `s` is a name Lean gives an unnamed instance, such as `instDecidableEqCoin`. -/
+def isInstanceName (s : String) : Bool :=
+  match s.toList with
+  | 'i' :: 'n' :: 's' :: 't' :: c :: _ => c.isUpper
+  | _ => false
+
 /-- Whether Lean generated `n`: a projection, a recursor or helper of an inductive
 type, an unnamed instance, or a `notation`. -/
 def isGenerated (env : Environment) (c : ConstantInfo) : Bool :=
@@ -152,7 +221,7 @@ def isGenerated (env : Environment) (c : ConstantInfo) : Bool :=
   let ofInductive := match env.find? n.getPrefix with
     | some (.inductInfo _) | some (.ctorInfo _) => true
     | _ => false
-  n.isInternal || env.isProjectionFn n || n.components.any (·.toString.startsWith "inst") ||
+  n.isInternal || env.isProjectionFn n || n.components.any (isInstanceName ·.toString) ||
     c.type.isConstOf ``ParserDescr || c.type.isConstOf ``TrailingParserDescr ||
     (ofInductive && ["casesOn", "recOn", "below", "brecOn", "noConfusion", "noConfusionType",
       "ctorIdx", "toCtorIdx", "ofNat", "ctorElim", "ctorElimType", "elim"].contains last)

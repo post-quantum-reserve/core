@@ -16,7 +16,7 @@ In a second terminal, run the following steps. Wait for the matching `PASS <step
 package=org.continuon.aegis.restart
 for step in init missing cancel release again rollback recover final; do
     adb shell am force-stop "$package"
-    adb shell am start -n "$package/org.continuon.aegis.RestartProbe" --es step "$step"
+    adb shell am start --activity-clear-task -n "$package/org.continuon.aegis.RestartProbe" --es step "$step"
     printf 'After PASS %s, press Enter\n' "$step"
     read -r answer
 done
@@ -33,4 +33,4 @@ done
 | recover | Require HOLD even after restoration, then accept fresh chain import and authenticated recovery. |
 | final | Reopen and redisplay the same approval without a second charge. |
 
-The Rust fixture exporter in [app_flow.rs](../../../crates/aegis-jni/tests/app_flow.rs) builds the BIP 84 example wallet and PSBT. The probe backdates enrollment and Confirm by 91,000 seconds and supplies synthetic chain snapshots. The wait uses both clocks without changing device time. [signed.hex](signed.hex) is the finalized transaction from embit 0.8.0 signing the exported Relay PSBT with the public BIP 39 example mnemonic, as in [the independent Relay test](../../../crates/aegis-check/tests/cross/embit_relay.py). No signer, node or network is needed at runtime.
+The Rust fixture exporter in [app_flow.rs](../../../crates/aegis-jni/tests/app_flow.rs) builds the BIP 84 example wallet and PSBT. The probe backdates enrollment and Confirm by 91,000 seconds and supplies synthetic chain snapshots. The wait uses both clocks without changing device time. It also runs on the phone's running time, so the probe adds the same 91,000 seconds to the saved count. [signed.hex](signed.hex) is the finalized transaction from embit 0.8.0 signing the exported Relay PSBT with the public BIP 39 example mnemonic, as in [the independent Relay test](../../../crates/aegis-check/tests/cross/embit_relay.py). No signer, node or network is needed at runtime.

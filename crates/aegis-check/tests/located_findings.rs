@@ -370,7 +370,7 @@ fn two_forbidden_keys_on_output_zero_and_none_on_identical_output_one() {
 /// `30 * DAY = 2_592_000`):
 /// - Payee book has three entries:
 ///   - `payees[0]` ("Shop", `shop_s0`): `cap = 100_000`, `day_cap = 75_000`, `month_cap = 120_000`
-///   - `payees[1]` ("Shop", `shop_s1`): `cap = 40_000`,  `day_cap = 70_000`, `month_cap = 110_000`
+///   - `payees[1]` ("Shop", `shop_s1`): `cap = 49_999`,  `day_cap = 70_000`, `month_cap = 110_000`
 ///   - `payees[2]` ("Other", `other_s`): `cap = 10_000`, `day_cap = 1_000`,   `month_cap = 1_000`
 /// - Payment `p` (`txid = [0xa6; 32]`) pays `50_000` sats to `shop_s0` and `49_500`
 ///   sats change (`fee = 500` sats). `paidTo` sums by name, so both "Shop" entries
@@ -380,23 +380,23 @@ fn two_forbidden_keys_on_output_zero_and_none_on_identical_output_one() {
 /// 1. Empty history:
 ///    - "Shop" entries 0 & 1: `payment = 50_000, day = 50_000, month = 50_000`
 ///    - "Other" entry 2:      `payment = 0, day = 0, month = 0`
-///    - Exceeded: entry 1 `cap` (`40_000 < 50_000`) -> `Payee(1)`.
+///    - Exceeded: entry 1 `cap` (`49_999 < 50_000`) -> `Payee(1)`.
 /// 2. 24h approval `h_day` at `time = 4_913_601` (`4_913_601 + 86_400 = 5_000_001 > 5_000_000`)
 ///    paying `[("Shop", 25_000), ("Other", 7_000)]`, plus ignored voided (`88_000`)
 ///    and same-txid (`77_000`) records:
 ///    - "Shop" entries 0 & 1: `payment = 50_000, day = 25_000 + 50_000 = 75_000, month = 75_000`
 ///    - "Other" entry 2:      `payment = 0, day = 7_000, month = 7_000` (unpaid in `p`, so no cap finding)
-///    - Exceeded: entry 1 `cap` (`40_000 < 50_000`) -> `Payee(1)`,
+///    - Exceeded: entry 1 `cap` (`49_999 < 50_000`) -> `Payee(1)`,
 ///      entry 1 `day_cap` (`70_000 < 75_000`) -> `Payee(1)` (entry 0's total equals its
 ///      cap: `75_000 < 75_000` is false).
 /// 3. 30d-only approval `h_month` at exact 24h expiry `time = 4_913_600`
 ///    (`4_913_600 + 86_400 = 5_000_000 <= 5_000_000`, excluded from 24h;
 ///    `4_913_600 + 2_592_000 = 7_505_600 > 5_000_000`, counted in 30d) paying
-///    `[("Shop", 65_000)]`, plus an approval at exact 30d expiry `time = 2_408_000`
+///    `[("Shop", 60_001)]`, plus an approval at exact 30d expiry `time = 2_408_000`
 ///    (`2_408_000 + 2_592_000 = 5_000_000 <= 5_000_000`, excluded from both) paying `99_000`:
-///    - "Shop" entries 0 & 1: `payment = 50_000, day = 50_000, month = 65_000 + 50_000 = 115_000`
-///    - Exceeded: entry 1 `cap` (`40_000 < 50_000`) -> `Payee(1)`,
-///      entry 1 `month_cap` (`110_000 < 115_000`) -> `Payee(1)`.
+///    - "Shop" entries 0 & 1: `payment = 50_000, day = 50_000, month = 60_001 + 50_000 = 110_001`
+///    - Exceeded: entry 1 `cap` (`49_999 < 50_000`) -> `Payee(1)`,
+///      entry 1 `month_cap` (`110_000 < 110_001`) -> `Payee(1)`.
 /// 4. `h_day` raised to `25_001` and an approval of `44_999` in its last counted second of
 ///    the 30d window (`time = 2_408_001`, `2_408_001 + 2_592_000 = 5_000_001 > 5_000_000`):
 ///    - "Shop" entries 0 & 1: `payment = 50_000`, `day = 25_001 + 50_000 = 75_001`,
@@ -418,7 +418,7 @@ fn two_payee_entries_with_one_name_report_exact_payee_index_and_totals() {
             ..enrolled_payee("Shop", shop_s0.clone())
         },
         Payee {
-            cap: Some(40_000),
+            cap: Some(49_999),
             day_cap: Some(70_000),
             month_cap: Some(110_000),
             ..enrolled_payee("Shop", shop_s1)
@@ -528,9 +528,9 @@ fn two_payee_entries_with_one_name_report_exact_payee_index_and_totals() {
         Approval {
             txid: [0xc4; 32],
             time: 4_913_600,
-            debit: 65_000,
+            debit: 60_001,
             voided: false,
-            paid: vec![("Shop".into(), 65_000)],
+            paid: vec![("Shop".into(), 60_001)],
         },
         h_voided,
         h_same_txid,
@@ -539,7 +539,7 @@ fn two_payee_entries_with_one_name_report_exact_payee_index_and_totals() {
     let month_only_shop = PayeeTotals {
         payment: 50_000,
         day: 50_000,
-        month: 115_000,
+        month: 110_001,
     };
     assert_eq!(
         payee_totals(&ctx, &p),

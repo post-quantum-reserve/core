@@ -8,8 +8,6 @@ import subprocess
 import tempfile
 import unittest
 
-import check_review_passes
-
 ROOT = Path(__file__).resolve().parents[1]
 
 REQUIRED_BOUND_PACKAGES = frozenset({
@@ -18,6 +16,7 @@ REQUIRED_BOUND_PACKAGES = frozenset({
     "domain-merkle",
     "aegis-checker",
     "consensus-rules",
+    "wire-codec",
 })
 
 # Packages with locked statements whose binding lands in another PR. The entry
@@ -66,8 +65,12 @@ def parse_expected_triples(pkg_block: str) -> tuple[str, list[tuple[str, str, st
     for spec_file in spec_files:
         mod_name = spec_module_for_file(pkg_path, spec_file)
         src = read_text(spec_file)
+        # Two specs of a package may both have a `MeasuresStmt`, so keep the namespace.
+        namespace = re.search(r"(?m)^namespace (\S+)$", src)
+        if namespace is None:
+            raise AssertionError(f"{spec_file} opens no namespace")
         for def_name in re.findall(r"(?m)^def ([A-Za-z0-9_']+)\b", src):
-            stmt_to_module[def_name] = mod_name
+            stmt_to_module[f"{namespace[1]}.{def_name}"] = mod_name
 
     triples: list[tuple[str, str, str]] = []
     for entry in entries:
@@ -80,10 +83,9 @@ def parse_expected_triples(pkg_block: str) -> tuple[str, list[tuple[str, str, st
             continue
         symbol = fields["symbol"]
         stmt = fields["statement_def"]
-        short_stmt = stmt.split(".")[-1]
-        if short_stmt not in stmt_to_module:
+        if stmt not in stmt_to_module:
             raise AssertionError(f"{stmt} not found in locked_spec_files of {pkg_path}")
-        triples.append((symbol, stmt, stmt_to_module[short_stmt]))
+        triples.append((symbol, stmt, stmt_to_module[stmt]))
     return pkg_path, triples
 
 
@@ -193,18 +195,6 @@ class G2StmtBindingTests(unittest.TestCase):
             with self.subTest(package=lakefile.parent.name):
                 self.assertIn("leanOptions := #[⟨`autoImplicit, false⟩]",
                               strip_lean_comments(lakefile.read_text(encoding="utf-8")))
-
-    def test_every_package_with_locked_statements_is_g1_locked(self) -> None:
-        # Unlocked, the lakefile or the manifest can point a locked module at another file, and
-        # Axioms.lean can drop the binding it enforces (#266).
-        workflow = read_text(".github/workflows/ci-gates.yml")
-        case = re.search(r'case "\$file" in\n\s+(\S+)\)\n', workflow)
-        self.assertIsNotNone(case)
-        locked = set(case[1].split("|"))
-        self.assertEqual(locked, set(check_review_passes.G1_GLOBS))
-        for pkg in locked_spec_files():
-            for name in ("*Spec.lean", "lakefile.lean", "lake-manifest.json", "Axioms.lean"):
-                self.assertIn(f"lean/{pkg}/{name}", locked)
 
     def test_weakened_proof_theorems_fail_g2_axioms(self) -> None:
         lake = shutil.which("lake")

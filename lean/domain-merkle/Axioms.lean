@@ -134,6 +134,12 @@ partial def reachable (env : Environment) : List Name → NameSet → NameSet
         | none => []
       reachable env (used ++ todo) (seen.insert n)
 
+/-- Whether `s` is a name Lean gives an unnamed instance, such as `instDecidableEqCoin`. -/
+def isInstanceName (s : String) : Bool :=
+  match s.toList with
+  | 'i' :: 'n' :: 's' :: 't' :: c :: _ => c.isUpper
+  | _ => false
+
 /-- Whether Lean generated `n`: a projection, a recursor or helper of an inductive
 type, an unnamed instance, or a `notation`. -/
 def isGenerated (env : Environment) (c : ConstantInfo) : Bool :=
@@ -142,7 +148,7 @@ def isGenerated (env : Environment) (c : ConstantInfo) : Bool :=
   let ofInductive := match env.find? n.getPrefix with
     | some (.inductInfo _) | some (.ctorInfo _) => true
     | _ => false
-  n.isInternal || env.isProjectionFn n || n.components.any (·.toString.startsWith "inst") ||
+  n.isInternal || env.isProjectionFn n || n.components.any (isInstanceName ·.toString) ||
     c.type.isConstOf ``ParserDescr || c.type.isConstOf ``TrailingParserDescr ||
     (ofInductive && ["casesOn", "recOn", "below", "brecOn", "noConfusion", "noConfusionType",
       "ctorIdx", "toCtorIdx", "ofNat", "ctorElim", "ctorElimType", "elim"].contains last)

@@ -17,7 +17,7 @@ object Aegis {
     private lateinit var vault: Vault
     private lateinit var chain: ChainStore
     private lateinit var server: ServerStore
-    lateinit var evidence: File
+    internal lateinit var evidence: File
         private set
 
     /** Why opening failed, shown instead of any screen. */
@@ -41,7 +41,7 @@ object Aegis {
         handle = 0L
         return try {
             val l = vault.load()
-            handle = Native.appOpen(l.config, l.ledger)
+            handle = Native.appOpen(l.config, l.ledger, uptime())
             openError = if (handle == 0L) "Stored state refused: " + Native.lastError() else null
             handle != 0L
         } catch (e: Exception) {
@@ -101,11 +101,14 @@ object Aegis {
 
     fun signer(): Signature = vault.configSigner()
 
+    /** Save how long the waits have run. Every other save does so too. */
+    @Synchronized
+    fun saveTimer(): JSONObject = ledger { h, s -> Native.appSaveTimer(h, s) }
+
     @Synchronized
     fun view(): JSONObject {
-        if (handle == 0L) return JSONObject().put("result", "error").put("error", openError ?: "Aegis is not open.")
         // After a freeze the in-memory state may not match the file: show nothing from it.
-        if (!vault.ready()) return JSONObject().put("result", "error").put("error", RECOVERY)
+        if (!ready()) return JSONObject().put("result", "error").put("error", if (handle == 0L) openError ?: "Aegis is not open." else RECOVERY)
         // Pending rule changes take effect only after both clocks pass.
         val mtp = chain.head()?.mtp
         return JSONObject(Native.appView(handle, now(), (mtp ?: 0L).coerceAtLeast(0L)))
@@ -126,7 +129,8 @@ object Aegis {
      * if never. The bridge refuses a snapshot this calls never synced. */
     @Synchronized
     fun chainAge(): Long {
-        val p = if (handle == 0L) null else JSONObject(Native.appSyncPlan(handle))
+        val h = latest()
+        val p = if (h == 0L) null else JSONObject(Native.appSyncPlan(h))
         if (p?.optString("result") == "ok") {
             val from = chain.head()?.account
             if (from != p.getString("account") && (from != null || synced(p))) return Long.MAX_VALUE
@@ -170,8 +174,9 @@ object Aegis {
     /** The enrolled account's network, also while frozen; null if none. */
     @Synchronized
     fun enrolledNetwork(): String? {
-        if (handle == 0L) return null
-        val p = JSONObject(Native.appSyncPlan(handle))
+        val h = latest()
+        if (h == 0L) return null
+        val p = JSONObject(Native.appSyncPlan(h))
         return if (p.optString("result") == "ok") JSONObject(p.getString("plan")).getString("network") else null
     }
 
@@ -191,9 +196,10 @@ object Aegis {
      * leaves the stored headers unread. */
     @Synchronized
     fun syncJob(startOver: Boolean): SyncJob {
-        check(handle != 0L) { openError ?: "Aegis is not open." }
+        val h = latest()
+        check(h != 0L) { openError ?: "Aegis is not open." }
         val s = checkNotNull(server.get()) { "Set an Electrum server on the Chain screen first." }
-        val p = JSONObject(Native.appSyncPlan(handle))
+        val p = JSONObject(Native.appSyncPlan(h))
         check(p.optString("result") == "ok") { p.optString("error") }
         return SyncJob(p.getString("plan"), s, if (startOver) null else server.headers())
     }
@@ -212,8 +218,23 @@ object Aegis {
 
     private const val RECOVERY = "HOLD: restore the latest sealed file, restart and authenticate with fresh chain data."
 
+    /**
+     * Whether the app may act: nothing is frozen, and [handle] holds what the
+     * sealed file holds. If that is not certain, because a save failed or an
+     * interrupted one has only now been finished, the state is read again from
+     * the file first. Everything that acts on [handle] asks this before it does,
+     * so this also brings the waits up to date.
+     */
     @Synchronized
-    fun ready(): Boolean = handle != 0L && vault.ready()
+    fun ready(): Boolean = ::vault.isInitialized && (handle != 0L || reload()) && vault.ready() && (vault.inStep || reload()) &&
+        Native.appTick(handle, uptime())
+
+    /** [handle], as recent as it can be, also while frozen: a sync needs only
+     * the account, and a recovery that failed halfway needs a new sync. */
+    private fun latest(): Long {
+        ready()
+        return handle
+    }
 
     @Synchronized
     fun generation(): Long = vault.currentGeneration()
@@ -232,17 +253,19 @@ object Aegis {
     fun recover(authed: Signature) {
         val raw = checkNotNull(chain.reimported) { "Sync the chain first." }
         check(raw == chain.get() && Native.freshChain(raw, now())) { "Sync the chain again: fresh, valid chain data is needed." }
-        // The restored file may be ahead of this process's memory. Reopen
-        // from it before the freeze is lifted, and keep the import until then.
-        vault.recover(authed, raw) { reload() }
-        chain.consumeReimport()
-        // The import was made while frozen, so its spends are not yet in the
-        // rollback-protected ledger. Record them now; an older chain.sealed
-        // put back later must not be able to hide them.
-        val r = ledger { h, s -> Native.appObserve(h, s, raw, now()) }
-        check(r.optString("result") == "ok") {
-            "Recovered, but the chain's spends were not recorded (" + r.optString("error") + "). Sync the chain again."
+        // Before the freeze is lifted, and keeping the import until then:
+        vault.recover(authed, raw) {
+            // The restored file may be ahead of this process's memory.
+            check(reload()) { "The restored state did not open; still frozen." }
+            // The import was made while frozen, so its spends are not yet in the
+            // rollback-protected ledger. Record them now; an older chain.sealed
+            // put back later must not be able to hide them.
+            val r = JSONObject(Native.appObserve(handle, vault.Writer(null), raw, now()))
+            check(r.optString("result") == "ok") {
+                "Still frozen: the chain's spends were not recorded (" + r.optString("error") + "). Try again."
+            }
         }
+        chain.consumeReimport()
     }
 
     /** Run a ledger-only operation (no authentication). */
@@ -255,20 +278,16 @@ object Aegis {
 
     private fun run(authed: Signature?, op: (Long, Native.Sink) -> String): JSONObject {
         if (!ready()) return hold(RECOVERY)
-        val before = generation()
         val w = vault.Writer(authed)
-        val r = JSONObject(op(handle, w))
-        // Finish a publication that landed but failed before its commit marker
-        // (Vault.checkedBytes), so the generation check below sees it.
-        vault.ready()
-        // A commit followed by an error (a spend recorded, then a refusal;
-        // or a write JNI could not acknowledge) may leave this handle behind
-        // disk. Reload from the sealed file instead of using stale memory.
-        // A backup check gives its result even when the record was not saved.
-        val failed = r.optString("result") == "error" || !r.optBoolean("saved", true)
-        if (failed && before != generation()) {
-            if (!reload()) return hold(RECOVERY)
+        var acknowledged = false
+        val r = try {
+            // A save followed by an error may be one that Rust does not know
+            // of. A backup check and a signed one give a result without a save.
+            JSONObject(op(handle, w)).also { acknowledged = it.optString("result") != "error" && it.optBoolean("saved", true) }
+        } finally {
+            if (w.used && !acknowledged) vault.distrust()
         }
+        // Reads the state again from the file after any save that failed.
         if (!ready()) return hold(RECOVERY)
         w.error?.let { if (r.optString("result") == "error") r.put("error", r.optString("error") + " (" + it + ")") }
         return r
@@ -283,9 +302,17 @@ object Aegis {
         return decided(Native.appCheck(handle, psbt, c, now(), intended))
     }
 
+    /** The summary of the payment on hold [txid], as [check] gives it. */
+    @Synchronized
+    fun review(txid: String): JSONObject {
+        if (!ready()) return hold(RECOVERY)
+        val c = chain.get() ?: return hold("Sync the chain first, on the Chain and server screen.")
+        return decided(Native.appReview(handle, txid, c, now()))
+    }
+
     @Synchronized
     fun checkSigned(txid: String, returned: ByteArray): JSONObject =
-        ledger { h, s -> Native.appCheckSigned(h, s, txid, returned) }
+        ledger { h, s -> Native.appCheckSigned(h, s, txid, returned, chain.get() ?: "", now()) }
             .let { if (it.has("decision")) it else hold(it.optString("error", "internal error")) }
 
     /** A receive address (§4.4), recorded as given out before it is returned.
@@ -313,9 +340,16 @@ object Aegis {
         return JSONObject(Native.appBuild(handle, request.toString(), c, now()))
     }
 
-    /** Forget a half-finished backup-check scan (§4.5). */
+    /** One frame of the account to enroll (§4.1); always answers with a "state". */
     @Synchronized
-    fun backupReset() {
+    fun enrollFrame(frame: String): JSONObject {
+        val r = if (ready()) JSONObject(Native.appEnrollFrame(handle, frame)) else hold(RECOVERY)
+        return if (r.has("state")) r else r.put("state", "error")
+    }
+
+    /** Forget a half-finished scan of an account (§4.1, §4.5). */
+    @Synchronized
+    fun accountScanReset() {
         if (handle != 0L) Native.appBackupReset(handle)
     }
 
@@ -343,6 +377,49 @@ object Aegis {
     @Synchronized
     fun recoveryCard(): JSONObject =
         if (ready()) JSONObject(Native.appRecoveryCard(handle)) else hold(RECOVERY)
+
+    /**
+     * Keep the record [o] of a refused payment (§7 step 4), for [record]. The
+     * same refusal again, as when its page is drawn again, keeps nothing new.
+     * Sealed like the chain data: a report in it names the account and payees.
+     */
+    @Synchronized
+    fun keep(why: String, o: JSONObject) {
+        val last = records().firstOrNull { it.endsWith("-$why$SEALED") }?.let(::record)
+        // A Trezor's result has no file, and its reasons are one level down.
+        fun what(r: JSONObject): List<String?> {
+            val s = r.optJSONObject("summary")
+            val report = s?.optJSONObject("report")
+            return listOf(r.opt("psbt"), s?.opt("txid"), s?.opt("intended"), s?.opt("findings"), report?.opt("findings"), report?.has("default")).map { it?.toString() }
+        }
+        if (last != null && what(last) == what(o)) return
+        // Two in one second must not share a file: the later one would replace the other.
+        val now = generateSequence(now()) { it + 1 }.first { !File(evidence, "$it-$why$SEALED").exists() }
+        val f = AtomicFile(File(evidence, "$now-$why$SEALED"))
+        val out = f.startWrite()
+        try {
+            out.write(vault.sealFile(EVIDENCE, o.put("time", now).toString().toByteArray(Charsets.UTF_8)))
+            f.finishWrite(out)
+        } catch (e: Exception) {
+            f.failWrite(out)
+            throw e
+        }
+    }
+
+    /** The names of the kept records, `<time>-<why>.…`, newest first. */
+    @Synchronized
+    fun records(): List<String> = evidence.list().orEmpty().filter { it.endsWith(SEALED) || it.endsWith(".json") }
+        .sortedByDescending { it.substringBefore('-').toLongOrNull() ?: 0 }
+
+    /** A kept record, or null if it does not open. An older build wrote plain JSON. */
+    @Synchronized
+    fun record(name: String): JSONObject? = runCatching {
+        val b = AtomicFile(File(evidence, name)).readFully()
+        JSONObject(String(if (name.endsWith(SEALED)) vault.openFile(EVIDENCE, b) else b, Charsets.UTF_8))
+    }.getOrNull()
+
+    private const val SEALED = ".sealed"
+    private const val EVIDENCE = "aegis evidence v1"
 
     /** A check result; an answer without a decision (an error) is a HOLD. */
     private fun decided(raw: String): JSONObject {
@@ -431,7 +508,7 @@ class ChainStore(context: Context, private val vault: Vault) {
             a.finishWrite(out)
             // Only an import made while frozen can authorise recovery, so a
             // snapshot imported before the freeze never counts as fresh.
-            reimported = if (vault.ready()) null else json
+            reimported = if (vault.frozen) json else null
             head = null
             storedAt = began
             digest = sha256(json)

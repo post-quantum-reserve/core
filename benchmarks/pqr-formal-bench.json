@@ -1,7 +1,7 @@
 {
   "schema_version": "1.0.0",
   "benchmark_name": "pqr-formal-bench",
-  "repository": "https://github.com/post-quantum-reserve/core",
+  "repository": "https://github.com/continuon-org/core",
   "license": "MIT OR Apache-2.0",
   "ml_training_and_eval_permissive": true,
   "lean_toolchain": "leanprover/lean4:v4.36.0",

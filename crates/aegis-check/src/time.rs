@@ -12,7 +12,9 @@
 //!   before the synced tip ([`Clocks::date`]). That tip may itself be old, and
 //!   nothing here can tell, because a clock set back to the time of the sync
 //!   agrees with it. The caller must pass a tip synced recently by a clock
-//!   nobody can set, as the app's `Aegis.datedChain` does. Dating is
+//!   nobody can set, as the app's `Aegis.datedChain` does. A wrong date still
+//!   ends no wait early where the state has a [`crate::timer::Timer`]:
+//!   [`RuleTime::since`] then counts from the later date. Dating is
 //!   refused while the phone clock runs more than [`MAX_CLOCK_AHEAD`] ahead of
 //!   the MTP, since a record dated into the future would stay counted, or keep
 //!   a delay running, for the whole skew.
@@ -107,6 +109,25 @@ impl Clocks {
         }
     }
 
+    /// When a wait with `left` seconds on the timer ([`crate::timer`]) ends, for
+    /// the screens; 0 if none are left. On the phone clock, which the owner
+    /// reads: the median time past is as old as the last sync, and would show
+    /// an end hours too early. No rule may read it. A phone clock before 1970
+    /// arrives as a number past `i64::MAX` and tells nothing, so the rules'
+    /// clock stands in for it.
+    pub(crate) fn shown_after(self, left: u64) -> u64 {
+        let from = if i64::try_from(self.phone).is_ok() {
+            self.phone
+        } else {
+            self.rule().0
+        };
+        if left == 0 {
+            0
+        } else {
+            from.saturating_add(left)
+        }
+    }
+
     /// The phone clock is within `secs` of `synced_at`, the phone-clock time
     /// of the last sync (§5.5). Both readings are phone time, so comparing
     /// them is sound.
@@ -127,6 +148,19 @@ impl RuleTime {
     /// as the rules compute them, so nothing wraps near `u64::MAX`.
     pub const fn reached(self, deadline: u128) -> bool {
         self.0 as u128 >= deadline
+    }
+
+    /// The date from which a record made at `date` counts when the phone's
+    /// timer has measured `waited` seconds since ([`crate::timer`]): never
+    /// before `date`, and never longer ago than it has waited. A deadline
+    /// `n` seconds after this one is reached only if both have passed `n`.
+    pub(crate) fn since(self, date: u64, waited: u64) -> u64 {
+        date.max(self.0.saturating_sub(waited))
+    }
+
+    /// How far `deadline` is away on this clock.
+    pub(crate) const fn until(self, deadline: u64) -> u64 {
+        deadline.saturating_sub(self.0)
     }
 }
 
@@ -153,6 +187,13 @@ mod tests {
         assert_eq!(Clocks::new(20, 10).rule().get(), 10);
         assert_eq!(Clocks::new(10, 20).date(), Ok(Dated(20)));
         assert_eq!(Clocks::new(20, 10).date(), Ok(Dated(20)));
+    }
+
+    #[test]
+    fn a_shown_end_counts_from_the_phone_clock_unless_it_is_before_1970() {
+        assert_eq!(Clocks::new(1_000, 300).shown_after(50), 1_050);
+        assert_eq!(Clocks::new(1_000, 300).shown_after(0), 0);
+        assert_eq!(Clocks::new(-5_i64 as u64, 300).shown_after(50), 350);
     }
 
     #[test]

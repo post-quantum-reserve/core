@@ -3,7 +3,7 @@ name: verify-before-pr
 description: Use before committing, pushing, opening a PR, or claiming any fix, test, or CI gate passes. Verifies live repo/PR state, independent expected values, fresh local gates G0-G3 and repo_lint.py, provenance honesty, and PR hygiene.
 license: MIT OR Apache-2.0
 metadata:
-  repository: post-quantum-reserve/core
+  repository: continuon-org/core
   version: "1.0"
 ---
 

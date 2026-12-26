@@ -3,8 +3,9 @@
 //!
 //! This is the arithmetic only: no difficulty adjustment, `n_bits` handling or fork-choice rule.
 //!
-//! Status: Rust-only prototype until the matching Lean spec and differential vectors land; it
-//! must not be called from consensus code before then (see `ARCHITECTURE.md` §8(a)).
+//! Status: prototype. The Lean model is `lean/consensus-rules/ConsensusRules/ChainSpec.lean`, and
+//! `tests/chain_vectors.rs` replays its vectors (samples, not a proof about this code). It must
+//! not be called from consensus code before its §8(a) admission (see `ARCHITECTURE.md`).
 
 use crate::u256::{checked_add_limbs, cmp_limbs, U256};
 use core::cmp::Ordering;
@@ -57,6 +58,111 @@ impl Ord for ChainWork {
 impl PartialOrd for ChainWork {
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
         Some(self.cmp(other))
+    }
+}
+
+/// Kani harnesses (Gate G3b). A harness is for every input unless its comment says "Bounded".
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+    use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
+    /// `(high, middle, low)` 128-bit parts, so the checks use the compiler's 128-bit arithmetic.
+    fn parts(x: &[u64; 6]) -> (u128, u128, u128) {
+        let wide = |i: usize| (x[i + 1] as u128) << 64 | x[i] as u128;
+        (wide(4), wide(2), wide(0))
+    }
+
+    #[kani::proof]
+    fn checked_add_is_exact() {
+        let total = ChainWork(kani::any());
+        let work = U256(kani::any());
+        let [a, b, c, d] = work.0;
+        let (high, middle, low) = parts(&total.0);
+        let (_, work_middle, work_low) = parts(&[a, b, c, d, 0, 0]);
+        let (low, carry) = low.overflowing_add(work_low);
+        let (middle, carry_1) = middle.overflowing_add(work_middle);
+        let (middle, carry_2) = middle.overflowing_add(carry as u128);
+        let expected = high
+            .checked_add((carry_1 || carry_2) as u128)
+            .map(|high| (high, middle, low));
+        assert_eq!(total.checked_add(&work).map(|w| parts(&w.0)), expected);
+    }
+
+    #[kani::proof]
+    fn order_is_numeric() {
+        let (a, b) = (ChainWork(kani::any()), ChainWork(kani::any()));
+        assert_eq!(a.cmp(&b), parts(&a.0).cmp(&parts(&b.0)));
+        assert_eq!(a.partial_cmp(&b), Some(a.cmp(&b)));
+    }
+
+    /// No panic for any target, and `None` only for zero.
+    ///
+    /// Bounded: this checks the value only for `T >= 2^255`, where it is 1, and as "at least 15"
+    /// up to the easiest consensus target. For the exact value, see
+    /// `block_work_is_exact_if_the_division_is`.
+    #[kani::proof]
+    #[kani::unwind(257)]
+    #[kani::solver(kissat)]
+    fn block_work_never_panics_and_is_bounded() {
+        let target = U256(kani::any());
+        // One assertion, because Kani writes a full trace for each one that follows a division,
+        // and that takes longer than the proof.
+        assert!(match block_work(&target) {
+            None => target == U256::ZERO,
+            Some(work) =>
+                target != U256::ZERO
+                    && (work == U256::ONE) == (target >= U256([0, 0, 0, 1 << 63]))
+                    && (target > U256([0, 0, 0, 1 << 60]) || work >= U256([15, 0, 0, 0])),
+        });
+    }
+
+    /// What the stub below was asked to divide (`n`, then `d`), and the quotient it gave.
+    static DIVISION: [AtomicU64; 12] = [const { AtomicU64::new(0) }; 12];
+
+    fn seen(i: usize) -> u64 {
+        DIVISION[i].load(Relaxed)
+    }
+
+    /// Stands in for `div_rem`: any answer, except for what is true of every exact quotient of
+    /// `n / d`: it is `n` when `d` is 1, and never above `n`.
+    fn any_division(n: &U256, d: &U256) -> Option<(U256, U256)> {
+        if *d == U256::ZERO {
+            return None;
+        }
+        let q = U256(kani::any());
+        kani::assume(q <= *n && (*d != U256::ONE || q == *n));
+        for i in 0..4 {
+            DIVISION[i].store(n.0[i], Relaxed);
+            DIVISION[4 + i].store(d.0[i], Relaxed);
+            DIVISION[8 + i].store(q.0[i], Relaxed);
+        }
+        Some((q, U256(kani::any())))
+    }
+
+    /// `block_work` is exact for every target, given that `div_rem` is.
+    ///
+    /// Proved here: for `T` from 1 to `2^256 - 2` it divides `n = 2^256 - d` by `d = T + 1` and
+    /// returns the quotient plus one, which is `floor((n + d) / d) = floor(2^256 / (T + 1))`.
+    #[kani::proof]
+    #[kani::unwind(33)]
+    #[kani::stub(U256::div_rem, any_division)]
+    fn block_work_is_exact_if_the_division_is() {
+        let target = U256(kani::any());
+        let work = block_work(&target);
+        let n = U256([seen(0), seen(1), seen(2), seen(3)]);
+        let d = U256([seen(4), seen(5), seen(6), seen(7)]);
+        let q = U256([seen(8), seen(9), seen(10), seen(11)]);
+        if target == U256::ZERO {
+            assert!(work.is_none());
+        } else if target == U256::MAX {
+            assert!(work == Some(U256::ONE));
+        } else {
+            assert!(target.checked_add(&U256::ONE) == Some(d));
+            // n + d = 2^256: `d - 1` more than `n` is the largest value, 2^256 - 1.
+            assert!(n.checked_add(&target) == Some(U256::MAX));
+            assert!(work.is_some() && work == q.checked_add(&U256::ONE));
+        }
     }
 }
 

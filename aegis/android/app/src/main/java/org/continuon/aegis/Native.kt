@@ -43,16 +43,23 @@ object Native {
     @JvmStatic external fun bbqrFrames(data: ByteArray, isPsbt: Boolean, maxChars: Int): String
 
     // Checker and state (aegis-check)
-    @JvmStatic external fun appOpen(config: ByteArray?, ledger: ByteArray?): Long
+    /** [uptime] is the seconds since the phone started, sleep included ([Aegis.uptime]). */
+    @JvmStatic external fun appOpen(config: ByteArray?, ledger: ByteArray?, uptime: Long): Long
+    /** Bring the waits up to [uptime]. Nobody can set that clock, unlike `now` (§3.1). */
+    @JvmStatic external fun appTick(h: Long, uptime: Long): Boolean
+    /** Save how long the waits have run, so that a restart loses little of it. */
+    @JvmStatic external fun appSaveTimer(h: Long, sink: Sink): String
     @JvmStatic external fun lastError(): String
     @JvmStatic external fun appFree(h: Long)
     @JvmStatic external fun appView(h: Long, now: Long, mtp: Long): String
     @JvmStatic external fun appEnroll(h: Long, sink: Sink, descriptor: String, network: String, now: Long): String
     @JvmStatic external fun appCheck(h: Long, psbt: ByteArray, chain: String, now: Long, intended: String): String
     @JvmStatic external fun appConfirm(h: Long, sink: Sink, psbt: ByteArray, chain: String, now: Long, intended: String, shown: String): String
+    /** The summary of a payment on hold, for the owner to read before the release (§5.6). Changes nothing. */
+    @JvmStatic external fun appReview(h: Long, txid: String, chain: String, now: Long): String
     @JvmStatic external fun appRelease(h: Long, sink: Sink, txid: String, chain: String, now: Long): String
     @JvmStatic external fun appCancel(h: Long, sink: Sink, txid: String, now: Long): String
-    @JvmStatic external fun appCheckSigned(h: Long, sink: Sink, txid: String, returned: ByteArray): String
+    @JvmStatic external fun appCheckSigned(h: Long, sink: Sink, txid: String, returned: ByteArray, chain: String, now: Long): String
     @JvmStatic external fun appRedisplay(h: Long, sink: Sink, txid: String, chain: String, now: Long): String
     @JvmStatic external fun appObserve(h: Long, sink: Sink, chain: String, now: Long): String
     @JvmStatic external fun appAddPayee(h: Long, sink: Sink, name: String, address: String, method: String, coolingOff: Long, now: Long, chain: String): String
@@ -61,6 +68,7 @@ object Native {
     @JvmStatic external fun appLoosens(h: Long, setting: String, now: Long, chain: String): Boolean
     /** Each call may use up an address (§4.4): call it only when the owner asks for one. */
     @JvmStatic external fun appReceive(h: Long, sink: Sink, chain: String, now: Long): String
+    @JvmStatic external fun appEnrollFrame(h: Long, frame: String): String
     @JvmStatic external fun appExposure(h: Long, chain: String, now: Long): String
     @JvmStatic external fun appPayRequest(h: Long, text: String): String
     @JvmStatic external fun appBuild(h: Long, request: String, chain: String, now: Long): String
@@ -70,12 +78,16 @@ object Native {
     @JvmStatic external fun appSyncPlan(h: Long): String
     /** Blocks on the network: call it on a background thread only. */
     @JvmStatic external fun chainSync(plan: String, settings: String, store: ByteArray?, now: Long, link: Link): String
+    /** The same, to send a signed transaction the phone built (§3.5). */
+    @JvmStatic external fun chainBroadcast(plan: String, settings: String, tx: ByteArray, link: Link): String
 
     // One session with a Trezor on USB (aegis-trezor). Each call answers with
     // a step (src/trezor.rs), which [TrezorRun] carries out.
     @JvmStatic external fun trezorNew(): Long
     @JvmStatic external fun trezorFree(t: Long)
     @JvmStatic external fun trezorEnroll(t: Long, network: String, kind: String, account: Int): String
+    /** Sign the released payment [txid] of [h] (from [appOpen]). It is checked again first, as in [appRedisplay]. */
+    @JvmStatic external fun trezorSign(t: Long, h: Long, sink: Sink, txid: String, chain: String, now: Long): String
     @JvmStatic external fun trezorReceive(t: Long, packet: ByteArray): String
     @JvmStatic external fun trezorAddressOnScreen(t: Long): String
     @JvmStatic external fun trezorScreensMatched(t: Long, yes: Boolean): String

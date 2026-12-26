@@ -19,17 +19,31 @@ on:
       - 'deny.toml'
       - 'Cargo.lock'
       - 'Cargo.toml'
+      - '.cargo'
       - '.cargo/**'
+      - '**/.gitattributes'
       - 'rust-toolchain.toml'
       - '.github/workflows/aegis-android-restart.yml'
+      - '.github/workflows/aegis-inputs.yml'
   workflow_dispatch:
 
 permissions:
   contents: read
 
+# A newer push cancels the older run.
+concurrency:
+  group: aegis-android-restart-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
+  inputs:
+    name: Inputs
+    uses: ./.github/workflows/aegis-inputs.yml
+
   probe:
     name: Restart probe on an emulator
+    needs: inputs
+    if: needs.inputs.outputs.run == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -72,8 +86,11 @@ jobs:
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
-          test -w /dev/kvm || { echo "::error::/dev/kvm is not available on this runner."; exit 1; }
+          # --settle waits until udev has applied the rule. Without it the test
+          # below could run first and fail on a runner that has /dev/kvm.
+          sudo timeout 30 udevadm trigger --settle --name-match=kvm || true
+          ls -l /dev/kvm || true
+          test -w /dev/kvm || { echo "::error::/dev/kvm is missing or not writable on this runner."; exit 1; }
 
       - name: Install JDK 17
         if: steps.present.outputs.app == 'true'

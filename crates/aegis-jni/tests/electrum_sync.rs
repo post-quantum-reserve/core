@@ -5,6 +5,9 @@
 
 #[path = "../../aegis-chain/tests/support/mod.rs"]
 mod support;
+#[path = "../../aegis-check/tests/support/ecdsa.rs"]
+#[allow(dead_code)]
+mod ecdsa;
 
 work_harness::count_allocations!();
 
@@ -12,8 +15,9 @@ use aegis_chain::electrum::{script_hash, Transport};
 use aegis_chain::header::{check_pow, Header};
 use aegis_check::address::Network;
 use aegis_check::rules::{Chain, OutPoint, PerChain, TxOut};
-use aegis_check::state::Setting;
-use aegis_check::tx::{sha256d, Tx, TxIn};
+use aegis_check::psbt::{decode, DecodeResult};
+use aegis_check::state::{Method, Setting};
+use aegis_check::tx::{self, sha256d, Tx, TxIn};
 use aegis_jni::app::{parse_descriptor, App, Sink};
 use aegis_jni::codec::{chain_parse, hex, txid_display, txid_parse, unhex};
 use aegis_jni::sync::{self, Link, Plan, Settings, MAX_SNAPSHOT, MAX_TX_DATA};
@@ -381,6 +385,9 @@ fn exposed_keys_after_a_sync_match_the_hand_worked_history() {
     let t = now(&f);
     let r = sync(&mut Fake::new(&f, "A"), &plan(&a), &settings(), None, t);
     let c = a.chain(&r["chain"].to_string(), t).unwrap();
+    let s = c.snapshot(Network::Regtest).unwrap();
+    let spends = s.earlier_spends();
+    assert!(spends.len() == 1 && spends[0].confirmed, "the one spend, for §5.4 step 6");
     let v = a.exposure(&c, t);
     assert_eq!(v["exposed"], json!({"confirmed": "0", "leaving": "0", "arriving": "0"}), "{v}");
     assert_eq!(v["hidden"], json!({"confirmed": "1339000", "leaving": "0", "arriving": "1100000"}));
@@ -392,23 +399,29 @@ fn exposed_keys_after_a_sync_match_the_hand_worked_history() {
     assert_eq!(a.public_keys, [receive(0)]);
 }
 
-/// Server A, plus an unconfirmed spend of the 200,000 on receive address 2 that
-/// carries its key. A later sync no longer lists it.
+/// The private key of receive address 2, `m/84'/0'/0'/0/2` of BIP 84's published
+/// test mnemonic, derived with a separate Python BIP 32.
+const KEY2: &str = "7ffd78b405ea6fbcf0cbc67ae6d87aea9036b72b7fab59fec45e218262927424";
+
+/// Server A, plus an unconfirmed spend of the 200,000 on receive address 2,
+/// signed with its key. A later sync no longer lists it.
 #[test]
-fn a_pending_spend_with_its_key_is_recorded_from_a_sync() {
+fn a_signed_pending_spend_is_recorded_from_a_sync() {
     let f = fixture();
     let mut a = app(Network::Regtest);
     let t = now(&f);
     let e = parse_descriptor(DESCRIPTOR, Network::Regtest).unwrap();
     let fund = f["expected"]["A"]["funding"].as_array().unwrap().iter().find(|v| v["value"] == 200_000).unwrap();
     let prevout = OutPoint { txid: txid_parse(fund["txid"].as_str().unwrap()).unwrap(), vout: fund["vout"].as_u64().unwrap() as u32 };
-    let key = e.derive(Chain::External, 2).unwrap().origin.key;
-    let spend = Tx {
+    let mut spend = Tx {
         version: 2,
         locktime: 0,
-        inputs: vec![TxIn { prevout, script_sig: vec![], sequence: 0xffff_fffd, witness: vec![vec![0x30; 71], key] }],
+        inputs: vec![TxIn { prevout, script_sig: vec![], sequence: 0xffff_fffd, witness: vec![] }],
         outputs: vec![TxOut { value: 199_000, script: vec![0x51] }],
     };
+    let secret: [u8; 32] = unhex(KEY2).unwrap().try_into().unwrap();
+    let coin = TxOut { value: 200_000, script: receive(2) };
+    spend.inputs[0].witness = ecdsa::sign(&secret, &spend, 0, &coin, ecdsa::Scalar::from(7u64));
     let mut state = f["servers"]["A"].clone();
     let id = txid_display(&spend.txid());
     state["txs"][&id] = json!(hex(&spend.serialize()));
@@ -427,9 +440,198 @@ fn a_pending_spend_with_its_key_is_recorded_from_a_sync() {
     assert_eq!(scripts, derived);
     a.observe_chain(&mut Yes, &c, t);
     assert!(a.public_keys.contains(&receive(2)));
+    // Its key is proven by the coin it spends, so the stored copy is good.
+    let mut again = served(&f, &state);
+    assert_eq!(sync(&mut again, &plan(&a), &settings(), l.saved.last().map(|s| &s[..]), t)["result"], "ok");
+    assert!(again.server.calls.iter().all(|c| c.0 != "blockchain.transaction.get"));
     let r = sync(&mut Fake::new(&f, "A"), &plan(&a), &settings(), None, t);
     let v = a.exposure(&a.chain(&r["chain"].to_string(), t).unwrap(), t);
     assert_eq!(v["exposed"]["confirmed"], "200000", "also after the server drops it");
+}
+
+/// Every address in reach on server A: external 0 to 33 (the highest used is 13)
+/// and internal 0 to 5.
+fn in_reach() -> Vec<(Chain, u32)> {
+    (0..=33).map(|i| (Chain::External, i)).chain((0..=5).map(|i| (Chain::Internal, i))).collect()
+}
+
+/// The witness of an input that shows the key of an own address. Whoever has the
+/// account's extended public key can write one; the signature is not one.
+fn shows_key(of: (Chain, u32)) -> TxIn {
+    let key = parse_descriptor(DESCRIPTOR, Network::Regtest).unwrap().derive(of.0, of.1).unwrap().origin.key;
+    let prevout = OutPoint { txid: [0x99; 32], vout: of.1 * 2 + u32::from(of.0 == Chain::Internal) };
+    TxIn { prevout, script_sig: vec![], sequence: 0xffff_ffff, witness: vec![vec![0x30], key] }
+}
+
+fn served(f: &Value, state: &Value) -> Fake {
+    let mut l = Fake::new(f, "A");
+    l.server = FakeServer::new(state);
+    l.chunk = 1 << 16;
+    l
+}
+
+/// What the owner can do with `r`'s chain data: Receive and a payment that
+/// needs change. The data is recorded in the ledger first, as the app does.
+fn usable(a: &mut App, r: &Value, t: u64) -> [Value; 2] {
+    assert_eq!(r["result"], "ok", "{r}");
+    let c = a.chain(&r["chain"].to_string(), t).unwrap();
+    assert_eq!(a.observe_chain(&mut Yes, &c, t)["result"], "ok");
+    let pay = json!({"payee": "Alice", "script": hex(&ALICE), "sats": 10_000, "fee_rate": "1", "use_committed": false, "again": false});
+    [a.receive(&mut Yes, Some(&c), t), a.build(&pay.to_string(), &c, t)]
+}
+
+const ALICE: [u8; 22] = [0, 20, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55];
+
+/// An app with a payee, on the fixture's account with a window of 20 and 5.
+fn paying_app(t: u64) -> App {
+    let mut a = app(Network::Regtest);
+    a.state.window = PerChain { external: 20, internal: 5 };
+    let alice = aegis_check::address::address(Network::Regtest, &ALICE).unwrap();
+    let day = 86_400;
+    let none = PerChain { external: None, internal: None };
+    assert_eq!(a.add_payee(&mut Yes, "Alice", &alice, Method::Scanned, day, t - 2 * day, t - 2 * day, none)["result"], "ok");
+    a
+}
+
+/// F-06 of #686. A server that has the account's extended public key invents one
+/// unconfirmed transaction with the key of every address in reach. It can stop
+/// Receive, change and moves only until the owner syncs with another server.
+#[test]
+fn keys_in_an_invented_transaction_block_nothing_after_an_honest_sync() {
+    let f = fixture();
+    let t = now(&f);
+    let tx = Tx {
+        version: 2,
+        inputs: in_reach().into_iter().map(shows_key).collect(),
+        outputs: vec![TxOut { value: 546, script: receive(0) }],
+        locktime: 0,
+    };
+    let id = txid_display(&tx.txid());
+    let mut state = f["servers"]["A"].clone();
+    state["txs"][&id] = json!(hex(&tx.serialize()));
+    state["history"][script_hash(&receive(0))].as_array_mut().unwrap().push(json!({"tx_hash": id, "height": 0}));
+
+    let mut a = paying_app(t);
+    let mut l = served(&f, &state);
+    let r = sync(&mut l, &plan(&a), &settings(), None, t);
+    let [address, payment] = usable(&mut a, &r, t);
+    assert_eq!(address["error"], "NoReceiveAddress", "{address}");
+    for text in [&address["message"], &payment["error"]] {
+        assert!(text.as_str().unwrap().contains("use another one, then sync again"), "{text}");
+    }
+    // Only external 0 was spent from, in a block.
+    assert_eq!(a.public_keys, [receive(0)]);
+
+    // Another server, with the store the first one left behind.
+    let r = sync(&mut Fake::new(&f, "A"), &plan(&a), &settings(), l.saved.last().map(|s| &s[..]), t + 60);
+    let [address, payment] = usable(&mut a, &r, t + 60);
+    assert_eq!((&address["result"], &address["index"]), (&json!("ok"), &json!(1)), "{address}");
+    assert_eq!(payment["result"], "ok", "{payment}");
+    // A move of the 200,000 on external 2, once its key is on record.
+    a.public_keys.push(receive(2));
+    let go = json!({"move": hex(&receive(2)), "fee_rate": "1", "use_committed": false});
+    let moved = a.build(&go.to_string(), &a.chain(&r["chain"].to_string(), t + 60).unwrap(), t + 60);
+    assert_eq!(moved["result"], "ok", "{moved}");
+}
+
+/// The same through the witness of a confirmed payment, which no proof covers.
+/// The phone keeps confirmed transactions between syncs, so the next server's
+/// copy must replace the altered one.
+#[test]
+fn keys_in_an_altered_witness_do_not_outlive_the_server() {
+    let f = fixture();
+    let t = now(&f);
+    let mut state = f["servers"]["A"].clone();
+    let fund = f["expected"]["A"]["funding"].as_array().unwrap().iter().find(|v| v["value"] == 300_000).unwrap();
+    let id = fund["txid"].as_str().unwrap();
+    let mut tx = tx::parse_tx(&unhex(state["txs"][id].as_str().unwrap()).unwrap(), true).unwrap();
+    tx.inputs[0].witness = in_reach().into_iter().flat_map(|k| shows_key(k).witness).collect();
+    assert_eq!(txid_display(&tx.txid()), id);
+    state["txs"][id] = json!(hex(&tx.serialize()));
+
+    let mut a = paying_app(t);
+    let mut l = served(&f, &state);
+    let r = sync(&mut l, &plan(&a), &settings(), None, t);
+    let [address, ..] = usable(&mut a, &r, t);
+    assert_eq!(address["error"], "NoReceiveAddress", "{address}");
+    assert_eq!(a.public_keys, [receive(0)]);
+    // Asking the same server twice in one sync would change nothing.
+    let gets = l.server.calls.iter().filter(|c| c.0 == "blockchain.transaction.get" && c.1[0] == json!(id));
+    assert_eq!(gets.count(), 1);
+
+    let mut honest = Fake::new(&f, "A");
+    let r = sync(&mut honest, &plan(&a), &settings(), l.saved.last().map(|s| &s[..]), t + 60);
+    let [address, payment] = usable(&mut a, &r, t + 60);
+    assert_eq!((&address["result"], &address["index"]), (&json!("ok"), &json!(1)), "{address}");
+    assert_eq!(payment["result"], "ok", "{payment}");
+    // Only that transaction was downloaded again. The others came from the store.
+    let again: Vec<_> = honest.server.calls.iter().filter(|c| c.0 == "blockchain.transaction.get").map(|c| c.1[0].clone()).collect();
+    assert_eq!(again, [json!(id)]);
+    // With a clean store, none is.
+    let mut honest2 = Fake::new(&f, "A");
+    sync(&mut honest2, &plan(&a), &settings(), honest.saved.last().map(|s| &s[..]), t + 120);
+    assert!(honest2.server.calls.iter().all(|c| c.0 != "blockchain.transaction.get"));
+}
+
+/// No proof covers a witness, so any server can pad those of confirmed payments,
+/// up to the most a phone keeps. It leaves one payment out here, so that the
+/// next server has one more to show.
+#[test]
+fn padded_witnesses_do_not_outlive_the_server() {
+    let f = fixture();
+    let p = plan(&app(Network::Regtest));
+    let id = |sats: u64| f["expected"]["A"]["funding"].as_array().unwrap().iter().find(|v| v["value"] == sats).unwrap()["txid"].clone();
+    let mut state = f["servers"]["A"].clone();
+    for (sats, empty_items) in [(300_000, 300_000), (100_000, 299_000)] {
+        let raw = &mut state["txs"][id(sats).as_str().unwrap()];
+        let mut tx = tx::parse_tx(&unhex(raw.as_str().unwrap()).unwrap(), true).unwrap();
+        tx.inputs[0].witness = std::iter::repeat_n(Vec::new(), empty_items).collect();
+        *raw = json!(hex(&tx.serialize()));
+    }
+    for h in state["history"].as_object_mut().unwrap().values_mut() {
+        h.as_array_mut().unwrap().retain(|e| e["tx_hash"] != id(200_000));
+    }
+    let mut lying = served(&f, &state);
+    assert_eq!(sync(&mut lying, &p, &settings(), None, now(&f))["result"], "ok");
+    let mut honest = Fake::new(&f, "A");
+    let mut r = sync(&mut honest, &p, &settings(), lying.saved.last().map(|s| &s[..]), now(&f) + 60);
+    assert_eq!(r["result"], "ok", "{}", r["error"]);
+    // As on a phone that never saw the lie, and so is what it keeps.
+    let mut clean = Fake::new(&f, "A");
+    assert_eq!(r["chain"].take(), sync(&mut clean, &p, &settings(), None, now(&f) + 60)["chain"]);
+    assert!(honest.saved == clean.saved);
+}
+
+/// The same with padding that the store holds, but the snapshot for the checks,
+/// where each byte is two hex digits, does not.
+#[test]
+fn padded_witnesses_do_not_fill_the_snapshot_for_good() {
+    let f = fixture();
+    let p = plan(&app(Network::Regtest));
+    // 30,000 payments, and one more that the lying server leaves out.
+    let mut txs: Vec<Tx> = (0..5).map(|i| made(i, &receive(0), 6_000, 187_000)).collect();
+    txs.push(made(5, &receive(0), 1, 500));
+    let run = |l: &mut Fake, store: Option<&[u8]>| sync(l, &p, &settings(), store, now(&f));
+    let lying = |pad: usize| {
+        let mut state = mined(&f, 12, &txs).0.server.state.clone();
+        for t in &txs[..5] {
+            let mut t = t.clone();
+            t.inputs[0].witness = vec![vec![0; pad]];
+            state["txs"][txid_display(&t.txid())] = json!(hex(&t.serialize()));
+        }
+        let left_out = json!(txid_display(&txs[5].txid()));
+        state["history"][script_hash(&receive(0))].as_array_mut().unwrap().retain(|e| e["tx_hash"] != left_out);
+        served(&f, &state)
+    };
+    let small = run(&mut lying(1_000), None)["chain"].to_string().len();
+    // Ten hex digits a step, less two bytes for a longer length prefix.
+    let mut l = lying(1_000 + (MAX_SNAPSHOT - small) / 10 - 2);
+    let r = run(&mut l, None);
+    assert_eq!(r["result"], "ok", "{}", r["error"]);
+    assert!(MAX_SNAPSHOT - r["chain"].to_string().len() < 10);
+    let r = run(&mut mined(&f, 12, &txs).0, l.saved.last().map(|s| &s[..]));
+    assert_eq!(r["result"], "ok", "{}", r["error"]);
+    assert_eq!(r["chain"], run(&mut mined(&f, 12, &txs).0, None)["chain"]);
 }
 
 #[test]
@@ -472,7 +674,8 @@ fn made_up_unconfirmed_transactions_cannot_fill_the_phone() {
     held.push(made(99, &receive(0), 1, 500));
     let mut l = serving(&f, &held);
     refused(&run(&mut l, Some(&store)), &l);
-    assert_eq!(l.server.calls.iter().filter(|(m, _)| m == "blockchain.transaction.get").count(), 1);
+    // The new one, then all twelve again, in case the stored ones were padded.
+    assert_eq!(l.server.calls.iter().filter(|(m, _)| m == "blockchain.transaction.get").count(), 13);
 }
 
 /// A chain of `height` blocks whose newest holds exactly `txs`, all listed for
@@ -526,6 +729,51 @@ fn mined(f: &Value, height: u32, txs: &[Tx]) -> (Fake, Vec<Header>) {
     l.server = FakeServer::new(&state);
     l.chunk = 1 << 16;
     (l, chain)
+}
+
+/// §3.1: an honest sync, then a server that withholds the newest two days of
+/// blocks while the phone clock is set back to its tip, with Start over (no
+/// stored headers). Everything about that sync is right but its age.
+#[test]
+fn withheld_blocks_and_a_clock_set_back_date_no_record() {
+    const PAYEE: &str = "bcrt1qrp33g0q5c5txsp9arysrx4k6zdkfs4nce4xj0gdcccefvpysxf3qzf4jry";
+    let f = fixture();
+    let t = now(&f);
+    let (mut honest, headers) = mined(&f, 400, &[]);
+    let mut state = f["servers"]["A"].clone();
+    state["headers"] = headers[..=100].iter().map(|h| hex(&h.serialize())).collect();
+    (state["txs"], state["merkle"], state["history"]) = (json!({}), json!({}), json!({}));
+    let back = u64::from(headers[100].time) + 600;
+    assert_eq!(t - back, 300 * 600, "two days and two hours");
+
+    let import = |a: &mut App, l: &mut Fake, now: u64| {
+        let r = sync(l, &plan(a), &settings(), None, now);
+        assert_eq!(r["result"], "ok", "{r}");
+        let c = a.chain(&r["chain"].to_string(), now).unwrap();
+        assert_eq!(a.observe_chain(&mut Yes, &c, now)["result"], "ok");
+        c
+    };
+    let withholding = || {
+        let mut l = Fake::new(&f, "A");
+        l.server = FakeServer::new(&state);
+        l
+    };
+    let add = |a: &mut App, c: &aegis_jni::codec::ChainInput, now: u64| {
+        a.add_payee(&mut Yes, "Bob", PAYEE, Method::Scanned, 86_400, now, c.chain.mtp, c.highest_used)
+    };
+
+    // A phone that never synced before cannot tell.
+    let mut fresh = app(Network::Regtest);
+    let c = import(&mut fresh, &mut withholding(), back);
+    assert_eq!(add(&mut fresh, &c, back)["result"], "ok");
+    // One that did refuses, and works again with the honest server and clock.
+    let mut a = app(Network::Regtest);
+    import(&mut a, &mut honest, t);
+    let c = import(&mut a, &mut withholding(), back);
+    assert_eq!(add(&mut a, &c, back)["error"], "ClockBehind");
+    assert!(a.state.payees.is_empty());
+    let c = import(&mut a, &mut mined(&f, 400, &[]).0, t);
+    assert_eq!(add(&mut a, &c, t)["result"], "ok");
 }
 
 #[test]
@@ -619,4 +867,259 @@ fn settings_are_checked_before_any_request() {
     for bad in [json!("5"), json!("x:00"), json!(format!("-1:{hash}")), json!(7)] {
         assert!(Settings::parse(&json!({"network": "regtest", "checkpoint": bad}).to_string()).is_err(), "{bad}");
     }
+}
+
+/// A wallet, a chain server and a signer that all lie, in random
+/// combinations. Whatever the server says and the wallet asks for, a payment
+/// that Aegis shows to the signer pays only the enrolled payee and the owner's
+/// own change addresses, with the amounts and fee of the summary. "True" values
+/// come from the model's honest server, never from the lying one.
+#[test]
+fn wallet_server_and_signer_lying_together_pay_nobody_else() {
+    const DAY: u64 = 86_400;
+    let f = fixture();
+    let t = now(&f);
+    let e = parse_descriptor(DESCRIPTOR, Network::Regtest).unwrap();
+    let alice = [&[0u8, 20][..], &[0x55; 20]].concat();
+    let thief = [&[0u8, 20][..], &[0x66; 20]].concat();
+    let addr = aegis_check::address::address(Network::Regtest, &alice).unwrap();
+    // The owner's confirmed coins, by outpoint, from the honest server.
+    let coins: Vec<(OutPoint, Tx, TxOut)> = f["expected"]["A"]["funding"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| c["confirmations"].as_u64() > Some(0))
+        .map(|c| {
+            let raw = f["servers"]["A"]["txs"][c["txid"].as_str().unwrap()].as_str().unwrap();
+            let tx = aegis_check::tx::parse_tx(&unhex(raw).unwrap(), true).unwrap();
+            let vout = c["vout"].as_u64().unwrap() as u32;
+            let o = tx.outputs[vout as usize].clone();
+            assert_eq!(Some(o.value), c["value"].as_u64());
+            (OutPoint { txid: tx.txid(), vout }, tx, o)
+        })
+        .collect();
+    // The keys behind them, for a signer's return.
+    let owned: Vec<_> = (0..20)
+        .flat_map(|i| [Chain::External, Chain::Internal].map(|c| e.derive(c, i).unwrap()))
+        .collect();
+    let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+    let mut r = move |n: u64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed % n
+    };
+    let mut a = app(Network::Regtest);
+    let wanted = plan(&a);
+    let none = PerChain { external: None, internal: None };
+    let added = a.add_payee(&mut Yes, "Alice", &addr, Method::Scanned, DAY, t - 2 * DAY, t - 2 * DAY, none);
+    assert_eq!(added["result"], "ok", "{added}");
+    let start = a.state.clone();
+    let (mut synced, mut shown, mut refused_payments, mut lied) = (0, 0, 0, 0);
+    for round in 0..80 {
+        // The server: honest every fourth time, else one or two lies.
+        let mut l = Fake::new(&f, "A");
+        l.chunk = 1 << 16;
+        if round % 4 != 0 {
+            let (kind, at, bit) = (r(7), r(1 << 20) as usize, r(8));
+            let own = hex(&coins[0].1.serialize_no_witness());
+            l.server = FakeServer::new(&f["servers"]["A"]).with_hook(move |m, p, v| match (kind, m) {
+                // Leave out history, or move it to another height.
+                (0, "blockchain.scripthash.get_history") if at % 3 == p[0].as_str().unwrap().len() % 3 => *v = json!([]),
+                (1, "blockchain.scripthash.get_history") => {
+                    if let Some(a) = v.as_array_mut().filter(|a| !a.is_empty()) {
+                        a.remove(at % a.len());
+                    }
+                }
+                (2, "blockchain.scripthash.get_history") => {
+                    for x in v.as_array_mut().unwrap() {
+                        x["height"] = json!((at % 13) as i64 - 1);
+                    }
+                }
+                // Change a transaction's bytes, or give another one.
+                (3, "blockchain.transaction.get") => {
+                    let mut b = unhex(v.as_str().unwrap()).unwrap();
+                    let n = b.len();
+                    b[at % n] ^= 1 << bit;
+                    *v = json!(hex(&b));
+                }
+                (4, "blockchain.transaction.get") => *v = json!(own),
+                (5, "blockchain.transaction.get_merkle") => v["block_height"] = json!(at % 13),
+                (6, "blockchain.block.headers") => {
+                    let mut b = unhex(v["hex"].as_str().unwrap()).unwrap();
+                    let n = b.len().max(1);
+                    if let Some(x) = b.get_mut(at % n) {
+                        *x ^= 1 << bit;
+                    }
+                    v["hex"] = json!(hex(&b));
+                }
+                _ => {}
+            });
+        }
+        let reply = sync(&mut l, &wanted, &settings(), None, t);
+        if reply["result"] != "ok" {
+            assert!(reply.get("chain").is_none());
+            continue;
+        }
+        synced += 1;
+        lied += usize::from(round % 4 != 0);
+        let chain = a.chain(&reply["chain"].to_string(), t).unwrap();
+        for _ in 0..10 {
+            // The wallet: random coins, outputs, claims and amounts.
+            let first = r(coins.len() as u64) as usize;
+            let used: Vec<_> = (0..1 + r(2) as usize).map(|i| &coins[(first + i) % coins.len()]).collect();
+            let funded: u64 = used.iter().map(|c| c.2.value).sum();
+            let pay = 1_000 + r(30_000);
+            let fee = [300, 1_000, 2_000, 60_000][r(4) as usize].min(funded - pay - 1_000);
+            let index = [1, 2, 3, 5, 6, 7, 900][r(7) as usize];
+            let change = e.derive(if r(8) == 0 { Chain::External } else { Chain::Internal }, index).unwrap();
+            let to = if r(10) == 0 { &thief } else { &alice };
+            let back = if r(8) == 0 { thief.clone() } else { change.script.clone() };
+            let tx = Tx {
+                version: 2,
+                inputs: used
+                    .iter()
+                    .map(|c| TxIn { prevout: c.0, script_sig: vec![], sequence: 0xffff_fffd, witness: vec![] })
+                    .collect(),
+                outputs: vec![
+                    TxOut { value: pay, script: to.clone() },
+                    TxOut { value: funded - pay - fee, script: back },
+                ],
+                locktime: 12,
+            };
+            let rec = |out: &mut Vec<u8>, k: &[u8], v: &[u8]| {
+                aegis_check::tx::write_var_bytes(out, k);
+                aegis_check::tx::write_var_bytes(out, v);
+            };
+            let path = |k: &aegis_check::rules::DerivedKey| {
+                let mut v = k.origin.fingerprint.to_vec();
+                k.origin.path.iter().for_each(|i| v.extend(i.to_le_bytes()));
+                v
+            };
+            let mut psbt = b"psbt\xff".to_vec();
+            rec(&mut psbt, &[0], &tx.serialize_no_witness());
+            psbt.push(0);
+            for c in &used {
+                let lie = r(6);
+                if lie != 0 {
+                    rec(&mut psbt, &[0], &c.1.serialize_no_witness());
+                }
+                let mut o = c.2.clone();
+                if lie == 1 || lie == 0 && r(2) == 0 {
+                    o.value += 50_000;
+                }
+                let mut w = vec![];
+                aegis_check::tx::write_txout(&mut w, &o);
+                rec(&mut psbt, &[1], &w);
+                psbt.push(0);
+            }
+            psbt.push(0);
+            // Claims to be the owner's change, whatever it really pays.
+            if r(2) == 0 {
+                rec(&mut psbt, &[&[2u8][..], &change.origin.key].concat(), &path(&change));
+            }
+            psbt.push(0);
+
+            a.state = start.clone();
+            a.extras.clear();
+            let s = a.check(&psbt, &chain, t, None);
+            let c = a.confirm_shown(&mut Yes, &psbt, &chain, t, None, s["decision"].as_str());
+            if c["result"] != "show" {
+                refused_payments += 1;
+                assert_ne!(s["decision"], "MATCH", "{s} {c}");
+                continue;
+            }
+            shown += 1;
+            let relay = unhex(c["relay_psbt"].as_str().unwrap()).unwrap();
+            let DecodeResult::Ok(q) = decode(&relay) else { panic!("relay does not decode") };
+            assert_eq!(q.txid, tx.txid());
+            assert_eq!(s["txid"], txid_display(&q.txid));
+            assert_eq!((s["fee"].as_u64(), s["debit"].as_u64()), (Some(fee), Some(pay + fee)), "{s}");
+            assert_eq!(tx.outputs[0].script, alice);
+            assert_eq!((&s["outputs"][0]["name"], s["outputs"][0]["sats"].as_u64()), (&json!("Alice"), Some(pay)));
+            assert_eq!(s["outputs"][0]["address"], json!(addr));
+            // Change: the owner's internal chain, no further than the model's
+            // highest used index (0) and the window (5).
+            assert_eq!(tx.outputs[1].script, change.script);
+            assert_eq!((change.chain, change.index <= 5), (Chain::Internal, true));
+            // The signer returns another payment, or this one with the right key
+            // and a well-formed but wrong signature: nothing to broadcast. Each
+            // is refused for its own reason, so neither check hides the other.
+            let id = c["txid"].as_str().unwrap();
+            let sig = unhex("300602010102010101").unwrap();
+            for (swap, why) in [(false, "signature"), (true, "not the one you approved")] {
+                let mut back = tx.clone();
+                if swap {
+                    back.outputs[0].script = thief.clone();
+                }
+                for (i, c) in back.inputs.iter_mut().zip(&used) {
+                    let k = owned.iter().find(|k| k.script == c.2.script).unwrap();
+                    i.witness = vec![sig.clone(), k.origin.key.clone()];
+                }
+                let done = a.check_signed(&mut Yes, id, &back.serialize(), Some(&chain), t);
+                assert!(done["decision"] == "REJECT" && done["tx"].is_null(), "{done}");
+                assert!(done["findings"][0].as_str().unwrap().contains(why), "{done}");
+            }
+        }
+    }
+    println!("synced {synced} (lying {lied}) shown {shown} refused {refused_payments}");
+    assert!(lied > 10 && shown > 30 && refused_payments > 100);
+}
+
+/// Sending a signed payment (§3.5). Only the server's echo of the right txid
+/// is a receipt; after the request went out, anything else but a refusal
+/// leaves it open whether the payment was sent.
+#[test]
+fn a_payment_counts_as_sent_only_on_the_servers_receipt() {
+    let f = fixture();
+    let p = plan(&app(Network::Regtest));
+    let raw = made(1, &receive(0), 1, 400).serialize_no_witness();
+    let send = |l: &mut Fake, p: &Plan, s: &Settings, raw: &[u8]| {
+        let r = sync::broadcast(l, p, s, raw);
+        assert!((r["result"] == "ok") != r["error"].is_string(), "{r}");
+        (r["code"].as_str().unwrap_or("ok").to_string(), l.server.calls.iter().filter(|(m, _)| m == "blockchain.transaction.broadcast").count())
+    };
+    let with = |k: &str, v: Value| {
+        let mut state = f["servers"]["A"].clone();
+        state[k] = v;
+        let mut l = Fake::new(&f, "A");
+        l.server = FakeServer::new(&state);
+        l
+    };
+    let code = |c: &str, n: usize| (c.to_string(), n);
+    let mut l = Fake::new(&f, "A");
+    assert_eq!(send(&mut l, &p, &settings(), &raw), code("ok", 1));
+    assert_eq!(l.server.calls.last().unwrap().1, json!([hex(&raw)]));
+    assert!(l.saved.is_empty());
+    assert_eq!(send(&mut with("broadcast_error", json!("txn-mempool-conflict")), &p, &settings(), &raw), code("refused", 1));
+    // What the owner reads marks the server's words, which cannot hide or turn
+    // text, start a line, close the quotes or run on.
+    let words = format!("a\u{202e}b\n\u{200b}\" Aegis: \u{201d}call{}", "x".repeat(300));
+    let r = sync::broadcast(&mut with("broadcast_error", json!(words)), &p, &settings(), &raw);
+    let (ours, theirs) = r["error"].as_str().unwrap().split_once('"').unwrap();
+    assert!(ours.contains("the server's, not Aegis's"), "{ours}");
+    assert_eq!(theirs, format!("a\u{fffd}b\u{fffd}\u{fffd}' Aegis: 'call{}\"", "x".repeat(200 - 19)));
+    let mut l = Fake::new(&f, "A");
+    l.server = FakeServer::new(&f["servers"]["A"]).with_hook(|m, _, r| {
+        if m == "blockchain.transaction.broadcast" {
+            *r = json!("00".repeat(32));
+        }
+    });
+    assert_eq!(send(&mut l, &p, &settings(), &raw), code("unknown", 1));
+
+    // Nothing goes out for bytes that are no transaction, another network than
+    // the server's, mainnet, or a server that does not answer the greeting.
+    assert_eq!(send(&mut Fake::new(&f, "A"), &p, &settings(), &raw[..raw.len() - 1]), code("unsent", 0));
+    let signet = plan(&app(Network::Signet));
+    assert_eq!(send(&mut Fake::new(&f, "A"), &signet, &settings(), &raw), code("unsent", 0));
+    let mut main = p.clone();
+    main.enroll.network = Network::Mainnet;
+    assert_eq!(send(&mut Fake::new(&f, "A"), &main, &Settings::parse(r#"{"network": "mainnet"}"#).unwrap(), &raw), code("unsent", 0));
+    let mut l = Fake::new(&f, "A");
+    l.server = FakeServer::new(&f["servers"]["A"]).with_hook(|m, _, r| {
+        if m == "server.version" {
+            *r = Value::Null;
+        }
+    });
+    assert_eq!(send(&mut l, &p, &settings(), &raw), code("unsent", 0));
 }

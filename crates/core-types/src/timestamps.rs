@@ -38,7 +38,7 @@ pub fn timestamp_valid(ancestors: &[u64], candidate: u64) -> bool {
     candidate >= parent && candidate > median && candidate <= MAX_CONSENSUS_TIMESTAMP
 }
 
-/// Miner template timestamp `max(local_clock, parent, mtp11 + 1)` (spec §3.2 rule 2).
+/// Miner template timestamp `max(local_clock, parent, mtp11 + 1)` (spec §3.4 item 4).
 ///
 /// Returns `None` when `ancestors` is empty or when the resulting timestamp would be above
 /// [`MAX_CONSENSUS_TIMESTAMP`] (including when `mtp11 + 1` would overflow `u64`).
@@ -50,6 +50,84 @@ pub fn template_timestamp(ancestors: &[u64], local_clock: u64) -> Option<u64> {
         Some(candidate)
     } else {
         None
+    }
+}
+
+/// Kani harnesses (Gate G3b).
+///
+/// Bounded: chains of at most 64 ancestors, or 12 for the median. The timestamps themselves are
+/// any `u64`, in any order unless a harness says otherwise.
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    fn any_len(max: usize) -> usize {
+        let len: usize = kani::any();
+        kani::assume(len <= max);
+        len
+    }
+
+    /// Spec §3.2 rules 1 to 3, with the median position given per chain length.
+    #[kani::proof]
+    fn timestamp_valid_is_the_three_rules() {
+        let times: [u64; 64] = kani::any();
+        let h = any_len(64);
+        let ancestors = &times[..h];
+        let candidate: u64 = kani::any();
+        // Fewer than 11 ancestors: the middle of all of them. Otherwise the sixth from the end.
+        let median = if h == 0 {
+            None
+        } else if h < 11 {
+            Some(times[h / 2])
+        } else {
+            Some(times[h - 6])
+        };
+        assert_eq!(mtp11(ancestors), median);
+        let valid = match median {
+            None => false,
+            Some(m) => times[h - 1] <= candidate && m < candidate && candidate <= 1 << 40,
+        };
+        assert_eq!(timestamp_valid(ancestors, candidate), valid);
+    }
+
+    /// For non-decreasing ancestors, `mtp11` is the median of the last `min(h, 11)` of them.
+    #[kani::proof]
+    #[kani::unwind(13)]
+    fn mtp11_is_the_median_of_sorted_ancestors() {
+        let times: [u64; 12] = kani::any();
+        let h = any_len(12);
+        kani::assume(h > 0);
+        for i in 1..h {
+            kani::assume(times[i - 1] <= times[i]);
+        }
+        let median = mtp11(&times[..h]);
+        assert!(median.is_some());
+        let median = median.unwrap_or(0);
+        let k = h.min(11);
+        let (mut below, mut at_most) = (0, 0);
+        for &t in &times[h - k..h] {
+            below += (t < median) as usize;
+            at_most += (t <= median) as usize;
+        }
+        assert!(below <= k / 2 && k / 2 < at_most);
+    }
+
+    /// The template time is the earliest valid time at or after the local clock, and there is
+    /// none exactly when the function returns `None`.
+    #[kani::proof]
+    fn template_timestamp_is_the_earliest_valid_time() {
+        let times: [u64; 64] = kani::any();
+        let ancestors = &times[..any_len(64)];
+        let clock: u64 = kani::any();
+        let template = template_timestamp(ancestors, clock);
+        if let Some(t) = template {
+            assert!(t >= clock);
+            assert!(timestamp_valid(ancestors, t));
+        }
+        let other: u64 = kani::any();
+        if other >= clock && timestamp_valid(ancestors, other) {
+            assert!(matches!(template, Some(t) if t <= other));
+        }
     }
 }
 
@@ -172,7 +250,7 @@ mod tests {
         assert_eq!(template_timestamp(&[], 0), None);
         assert_eq!(template_timestamp(&[], 500), None);
 
-        // Spec §3.2 rule 2: max(local_clock, parent, mtp11 + 1), capped at 2^40.
+        // Spec §3.4 item 4: max(local_clock, parent, mtp11 + 1), capped at 2^40.
         // Hand-worked cases covering each of the three inputs being strictly the largest,
         // ancestor lengths 1, 2, 10, 11, 12, and ceiling 2^40 vs 2^40 + 1.
         let valid_cases: &[(&[u64], u64, u64)] = &[

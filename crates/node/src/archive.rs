@@ -205,6 +205,11 @@ impl<F: ArchiveFs> BlockArchive<F> {
         self.end
     }
 
+    /// Whether an earlier error makes this archive refuse every block until it is reopened.
+    pub fn needs_reopen(&self) -> bool {
+        self.needs_reopen
+    }
+
     /// Adds a block and returns the mark of its record.
     ///
     /// The record is durable when this returns, so an index may refer to it from then on. After
@@ -264,6 +269,20 @@ impl<F: ArchiveFs> BlockArchive<F> {
         } else {
             Err(corrupt(at, "position is past the end of the archive"))
         }
+    }
+
+    /// Fills `part` with the bytes of a block from `offset` on. `start` must be the start of its
+    /// record, and [`BlockArchive::read`] must have checked that record. This does not check it
+    /// again.
+    pub fn read_part(
+        &self,
+        start: Position,
+        offset: u64,
+        part: &mut [u8],
+    ) -> Result<(), StoreError> {
+        let from = start.offset + RECORD_HEADER as u64 + offset;
+        let name = segment_name(start.segment);
+        Ok(self.fs.read_at(&name, from, part)?)
     }
 
     /// Length of a segment, ignoring anything a failed append left behind the end.

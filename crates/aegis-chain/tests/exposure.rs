@@ -13,7 +13,7 @@ use aegis_chain::exposure::{
 use aegis_chain::wallet::{Snapshot, UsedScript, WalletTx};
 use aegis_chain::{from_hex, Network};
 use aegis_check::rules::{Amount, Chain, OutPoint, PerChain, ScriptKind, TxOut, Txid};
-use aegis_check::tx::{Tx, TxIn};
+use aegis_check::tx::{parse_tx, Tx, TxIn};
 
 fn hex(s: &str) -> Vec<u8> {
     from_hex(s).expect("valid hex")
@@ -102,6 +102,7 @@ fn make_snapshot(used: Vec<UsedScript>, txs: Vec<WalletTx>) -> Snapshot {
 // - 1/1:
 //   pubkey = 03dcf71df71c755b3af46f7e84b4182e6291cec5a8c630f775638a739da29adcb6
 //   script = 00144227d834f1aae95273f0c87495f4ff0cb3665452
+const BIP84_E0_KEY: &str = "0330d54fd0dd420a6e5f8d3624f5f3482cae350f79d5f0753bf5beef9c2d91af3c";
 const BIP84_E0_SCRIPT: &str = "0014c0cebcd6c3d3ca8c75dc5ec62ebe55330ef910e2";
 const BIP84_E1_KEY: &str = "03e775fd51f0dfb8cd865d9ff1cca2a158cf651fe997fdc9fee9c1d3b5e995ea77";
 const BIP84_E1_SCRIPT: &str = "00149c90f934ea51fa0f6504177043e0908da6929983";
@@ -1031,8 +1032,9 @@ fn a_replaced_spend_does_not_hide_a_coin_from_the_leftover_warning() {
 fn only_lasting_evidence_is_worth_recording() {
     // Each address is paid once at height 10. `0/0` is then spent at height 11
     // with an empty witness: the block is the evidence. `0/1` is spent by an
-    // unconfirmed transaction without a key: a server can invent that. `0/5` is
-    // spent by an unconfirmed one that carries its key: nobody else knows it.
+    // unconfirmed transaction without a key, and `0/5` by one that carries its
+    // key without a signature. Whoever holds the account's extended public key
+    // can invent both.
     let [e0, e1, e5] = [BIP84_E0_SCRIPT, BIP84_E1_SCRIPT, BIP84_E5_SCRIPT].map(hex);
     let used = |index, script: &Vec<u8>| UsedScript {
         chain: Chain::External,
@@ -1070,8 +1072,8 @@ fn only_lasting_evidence_is_worth_recording() {
             ),
         ],
     );
-    assert_eq!(keys_to_record(&snap), [e0.clone(), e5.clone()]);
-    // All three count as public while listed, `0/1` only for that long.
+    assert_eq!(keys_to_record(&snap), std::slice::from_ref(&e0));
+    // All three count as public while listed, the last two only for that long.
     let public = |s: &Snapshot, r: &[Vec<u8>]| -> Vec<bool> {
         let a = address_exposures(s, r);
         a.iter().map(|a| a.key_is_public).collect()
@@ -1080,20 +1082,147 @@ fn only_lasting_evidence_is_worth_recording() {
     let later = make_snapshot(all, vec![funding]);
     assert_eq!(public(&later, &[]), [false, false, false]);
     assert_eq!(public(&later, &[e0, e5]), [true, false, true]);
-    // The two recorded coins move to the exposed side.
+    // Only the recorded coin moves to the exposed side.
     assert_eq!(
         account_exposure(&later, ScriptKind::P2wpkh, &keys_to_record(&snap)),
         Some(AccountExposure::P2wpkh {
             exposed: CoinAmounts {
-                confirmed_unspent: 2_000,
+                confirmed_unspent: 1_000,
                 ..CoinAmounts::default()
             },
             unexposed: CoinAmounts {
-                confirmed_unspent: 1_000,
+                confirmed_unspent: 2_000,
                 ..CoinAmounts::default()
             },
         })
     );
+}
+
+#[test]
+fn a_key_in_the_witness_of_a_confirmed_transaction_is_not_recorded() {
+    // Neither the txid nor the inclusion proof covers a witness. Tx 2 is in a
+    // block and spends coins the phone does not know; the server put the keys
+    // of `0/0` and `0/5` into it. Tx 3 really spends `0/1`, and the server
+    // added `0/5`'s key to that input.
+    let [e0, e1, e5] = [BIP84_E0_SCRIPT, BIP84_E1_SCRIPT, BIP84_E5_SCRIPT].map(hex);
+    let used = [(0, &e0), (1, &e1), (5, &e5)].map(|(index, script)| UsedScript {
+        chain: Chain::External,
+        index,
+        script: script.clone(),
+        confirmed: true,
+    });
+    let out = |tag, vout| OutPoint {
+        txid: txid_tag(tag),
+        vout,
+    };
+    let forged = |key: &str| vec![vec![0x30; 71], hex(key)];
+    let pay = [&e0, &e1, &e5].map(|s| (1_000, s.clone()));
+    let snap = make_snapshot(
+        used.to_vec(),
+        vec![
+            make_wtx(1, Some(10), vec![], pay.to_vec()),
+            make_wtx(
+                2,
+                Some(11),
+                vec![
+                    (out(0xfe, 0), forged(BIP84_E0_KEY)),
+                    (out(0xfe, 1), forged(BIP84_E5_KEY)),
+                ],
+                vec![(900, e0.clone())],
+            ),
+            make_wtx(3, Some(12), vec![(out(1, 1), forged(BIP84_E5_KEY))], vec![]),
+        ],
+    );
+    assert_eq!(keys_to_record(&snap), [e1]);
+    // While the server shows them, they count.
+    let shown = address_exposures(&snap, &[]);
+    assert!(shown.iter().all(|a| a.key_is_public));
+}
+
+/// BIP 143's native P2WPKH example: input 1 spends 6 BTC and is signed.
+#[test]
+fn a_signature_that_verifies_is_worth_recording_before_it_confirms() {
+    let vectors = include_str!("../../aegis-check/tests/data/bip143_vectors.txt");
+    let line = vectors.lines().find(|l| l.starts_with("p2wpkh ")).unwrap();
+    let v: Vec<&str> = line.split(' ').collect();
+    let (key, sig) = (hex(v[7]), hex(v[8]));
+    let script = [vec![0, 20], hex(v[3])[3..23].to_vec()].concat();
+    let mut spend = parse_tx(&hex(v[1]), false).unwrap();
+    let coin = spend.inputs[1].prevout;
+    let record = |tx: &Tx, value| {
+        let used = UsedScript {
+            chain: Chain::External,
+            index: 0,
+            script: script.clone(),
+            confirmed: true,
+        };
+        let mut outputs = vec![(7, hex(FOREIGN_SCRIPT)); coin.vout as usize];
+        outputs.push((value, script.clone()));
+        let mut funding = make_wtx(1, Some(10), vec![], outputs);
+        funding.txid = coin.txid;
+        let mut pending = make_wtx(2, None, vec![], vec![]);
+        pending.tx = tx.clone();
+        keys_to_record(&make_snapshot(vec![used], vec![pending, funding]))
+    };
+    let mut other = sig.clone();
+    other[40] ^= 1;
+    spend.inputs[1].witness = vec![sig, key.clone()];
+    assert_eq!(record(&spend, 600_000_000), std::slice::from_ref(&script));
+    // The same signature over anything else proves nothing.
+    assert!(record(&spend, 600_000_001).is_empty());
+    let mut changed = spend.clone();
+    changed.outputs[0].value += 1;
+    assert!(record(&changed, 600_000_000).is_empty());
+    spend.inputs[1].witness = vec![other, key];
+    assert!(record(&spend, 600_000_000).is_empty());
+}
+
+#[test]
+fn a_server_cannot_make_the_phone_check_endless_signatures() {
+    // BIP 143's signed spend, listed after invented spends of the same coin.
+    // The limit is 64 checks. Behind 64 invented ones the real one is not
+    // reached, and is recorded once it confirms.
+    let vectors = include_str!("../../aegis-check/tests/data/bip143_vectors.txt");
+    let line = vectors.lines().find(|l| l.starts_with("p2wpkh ")).unwrap();
+    let v: Vec<&str> = line.split(' ').collect();
+    let script = [vec![0, 20], hex(v[3])[3..23].to_vec()].concat();
+    let mut real = parse_tx(&hex(v[1]), false).unwrap();
+    let coin = real.inputs[1].prevout;
+    real.inputs[1].witness = vec![hex(v[8]), hex(v[7])];
+    let recorded = |decoys: usize, height| {
+        let mut txs = vec![make_wtx(1, Some(10), vec![], vec![])];
+        txs[0].txid = coin.txid;
+        let foreign = TxOut {
+            value: 7,
+            script: hex(FOREIGN_SCRIPT),
+        };
+        txs[0].tx.outputs = vec![foreign; coin.vout as usize];
+        txs[0].tx.outputs.push(TxOut {
+            value: 600_000_000,
+            script: script.clone(),
+        });
+        for _ in 0..decoys {
+            txs.push(make_wtx(
+                2,
+                None,
+                vec![(coin, vec![vec![0x30; 71], hex(v[7])])],
+                vec![],
+            ));
+        }
+        let mut last = make_wtx(3, height, vec![], vec![]);
+        last.tx = real.clone();
+        txs.push(last);
+        let used = UsedScript {
+            chain: Chain::External,
+            index: 0,
+            script: script.clone(),
+            confirmed: true,
+        };
+        keys_to_record(&make_snapshot(vec![used], txs)).len()
+    };
+    assert_eq!(recorded(63, None), 1);
+    assert_eq!(recorded(64, None), 0);
+    assert_eq!(recorded(64, Some(11)), 1);
 }
 
 #[test]
@@ -1116,4 +1245,60 @@ fn a_taproot_address_needs_no_record() {
         ],
     );
     assert!(keys_to_record(&snap).is_empty());
+}
+
+/// The history for the nonce comparison (§5.4 step 6). Coins are counted as the
+/// owner's only when their transaction is known and pays a used address.
+#[test]
+fn earlier_spends_name_the_owners_coins_and_nobody_elses() {
+    let (mine, other) = (hex(BIP84_E0_SCRIPT), hex(FOREIGN_SCRIPT));
+    let op = |tag: u8, vout| OutPoint {
+        txid: txid_tag(tag),
+        vout,
+    };
+    let used = vec![UsedScript {
+        chain: Chain::External,
+        index: 0,
+        script: mine.clone(),
+        confirmed: true,
+    }];
+    let pay = |v, s: &Vec<u8>| (v, s.clone());
+    let txs = vec![
+        // Listed before the transaction it spends. Input 0 spends an unknown
+        // coin, 1 someone else's, 2 the owner's 70,000.
+        make_wtx(
+            2,
+            None,
+            vec![(op(9, 0), vec![]), (op(1, 0), vec![]), (op(1, 1), vec![])],
+            vec![pay(1_000, &other)],
+        ),
+        make_wtx(
+            1,
+            Some(50),
+            vec![(op(8, 0), vec![])],
+            vec![pay(5_000, &other), pay(70_000, &mine), pay(60_000, &mine)],
+        ),
+        make_wtx(
+            3,
+            Some(60),
+            vec![(op(1, 2), vec![])],
+            vec![pay(59_000, &other)],
+        ),
+    ];
+    let s = make_snapshot(used, txs);
+    let got: Vec<_> = s
+        .earlier_spends()
+        .iter()
+        .map(|e| {
+            let values: Vec<_> = e.funding.iter().map(|f| f.map(|o| o.value)).collect();
+            (e.tx.outputs[0].value, values, e.confirmed)
+        })
+        .collect();
+    assert_eq!(
+        got,
+        [
+            (1_000, vec![None, None, Some(70_000)], false),
+            (59_000, vec![Some(60_000)], true),
+        ]
+    );
 }

@@ -3,6 +3,8 @@
 Besides the checker's logic, these pin the wiring under aegis/android, so an
 edit there (which is not a G1 path) cannot quietly drop the Gradle gate.
 """
+import contextlib
+import io
 import json
 import re
 import sys
@@ -11,6 +13,7 @@ import os
 import shutil
 import subprocess
 import unittest
+import unittest.mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -18,12 +21,19 @@ import check_gradle_licences as g  # noqa: E402
 
 ALLOW = {"MIT", "Apache-2.0", "BSD-3-Clause"}
 META = """<?xml version="1.0" encoding="UTF-8"?>
-<verification-metadata xmlns="https://schema.gradle.org/dependency-verification">
-   <configuration><verify-metadata>{verify}</verify-metadata><verify-signatures>false</verify-signatures>{extra}</configuration>
+""" + g.METADATA_ROOT + """
+   <configuration>
+      <verify-metadata>{verify}</verify-metadata>
+      <verify-signatures>false</verify-signatures>{extra}
+   </configuration>
    <components>
       <component group="a" name="b" version="1">
-         <artifact name="b-1.jar">{sha}</artifact>
-         <artifact name="b-1.pom">{pom}</artifact>
+         <artifact name="b-1.jar">
+            {sha}
+         </artifact>
+         <artifact name="b-1.pom">
+            {pom}
+         </artifact>
       </component>
    </components>
 </verification-metadata>
@@ -96,6 +106,158 @@ class Check(unittest.TestCase):
             self.assertTrue(g.check([self.project(d, extra="<trusted-keys/>")], t, ALLOW))
             self.assertEqual(g.check([self.project(d)], t, ALLOW), [])
 
+    def test_elements_outside_the_namespace_are_refused(self):
+        # Sonnet 5.6 on #338: Gradle 8.14.3 honours these; components() skipped them.
+        foreign = ('<component xmlns="{ns}" group="x" name="gpl" version="1">'
+                   '<artifact name="gpl-1.jar">' + SHA.replace("<sha256", '<sha256 xmlns="{ns}"') + '</artifact></component>')
+        with tempfile.TemporaryDirectory() as d:
+            t = self.table(d, {"a:b:1": "MIT"})
+            for extra in ('<trusted-artifacts xmlns="urn:x"><trust group="x"/></trusted-artifacts>',
+                          '<trusted-artifacts xmlns=""><trust group="x"/></trusted-artifacts>'):
+                with self.subTest(extra=extra):
+                    errors = g.check([self.project(d, extra=extra)], t, ALLOW)
+                    self.assertTrue(any("outside the Gradle verification namespace" in e for e in errors), errors)
+            for ns in ("urn:x", ""):
+                with self.subTest(component_ns=ns):
+                    p = self.project(d)
+                    meta = p / "gradle" / "verification-metadata.xml"
+                    meta.write_text(meta.read_text().replace("   </components>", foreign.format(ns=ns) + "\n   </components>"))
+                    errors = g.check([p], t, ALLOW)
+                    self.assertTrue(any("outside the Gradle verification namespace" in e for e in errors), errors)
+
+    def test_only_the_exact_metadata_shape_is_accepted(self):
+        # Opus 5.6 on #366: Gradle 8.14.3 resolved an unlisted GPL artifact with
+        # each of these, while the checker printed ok.
+        trust = '<trusted-artifacts><trust group=".*" regex="true"/></trusted-artifacts>'
+        with tempfile.TemporaryDirectory() as d:
+            t = self.table(d, {"a:b:1": "MIT"})
+            cases = {
+                "second configuration": ("   <components>", f"   <configuration>{trust}</configuration>\n   <components>"),
+                "nested in an unknown element": ("</configuration>", f"<x>{trust}</x></configuration>"),
+                "inside verify-signatures": ("<verify-signatures>false</verify-signatures>",
+                                             f"<verify-signatures>false{trust}</verify-signatures>"),
+                "second verify-metadata": ("</configuration>", "<verify-metadata>false</verify-metadata></configuration>"),
+                "padded verify-metadata": ("<verify-metadata>true</verify-metadata>", "<verify-metadata> true </verify-metadata>"),
+                "unknown child of a component": ("</component>", "<ignore/></component>"),
+                "comment": ("   <components>", "   <!-- x -->\n   <components>"),
+                "CDATA": ("<verify-metadata>true</verify-metadata>", "<verify-metadata><![CDATA[true]]></verify-metadata>"),
+                "processing instruction": ("<verify-metadata>true<", "<verify-metadata>tr<?x?>ue<"),
+                "character reference": ("<verify-metadata>true<", "<verify-metadata>tr&#117;e<"),
+                "entity": ('<verification-metadata', '<!DOCTYPE v [<!ENTITY t "true">]>\n<verification-metadata'),
+                # Not in Gradle's own form: refused by the byte-for-byte comparison.
+                "unmodelled attribute": ('version="1">', 'version="1" classifier="x">'),
+                "attribute order": ('group="a" name="b" version="1"', 'name="b" group="a" version="1"'),
+                "single quotes": ('<artifact name="b-1.jar">', "<artifact name='b-1.jar'>"),
+                "CRLF": ("   <components>\n", "   <components>\r\n"),
+                "tab": ("      <verify-metadata>", "\t<verify-metadata>"),
+                "space in text": ("<verify-signatures>false<", "<verify-signatures>false <"),
+                "no verify-signatures": ("      <verify-signatures>false</verify-signatures>\n", ""),
+                "second verify-signatures": ("      <verify-signatures>false</verify-signatures>\n",
+                                             "      <verify-signatures>false</verify-signatures>\n" * 2),
+                "verify-signatures first": (
+                    "      <verify-metadata>true</verify-metadata>\n      <verify-signatures>false</verify-signatures>\n",
+                    "      <verify-signatures>false</verify-signatures>\n      <verify-metadata>true</verify-metadata>\n"),
+                "self-closing sha256 spelled out": ('origin="Generated by Gradle"/>', 'origin="Generated by Gradle"></sha256>'),
+            }
+            for name, (old, new) in cases.items():
+                with self.subTest(case=name):
+                    p = self.project(d)
+                    meta = p / "gradle" / "verification-metadata.xml"
+                    text = meta.read_text()
+                    self.assertIn(old, text)
+                    meta.write_text(text.replace(old, new, 1))
+                    self.assertTrue(g.check([p], t, ALLOW), name)
+            self.assertEqual(g.check([self.project(d)], t, ALLOW), [])
+
+
+    def test_metadata_must_be_plain_ascii_utf8(self):
+        # DeepSeek on #366: a UTF-16 file without a BOM hid "<![CDATA[" from
+        # the text check, and the XML parser still read verify-metadata as true.
+        cdata = ("<verify-metadata>true</verify-metadata>", "<verify-metadata><![CDATA[true]]></verify-metadata>")
+        with tempfile.TemporaryDirectory() as d:
+            t = self.table(d, {"a:b:1": "MIT"})
+            def utf16(text, codec):
+                text = text.replace('encoding="UTF-8"', 'encoding="UTF-16"').replace(*cdata)
+                return text.encode(codec)
+            cases = {
+                "UTF-16LE CDATA, no BOM": lambda text: utf16(text, "utf-16-le"),
+                "UTF-16BE CDATA, no BOM": lambda text: utf16(text, "utf-16-be"),
+                "UTF-8 BOM": lambda text: b"\xef\xbb\xbf" + text.encode(),
+                "no declaration": lambda text: text.split("\n", 1)[1].encode(),
+                "non-ASCII": lambda text: text.replace("</components>", "\u00e9</components>").encode(),
+                "control character": lambda text: text.replace("</components>", "\x01</components>").encode(),
+            }
+            for name, make in cases.items():
+                with self.subTest(case=name):
+                    p = self.project(d)
+                    meta = p / "gradle" / "verification-metadata.xml"
+                    meta.write_bytes(make(meta.read_text()))
+                    self.assertTrue(g.check([p], t, ALLOW), name)
+            self.assertEqual(g.check([self.project(d)], t, ALLOW), [])
+
+    def test_metadata_without_components_fails_closed(self):
+        # DeepSeek on #366: this raised TypeError instead of a checker error.
+        with tempfile.TemporaryDirectory() as d:
+            t = self.table(d, {"a:b:1": "MIT"})
+            p = self.project(d)
+            meta = p / "gradle" / "verification-metadata.xml"
+            text = meta.read_text()
+            start, end = text.index("   <components>"), text.index("</components>\n") + len("</components>\n")
+            meta.write_text(text[:start] + text[end:])
+            errors = g.check([p], t, ALLOW)
+            self.assertTrue(any("exactly one <components>" in e for e in errors), errors)
+
+    def test_a_gradle_project_outside_the_list_is_refused(self):
+        # Gradle 8.14.3 resolves an unlisted artifact in a build that has no
+        # metadata file, even with strict verification.
+        with tempfile.TemporaryDirectory() as d:
+            root, smoke = Path(d), Path(d) / "jni-smoke"
+            smoke.mkdir()
+            for p in (root, smoke):
+                (p / "settings.gradle.kts").write_text("")
+            self.assertEqual(g.unchecked_projects(root, [root, smoke]), [])
+            for name in ("settings.gradle", "settings.gradle.kts", "settings.gradle.dcl"):
+                with self.subTest(settings=name):
+                    extra = root / "tools" / "third"
+                    extra.mkdir(parents=True)
+                    (extra / name).write_text("")
+                    errors = g.unchecked_projects(root, [root, smoke])
+                    self.assertEqual(len(errors), 1, errors)
+                    self.assertIn(f"{extra}: a Gradle project this checker does not cover", errors[0])
+                    shutil.rmtree(root / "tools")
+            (root / "tools" / "buildSrc").mkdir(parents=True)  # a build without a settings file
+            self.assertEqual(len(g.unchecked_projects(root, [root, smoke])), 1)
+            shutil.rmtree(root / "tools")
+            # A build behind a link (DeepSeek on #552).
+            elsewhere = tempfile.TemporaryDirectory()
+            self.addCleanup(elsewhere.cleanup)
+            outside = Path(elsewhere.name)
+            (outside / "settings.gradle").write_text("")
+            for name in ("third", "buildSrc", "jni-smoke/third"):
+                with self.subTest(link=name):
+                    (root / name).symlink_to(outside, target_is_directory=True)
+                    errors = g.unchecked_projects(root, [root, smoke])
+                    self.assertEqual(len(errors), 1, errors)
+                    self.assertIn(f"{root / name}: a link", errors[0])
+                    (root / name).unlink()
+            # No target yet, a loop, and a file (Gemini on #552).
+            for name, target in (("third", "build/later"), ("buildSrc", "buildSrc"), ("notes", "settings.gradle.kts")):
+                with self.subTest(link=name, target=target):
+                    (root / name).symlink_to(target)
+                    errors = g.unchecked_projects(root, [root, smoke])
+                    self.assertEqual(len(errors), 1, errors)
+                    self.assertIn(f"{root / name}: a link", errors[0])
+                    (root / name).unlink()
+            alias = outside / "android"
+            alias.symlink_to(root, target_is_directory=True)
+            self.assertIn(f"{alias}: a link", g.unchecked_projects(alias, [alias, alias / "jni-smoke"])[0])
+            (smoke / "settings.gradle.kts").unlink()
+            self.assertIn("has no settings.gradle file", g.unchecked_projects(root, [root, smoke])[0])
+
+    def test_repository_root_stays_a_path(self):
+        # DeepSeek on #366: a second ROOT constant once replaced it with a string.
+        self.assertIsInstance(g.ROOT, Path)
+        self.assertTrue((g.ROOT / "deny.toml").is_file())
 
 class Repository(unittest.TestCase):
     def test_verification_must_be_strict_exactly_once(self):
@@ -108,12 +270,29 @@ class Repository(unittest.TestCase):
                 ("org.gradle.dependency.verification=strict\norg.gradle.dependency.verification=strict\n", None),
                 ("org.gradle.dependency.verification=lenient\n", "lenient"),
                 ("#org.gradle.dependency.verification=strict\n", None),
+                # Gradle 8.14.3 reads each of these as off.
+                ("org.gradle.dependency.verification=strict\norg.gradle.dependency.verif\\u0069cation=off\n", None),
+                ("org.gradle.dependency.verification=strict\norg.gradle.dependency.\\\nverification=off\n", None),
+                # Java reads the setting as missing in these (Gemini on #552).
+                ("#\x0corg.gradle.dependency.verification=strict\n", None),
+                ("#\x1corg.gradle.dependency.verification=strict\n", None),
+                ("#\u2028org.gradle.dependency.verification=strict\n", None),
+                ("org.gradle.dependency.verification\u00a0strict\n", None),
+                ("org.gradle.dependency.verification=strict\r\nx=y\r\n", "strict"),
             ]:
-                props.write_text(text)
+                props.write_bytes(text.encode())
                 self.assertEqual(g.verification_mode(props), mode, text)
+            # Not UTF-8: an error from the checker, not a traceback.
+            props.write_bytes(b"# \xff\norg.gradle.dependency.verification=strict\n")
+            self.assertIsNone(g.verification_mode(props))
 
     def test_repository_passes(self):
+        self.assertEqual(g.unchecked_projects(), [])
         self.assertEqual(g.check(), [])
+        # The command CI and gradle.sh run includes the project search.
+        with unittest.mock.patch.object(g, "unchecked_projects", return_value=["x"]), \
+                contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(g.main([]), 1)
 
     def test_builds_run_the_gate(self):
         a = g.ANDROID

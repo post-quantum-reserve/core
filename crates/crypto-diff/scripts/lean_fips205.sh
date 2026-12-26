@@ -11,8 +11,8 @@
 # the pinned commit into WORK_DIR (default: a new temporary directory), builds
 # the note's vector runner with the note's own tools/runner.py, writes the cases
 # with slh_dsa_lean_vectors.py and runs them with tests/fixtures/
-# slh_dsa_one_check.vec. It fails unless every case passes. A first build takes
-# about a minute on four cores.
+# slh_dsa_one_check.vec. It fails unless every case passes. From a fresh fetch
+# it takes a little over two minutes on four cores, most of it building.
 set -euo pipefail
 
 COMMIT=a9d52cd52f439085d5bcb306a8c318cd258878e9
