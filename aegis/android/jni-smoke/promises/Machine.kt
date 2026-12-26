@@ -31,7 +31,7 @@ object Phone {
         Clock.booted = Clock.real - 1000
         lost = 0
         Aegis.uptime = { Clock.real - Clock.booted }
-        Aegis.boot = { boots }
+        Aegis.boot = { "start $boots" }
         start()
     }
 

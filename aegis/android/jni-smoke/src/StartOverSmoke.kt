@@ -152,7 +152,7 @@ fun startOverSmoke() {
     // No Android under this test, so no SystemClock.
     Aegis.uptime = { System.nanoTime() / 1_000_000_000 }
     val dir = Files.createTempDirectory("aegis-smoke").toFile()
-    Aegis.boot = { 1L }
+    Aegis.boot = { "one" }
     check(Aegis.init(object : ContextWrapper(null) {
         override fun getFilesDir(): File = dir
         override fun getApplicationContext(): Context = this

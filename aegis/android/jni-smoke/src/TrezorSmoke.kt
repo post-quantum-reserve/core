@@ -61,7 +61,7 @@ fun trezorSmoke() {
     s.run.screensMatched(false) // too late to matter
     st = s.until(Phase.ENROLLED)
     check(st.enrolled!!.getString("path") == "m/84'/1'/0'" && s.device.got == listOf(0, 11, 29, 29, 27), "enrolled")
-    val h = Native.appOpen(null, null, 1_000, 1)
+    val h = Native.appOpen(null, null, 1_000, "one")
     val save = { sink: Mem -> JSONObject(s.run.save { Native.trezorSave(it, h, sink, 1_800_000_000) }!!) }
     check(save(Mem(false)).getString("result") == "error", "not stored without the owner's unlock")
     check(save(Mem(true)).getString("result") == "ok", "stored after it")
@@ -146,7 +146,7 @@ fun trezorSmoke() {
 private fun signing() {
     val fx = JSONObject(java.io.File(System.getProperty("aegis.trezor")).readText())
     val (chain, txid, now) = Triple(synced(fx, 1_000 + 10 * 86_400).toString(), fx.getString("txid"), fx.getLong("now"))
-    val h = Native.appOpen(null, null, 1_000, 1)
+    val h = Native.appOpen(null, null, 1_000, "one")
     // The payee was added ten days ago.
     val added = now - 10 * 86_400
     val then = synced(fx, 1_000).put("mtp", added).put("synced_at", added).toString()
@@ -214,4 +214,4 @@ private fun closedHandles() {
 }
 
 /** The fixture's chain data, as the app stores a sync that began [uptime] seconds after the phone's start. */
-private fun synced(fx: JSONObject, uptime: Long) = JSONObject(fx.getJSONObject("chain").toString()).put("began", JSONObject().put("boot", 1).put("uptime", uptime))
+private fun synced(fx: JSONObject, uptime: Long) = JSONObject(fx.getJSONObject("chain").toString()).put("began", JSONObject().put("boot", "one").put("uptime", uptime))

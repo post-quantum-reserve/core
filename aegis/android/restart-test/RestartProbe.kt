@@ -15,7 +15,7 @@ import java.security.Signature
 class RestartProbe : Activity() {
     private val sealedFile get() = File(filesDir, "aegis.sealed")
     private fun fixture(name: String) = assets.open(name).use { it.readBytes() }
-    private fun chain(t: Long) = """{"tip":200,"mtp":${t-3600},"synced_at":$t,"began":{"boot":${Aegis.boot()},"uptime":${Aegis.uptime()}},
+    private fun chain(t: Long) = """{"tip":200,"mtp":${t-3600},"synced_at":$t,"began":{"boot":"${Aegis.boot()}","uptime":${Aegis.uptime()}},
         "highest_used":{"external":1,"internal":null},
         "used":["0014c0cebcd6c3d3ca8c75dc5ec62ebe55330ef910e2","00149c90f934ea51fa0f6504177043e0908da6929983"],
         "utxos":[],"confirmations":[],"txs":[],"spends":[]}"""
@@ -95,6 +95,8 @@ class RestartProbe : Activity() {
         val latest = File(filesDir, "released.test")
         if (step == "init") {
             check(!sealedFile.exists())
+            // Else every restart of the app would ask for a new sync.
+            check(Aegis.boot() == File("/proc/sys/kernel/random/boot_id").readText().trim())
             val vault = Vault(this)
             vault.load()
             unlock(vault.configSigner()) { signer ->

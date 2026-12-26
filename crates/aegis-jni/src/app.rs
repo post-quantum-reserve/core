@@ -114,7 +114,7 @@ pub struct App {
     /// blocks from the future alone cannot push it past the present.
     pub latest_seen: u64,
     /// Which start of the phone this is ([`App::sync_age`]).
-    boot: u64,
+    boot: String,
     /// The account QR being scanned, for enrollment or the backup check, as
     /// far as it has been read.
     backup_scan: AccountScanner,
@@ -741,7 +741,7 @@ impl App {
             public_keys,
             signed_nonces,
             latest_seen,
-            boot: 0,
+            boot: String::new(),
             backup_scan: AccountScanner::new(),
             backup_text: BbqrDecoder::for_text(),
             saved,
@@ -751,11 +751,11 @@ impl App {
 
     /// [`App::open`] with the phone's running timer: `uptime` is the seconds
     /// since the phone started, sleep included, and `boot` tells this start from
-    /// the others. The app always opens this way. Without it, as in tests of the
+    /// the others; empty if it is not known, and then the age of no sync is. The app always opens this way. Without it, as in tests of the
     /// clocks alone, no wait and no age reads the timer.
-    pub fn open_at(config: Option<&[u8]>, ledger: Option<&[u8]>, uptime: u64, boot: u64) -> R<App> {
+    pub fn open_at(config: Option<&[u8]>, ledger: Option<&[u8]>, uptime: u64, boot: &str) -> R<App> {
         let mut app = App::open(config, ledger)?;
-        app.boot = boot;
+        app.boot = boot.into();
         app.state.timer.get_or_insert_with(|| Timer::new(uptime)).advance(uptime);
         Ok(app)
     }
@@ -921,9 +921,9 @@ impl App {
     /// nobody can set. `None` if the phone has started again since: how long it
     /// was off is not known.
     fn sync_age(&self, chain: &ChainInput) -> Option<u64> {
-        let (boot, began) = chain.began?;
+        let (boot, began) = chain.began.as_ref()?;
         let now = self.state.timer.as_ref()?.uptime;
-        (boot == self.boot).then(|| now.checked_sub(began))?
+        (!boot.is_empty() && *boot == self.boot).then(|| now.checked_sub(*began))?
     }
 
     /// The chain data [`App::receive`] takes, from the app's snapshot or an

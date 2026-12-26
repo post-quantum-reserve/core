@@ -123,7 +123,7 @@ fun syncSmoke() {
     check(Endpoint.parse("ssl://[::1]:1")!!.let { it.host == "::1" && Endpoint.parse(it.toString()) == it }, "IPv6 address")
     for (bad in listOf("", "node.example", "http://a:1", "a:0", "a:65536", "a b:1", "a:1/x")) check(Endpoint.parse(bad) == null, "refused endpoint '$bad'")
 
-    val h = Native.appOpen(null, null, 1_000, 1)
+    val h = Native.appOpen(null, null, 1_000, "one")
     val desc = "wpkh([73c5da0a/84h/1h/0h]tpubDCxX2sYFS5bDkSe5GKKYHjBW7tgyN1R3UchpLJvdbf54ohxeGRtd8MbDUe1cguVHe4vnK68DsuD5MXjxi9EXx16rb9EnNsaF5KT99CinaJz)"
     check(JSONObject(Native.appSyncPlan(h)).getString("result") == "error", "no sync before enrollment")
     check(JSONObject(Native.appEnroll(h, Mem(true), desc, "regtest", now)).getString("result") == "ok", "enroll on regtest")

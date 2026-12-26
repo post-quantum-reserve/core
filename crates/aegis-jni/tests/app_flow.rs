@@ -3611,7 +3611,7 @@ fn phone() -> (App, Mem) {
 /// The app starts again, `uptime` seconds after the phone did.
 fn started(m: &Mem, uptime: u64) -> App {
     let (c, _, l) = m.last();
-    App::open_at(Some(c), Some(l), uptime, 1).unwrap()
+    App::open_at(Some(c), Some(l), uptime, "one").unwrap()
 }
 
 fn setting(s: &str) -> aegis_check::state::Setting {
@@ -3730,13 +3730,14 @@ fn an_old_sync_never_passes_for_a_new_one() {
     assert_eq!(r["result"], "show", "{r}");
     let id = r["txid"].as_str().unwrap();
     let began = 40 * DAY;
-    let raw = |date: u64, began: Option<u64>| {
+    let from = |boot: &str, date: u64, began: Option<u64>| {
         let mut v: Value = serde_json::from_str(&chain_json(date, "[]", "[]", "[]")).unwrap();
         if let Some(b) = began {
-            v["began"] = json!({"boot": 1, "uptime": b});
+            v["began"] = json!({"boot": boot, "uptime": b});
         }
         v.to_string()
     };
+    let raw = |date, began| from("one", date, began);
     let shows = |app: &mut App, m: &mut Mem, raw: &str, now: u64| {
         let c = app.chain(raw, now).unwrap();
         app.redisplay(m, id, &c, now)["result"] == "show"
@@ -3757,10 +3758,18 @@ fn an_old_sync_never_passes_for_a_new_one() {
     // The process alone starts again, then the phone: for how long it was off is not known.
     let (c, _, l) = m.last();
     let (c, l) = (c.clone(), l.clone());
-    let again = |boot| App::open_at(Some(&c), Some(&l), began + DAY + 1, boot).unwrap();
-    assert!(shows(&mut again(1), &mut m, &raw(NOW, new), NOW));
-    let mut app = again(2);
+    let again = |boot: &str| App::open_at(Some(&c), Some(&l), began + DAY + 1, boot).unwrap();
+    assert!(shows(&mut again("one"), &mut m, &raw(NOW, new), NOW));
+    let mut app = again("two");
     assert!(!shows(&mut app, &mut m, &raw(NOW, new), NOW));
+    // Two starts that are not known are not the same one.
+    assert!(!shows(&mut again(""), &mut m, &from("", NOW, new), NOW));
+    // Data that no check may use gets no date from its age.
+    let mut v: Value = serde_json::from_str(&raw(NOW, new)).unwrap();
+    let account = aegis_jni::codec::account_tag(app.enroll.as_ref().unwrap());
+    v["origin"] = json!({"account": account, "window": {"external": 0, "internal": 0}});
+    v["unconfirmed"] = json!([]);
+    assert_eq!(again("one").chain(&v.to_string(), NOW).unwrap().chain.synced_at, 0);
     // Its history still serves, and the Receive screen warns without a date.
     let c = app.receive_chain(&raw(NOW, new), NOW).unwrap();
     let r = app.receive(&mut m, c.as_ref(), NOW);
@@ -3935,6 +3944,6 @@ fn the_timer_is_stored_whole_and_read_strictly() {
         let mut v: Value = serde_json::from_slice(ledger).unwrap();
         v["timer"][key] = value;
         assert!(ledger_timer(v.to_string().as_bytes()).is_err(), "{key}");
-        assert!(App::open_at(Some(&m.last().0), Some(v.to_string().as_bytes()), 1, 1).is_err(), "{key}");
+        assert!(App::open_at(Some(&m.last().0), Some(v.to_string().as_bytes()), 1, "one").is_err(), "{key}");
     }
 }
