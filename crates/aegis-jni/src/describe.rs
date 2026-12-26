@@ -32,7 +32,7 @@ pub const NO_RECEIVE_ADDRESS: &str = "There is no receive address to show. For e
 pub const NO_RECEIVE_WINDOW: &str = "There is no receive address to show, because the receive window is 0.";
 
 /// Also for an address still on screen a day after its sync.
-pub const DAY_OLD_SYNC: &str = "The last sync was more than 24 hours ago. This address may already have been used.";
+pub const DAY_OLD_SYNC: &str = "The last sync was more than 24 hours ago, or before the phone last started. This address may already have been used.";
 
 /// The warning when chain data is missing or more than 24 hours old (§4.4). A
 /// sync dated after `now` has no known age, so it warns too.

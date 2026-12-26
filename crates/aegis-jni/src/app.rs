@@ -114,6 +114,8 @@ pub struct App {
     /// median time past and the phone clock of its sync, so that a server's
     /// blocks from the future alone cannot push it past the present.
     pub latest_seen: u64,
+    /// Which start of the phone this is ([`App::sync_age`]).
+    boot: String,
     /// The account QR being scanned, for enrollment or the backup check, as
     /// far as it has been read.
     backup_scan: AccountScanner,
@@ -607,6 +609,7 @@ impl App {
             public_keys,
             signed_nonces,
             latest_seen,
+            boot: String::new(),
             backup_scan: AccountScanner::new(),
             backup_text: BbqrDecoder::for_text(),
             saved,
@@ -615,10 +618,12 @@ impl App {
     }
 
     /// [`App::open`] with the phone's running timer: `uptime` is the seconds
-    /// since the phone started, sleep included. The app always opens this way.
-    /// Without it, as in tests of the clocks alone, no wait reads the timer.
-    pub fn open_at(config: Option<&[u8]>, ledger: Option<&[u8]>, uptime: u64) -> R<App> {
+    /// since the phone started, sleep included, and `boot` tells this start from
+    /// the others; empty if it is not known, and then the age of no sync is. The app always opens this way. Without it, as in tests of the
+    /// clocks alone, no wait and no age reads the timer.
+    pub fn open_at(config: Option<&[u8]>, ledger: Option<&[u8]>, uptime: u64, boot: &str) -> R<App> {
         let mut app = App::open(config, ledger)?;
+        app.boot = boot.into();
         app.state.timer.get_or_insert_with(|| Timer::new(uptime)).advance(uptime);
         Ok(app)
     }
@@ -770,7 +775,23 @@ impl App {
         } else if self.enroll.as_ref().is_some_and(|e| matches!(e.network, Network::Signet | Network::Testnet)) {
             return Err("The chain data was not synced for this account. Sync again.".into());
         }
+        // The phone clock can be set back, or have been ahead at the sync, and
+        // an old snapshot then looks new (§5.5). One of unknown age counts as
+        // older than a day, so that its history still serves.
+        if self.state.timer.is_some() {
+            let age = self.sync_age(&c).unwrap_or(DAY + 1);
+            c.chain.synced_at = c.chain.synced_at.min(now.saturating_sub(age));
+        }
         Ok(c)
+    }
+
+    /// The seconds since the sync began, on the phone's running time, which
+    /// nobody can set. `None` if the phone has started again since: how long it
+    /// was off is not known.
+    fn sync_age(&self, chain: &ChainInput) -> Option<u64> {
+        let (boot, began) = chain.began.as_ref()?;
+        let now = self.state.timer.as_ref()?.uptime;
+        (!boot.is_empty() && *boot == self.boot).then(|| now.checked_sub(*began))?
     }
 
     /// The chain data [`App::receive`] takes, from the app's snapshot or an
@@ -1937,6 +1958,7 @@ impl App {
         let mut path = path.iter().fold("m".to_string(), |s, i| format!("{s}/{}'", i - H));
         path.push_str(&format!("/0/{}", r.index));
         let synced_at = chain.map(|c| c.chain.synced_at).filter(|t| *t != 0);
+        let known = self.state.timer.is_none() || chain.is_some_and(|c| self.sync_age(c).is_some());
         json!({
             "result": "ok",
             "network": network_name(n),
@@ -1944,7 +1966,8 @@ impl App {
             "address": a,
             "address_grouped": grouped(&a),
             "given_before": r.given_before,
-            "synced_at": synced_at,
+            // No date to show if only a restart ago is known.
+            "synced_at": synced_at.filter(|_| known),
             "sync_note": describe::receive_sync_note(synced_at, now),
             "day_old_note": describe::DAY_OLD_SYNC,
             "given_before_note": r.given_before.then_some(describe::GIVEN_BEFORE_NOTE),
