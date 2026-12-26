@@ -24,7 +24,7 @@ edition = "2021"
 license = "MIT OR Apache-2.0"
 repository = "{REPOSITORY}"
 readme = "README.md"
-description = "Consensus rules of Continuon, a post-quantum store of value. Before launch, unstable."
+description = "Consensus rules of Continuon as a library, tested against their Lean 4 specifications. Before launch, unstable."
 categories = ["cryptography::cryptocurrencies"]
 
 [lints.rust]
