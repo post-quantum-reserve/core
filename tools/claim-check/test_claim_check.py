@@ -23,7 +23,8 @@ NEVER_PROVED = (
     "halving", "no inflation", "inflation", "fair launch", "founder allocation", "node is proved",
     "the node is proved", "is the node proved", "formally verified node", "verified code", "consensus rules",
     "all consensus rules are proved", "longest chain", "quantum safe", "quantum proof", "unforgeable signatures",
-    "51 percent attack", "no admin keys", "$21 million cap", "21% million cap", "≠ 21 million cap", "-21 million cap",
+    "51 percent attack", "rental attack", "partition recovery", "orphan rate", "aegis protections hold",
+    "no admin keys", "$21 million cap", "21% million cap", "≠ 21 million cap", "-21 million cap",
     "!no premine", "22 million cap", "no 21 million cap", "the 21 million cap is false")
 META = "io.modelcontextprotocol/"
 MODERN = {"_meta": {META + "protocolVersion": "2026-07-28", META + "clientCapabilities": {}}}
@@ -55,8 +56,18 @@ class Answers(unittest.TestCase):
 
     def test_evidence_comes_from_tests_or_the_register(self):
         self.assertEqual(self.checker.check("double spend")["evidence"], [cc.MODEL, cc.SAMPLES])
-        self.assertEqual(self.checker.check("orphan rate")["evidence"], [cc.SAMPLES, cc.ESTIMATE])
+        self.assertEqual(self.checker.check("attack simulations")["evidence"], [cc.SAMPLES, cc.ESTIMATE])
         self.assertEqual(self.checker.check("blake3")["evidence"], [cc.SAMPLES])
+
+    def test_theorem_ids_answer_only_as_written(self):
+        """As plain words, an id reads like a claim that nobody checked against its theorem."""
+        topics = {cc.normal(name) for t in TOPICS for name in (t["id"], *t["aliases"])}
+        for key, (_, theorem) in self.checker.theorems.items():
+            words = key.replace("_", " ")
+            if cc.normal(key) not in topics:
+                self.assertEqual(self.checker.check(key)["claim"], key)
+                self.assertFalse(self.checker.check(words)["known"], words)
+            self.assertEqual(self.checker.check(theorem["symbol"])["claim"], key)
 
     def test_whole_statement_is_shown(self):
         """`BestChainStmt` only applies `BestChainFor`, which holds the content."""
@@ -180,7 +191,7 @@ class ChangedSources(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
         for path in ("CONSTITUTION.md", "ARCHITECTURE.md", "README.md", "docs", "rfcs/specs",
-                     "verification/rules-aeneas/README.md"):
+                     "verification/rules-aeneas/README.md", "verification/emission-aeneas/README.md"):
             (self.root / path).parent.mkdir(parents=True, exist_ok=True)
             (shutil.copytree if (ROOT / path).is_dir() else shutil.copy)(ROOT / path, self.root / path)
         for test in {t for topic in TOPICS for t in topic.get("tests", [])}:

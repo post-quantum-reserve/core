@@ -26,7 +26,7 @@ TOOL = {
                     "Takes a name such as supply-cap. Call it without a claim to list the names. "
                     "Reads files in this repository only."),
     "inputSchema": {"type": "object", "additionalProperties": False,
-                    "properties": {"claim": {"type": "string", "description": "A listed name or a theorem id"}}},
+                    "properties": {"claim": {"type": "string", "description": "A listed name, or a theorem id exactly as written"}}},
     "annotations": {"readOnlyHint": True, "openWorldHint": False},
 }
 

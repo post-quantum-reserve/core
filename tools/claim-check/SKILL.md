@@ -12,7 +12,7 @@ python3 tools/claim-check/claim_check.py                # list the names
 python3 tools/claim-check/claim_check.py supply-cap     # one claim
 ```
 
-Any theorem id in `lean/formalization.yaml` works as a name too. Add `--json` for structured output. Exit codes: 0 answered, 3 not known, 2 no answer because a source file has changed.
+Any theorem id in `lean/formalization.yaml` works as a name too, written exactly as there. Add `--json` for structured output. Exit codes: 0 answered, 3 not known, 2 no answer because a source file has changed.
 
 ## Read the answer
 
@@ -20,7 +20,7 @@ Any theorem id in `lean/formalization.yaml` works as a name too. Add `--json` fo
 | --- | --- |
 | proved for a Lean model | The rule is proved as written in Lean. Not that the program follows it |
 | proved for a Lean translation of the Rust functions named below | Those functions are proved, if the translator is right. Not the whole node |
-| tested in Rust on chosen inputs | It passed on the inputs tried. Not proved |
+| tested in Rust on chosen inputs | The code passed on the inputs tried. Not proved, and for a simulation it says nothing about the real network |
 | measured | Someone measured it. Read whether anyone repeated it |
 | estimate | A calculation, not a result |
 | stated only | A promise in a document. Nothing listed here checks it |

@@ -32,7 +32,7 @@ It supports MCP 2026-07-28 and the versions of 2025-06-18 and 2025-11-25.
 
 - It repeats what the files say. If the register is wrong, the answer is too. Only the commands in the answer check anything.
 - A changed copy of the repository can hold a changed tool. Get your copy from a source you trust.
-- A name must not say more than its evidence shows. Before you add one, ask whether a reader could take "proved" for something wider or false. `NEVER_PROVED` in the tests lists names that must not be answered with "proved".
-- Names must match exactly, apart from case and punctuation, so that a false variant of a claim never gets the answer of the true one.
+- A name must not say more than its evidence shows. Before you add one, ask whether a reader could take "proved" or "tested" for something wider or false. `NEVER_PROVED` in the tests lists names that must not be answered with "proved" or "tested".
+- Names in `claims.json` must match exactly, apart from case and punctuation, and theorem ids exactly as written, so that a false variant of a claim never gets the answer of the true one.
 
 Tests: `python3 -m unittest discover -s tools/claim-check -p 'test_*.py'`

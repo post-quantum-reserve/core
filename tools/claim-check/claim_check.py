@@ -237,14 +237,16 @@ class Checker:
         self.packages = read_inventory(self.src)
         self.theorems = {t["id"]: (p, t) for p in self.packages for t in p["theorems"]}
         self.names: dict[str, dict] = {}
+        self.theorem_names: dict[str, dict] = {}
         for topic in self.topics:
             for name in (topic["id"], *topic["aliases"]):
                 self._add(name, topic)
         for key, (_, theorem) in self.theorems.items():
             single = {"id": key, "theorems": [key]}
-            self._add(theorem["symbol"], single)
-            # A topic keeps its name. The theorem still answers to its full Lean name.
-            self.names.setdefault(normal(key), single)
+            # Only as written: "aegis protections hold" is a sentence that nobody checked as a claim.
+            for name in (key, theorem["symbol"]):
+                if self.theorem_names.setdefault(name, single) is not single:
+                    raise SourceError(f"two theorems are called {name!r}")
 
     def _add(self, name: str, topic: dict) -> None:
         if self.names.setdefault(normal(name), topic)["id"] != topic["id"]:
@@ -254,7 +256,8 @@ class Checker:
         return [topic["id"] for topic in self.topics]
 
     def check(self, claim: str) -> dict:
-        topic = self.names.get(normal(claim))
+        # A topic keeps its name. The theorem still answers to its full Lean name.
+        topic = self.names.get(normal(claim)) or self.theorem_names.get(claim.strip())
         if topic is None:
             return {"known": False, "message": UNKNOWN, "names": self.known()}
         src = self.src
@@ -289,7 +292,7 @@ class Checker:
             scope = package["scopes"][theorem["scope"]]
             if scope not in limits:
                 limits.append(scope)
-        limits += [src.quote(**q)["text"] for q in topic.get("limits", [])]
+        limits += [f"{src.quote(**q)['text']} ({q['path']})" for q in topic.get("limits", [])]
         statements = [statement(src, package, theorem) for package, theorem in picked]
         specs = sorted({s["file"] for s in statements if s["locked"] and not s["file"].startswith("lean/aegis-")})
         if waiting := [s for s in specs if s not in admitted_specs(src)]:
@@ -349,7 +352,7 @@ def render(answer: dict) -> str:
 
 def listing(checker: Checker) -> str:
     return (f"Names: {', '.join(checker.known())}\n"
-            f"Each of the {len(checker.theorems)} theorem ids in {INVENTORY} works too.")
+            f"Each of the {len(checker.theorems)} theorem ids in {INVENTORY} works too, written exactly as there.")
 
 
 def main(argv: list[str] | None = None) -> int:

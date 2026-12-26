@@ -193,7 +193,8 @@
     ],
     "evidence_row": "`SLH-DSA-SHA2-128s` / `SLH-DSA-SHAKE-128s`",
     "tests": [
-      "crypto-diff/slh_dsa"
+      "crypto-diff/slh_dsa",
+      "node/spending"
     ],
     "limits": [
       {
@@ -461,12 +462,26 @@
       {
         "path": "verification/rules-aeneas/README.md",
         "text": "`expand` and `compress` in `asert.rs`, which the header reader uses | `expand`, `canonicalNBits` and `compress` in `CodecSpec.lean`"
+      },
+      {
+        "path": "verification/emission-aeneas/README.md",
+        "text": "`EmissionAeneas/Equivalence.lean` then proves that for every `u64` height the translated `scheduled_supply_after` and `subsidy_at_height`:"
+      },
+      {
+        "path": "verification/emission-aeneas/README.md",
+        "text": "return a value, so they never overflow, underflow or divide by zero, and"
+      },
+      {
+        "path": "verification/emission-aeneas/README.md",
+        "text": "return the value that `EmissionSpec.lean` defines."
       }
     ],
     "caution": "This covers only the functions named below, not the whole node.",
     "run": [
       "bash verification/rules-aeneas/install.sh /tmp/rules-tools  # downloads about 5 GB",
-      "PATH=/tmp/rules-tools/bin:$PATH bash verification/rules-aeneas/check.sh"
+      "PATH=/tmp/rules-tools/bin:$PATH bash verification/rules-aeneas/check.sh",
+      "bash verification/emission-aeneas/install.sh /tmp/emission-tools  # downloads about 5 GB",
+      "PATH=/tmp/emission-tools/bin:$PATH bash verification/emission-aeneas/check.sh"
     ],
     "limits": [
       {
@@ -476,6 +491,14 @@
       {
         "path": "verification/rules-aeneas/README.md",
         "text": "It does not admit this code to consensus use (`ARCHITECTURE.md` §8(a))."
+      },
+      {
+        "path": "verification/rules-aeneas/README.md",
+        "text": "The statements are not under the G1 lock."
+      },
+      {
+        "path": "verification/emission-aeneas/README.md",
+        "text": "The theorem's statement and `Axioms.lean` are not under the G1 lock."
       }
     ]
   },
@@ -539,14 +562,11 @@
   },
   {
     "id": "attack-simulations",
-    "aliases": [
-      "rental attack",
-      "orphan rate",
-      "partition recovery"
-    ],
+    "aliases": [],
     "evidence_row": "Orbit/LEO orphan rate",
     "run": [
       "cargo test --locked -p adversary-sim"
-    ]
+    ],
+    "caution": "The tests check the arithmetic of a model, not whether the network withstands an attack. In the model some rental attacks succeed."
   }
 ]
