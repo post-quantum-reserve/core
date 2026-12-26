@@ -372,6 +372,13 @@ def days_for_blocks(blocks: int, speed: float) -> float:
     return lo
 
 
+def other_lock_days(speed: float) -> float:
+    """From our funding until a refund at `refund_height` is buried like the funding.
+    Until then a private branch can replace the refund by a claim, so the maker of the
+    secret must not get the other coin back earlier (RFC §6.2)."""
+    return days_for_blocks(SWAP_BLOCKS, speed) + days_for_work(FUNDING_DEPTH, speed)
+
+
 # --- wallet rules, not consensus ---------------------------------------------
 
 
@@ -429,6 +436,7 @@ def quotes() -> list[str]:
     checks = max_signatures_per_block()
     slow_days = days_for_work(FUNDING_DEPTH, SLOW)
     slow_blocks = blocks_in_days(slow_days, SLOW)
+    settled_blocks = round(FUNDING_DEPTH / SLOW)  # each holds SLOW of the usual work
     return [
         f"| `key_count` = `n` | 1 | `1..={MAX_KEYS}` |",
         f"| `branch_count` = `m` | 1 | `1..={MAX_BRANCHES}` |",
@@ -473,9 +481,14 @@ def quotes() -> list[str]:
         "blocks are mined",
         f"about {round(slow_blocks, -2) + REFUND_BLOCKS:,.0f} blocks in all, "
         f"rounded up to {n(SWAP_BLOCKS)}",
+        f"burying it then takes {n(settled_blocks)} blocks, "
+        f"and only {n(SWAP_BLOCKS - settled_blocks)} are left",
         f"At the normal rate, {n(SWAP_BLOCKS)} blocks take about "
         f"{days_for_blocks(SWAP_BLOCKS, 1):.0f} days. At {SLOW * 100:.0f} % they take "
         f"about {days_for_blocks(SWAP_BLOCKS, SLOW):.1f} days",
+        f"Burying the refund takes {days_for_work(FUNDING_DEPTH, 1):.0f} more days, "
+        f"or {slow_days:.0f} at {SLOW * 100:.0f} %. That makes about {other_lock_days(1):.0f} days, "
+        f"or about {other_lock_days(SLOW):.1f} at {SLOW * 100:.0f} %",
         f"`params` is {32 + 33 + 8} bytes",
         f"sweep_height(8)`, which is {UNFOLD_WITNESS} bytes",
         f"The digest of the empty list is `{outputs_digest([]).hex()}`",

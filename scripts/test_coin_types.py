@@ -80,11 +80,13 @@ class Figures(unittest.TestCase):
 
     def test_swap_length_against_integer_asert(self):
         """Block by block after hashrate changes on an on-schedule chain. The
-        funding needs an amount of work, the refund limit a number of blocks."""
+        funding needs an amount of work, the refund limit a number of blocks, and
+        the refund then needs the same amount of work before the other lock ends."""
         for speed in (0.4, 0.7, 1, 2):
             seconds = work = blocks = 0
             buried = None
-            while blocks < ct.SWAP_BLOCKS:
+            refund = float("inf")  # work up to `refund_height`
+            while work < refund + 4_320:
                 target = self.asert(10_000 + blocks, 1_200_000 + int(seconds))
                 work += self.ANCHOR / target
                 seconds += 120 * self.ANCHOR / target / speed
@@ -97,15 +99,19 @@ class Figures(unittest.TestCase):
                     self.assertAlmostEqual(
                         blocks, ct.blocks_in_days(seconds / 86_400, speed), delta=0.01 * blocks
                     )
-            self.assertGreaterEqual(blocks - buried, ct.REFUND_BLOCKS)
-            self.assertAlmostEqual(
-                seconds / 86_400, ct.days_for_blocks(ct.SWAP_BLOCKS, speed), delta=0.1
-            )
+                if blocks == ct.SWAP_BLOCKS:
+                    refund = work
+                    self.assertGreaterEqual(blocks - buried, ct.REFUND_BLOCKS)
+                    self.assertAlmostEqual(
+                        seconds / 86_400, ct.days_for_blocks(blocks, speed), delta=0.1
+                    )
+            self.assertAlmostEqual(seconds / 86_400, ct.other_lock_days(speed), delta=0.1)
 
     def test_refund_limit_against_integer_asert(self):
         """Block by block with the exact rule of wave 2 §3.3.1. The attacker
         leaves an on-schedule chain, spends a fixed amount of work and stamps
-        every block with the time of publication, which they are free to choose."""
+        every block with the time of publication. Wave 2 §3.2 allows only six blocks
+        a second, so the real branch is spread over minutes and slightly shorter."""
         fork = 10_000
 
         def branch(work, published):  # `published`: seconds after the fork
