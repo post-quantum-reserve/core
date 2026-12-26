@@ -2,7 +2,6 @@ package org.continuon.aegis
 
 import android.content.Intent
 import android.net.Uri
-import org.json.JSONArray
 import org.json.JSONObject
 
 // The payments Aegis refused, and a report of one to share (phone-verifier.md
@@ -80,29 +79,9 @@ internal fun MainActivity.refusals(): Unit = page {
 
 private const val MAX_LISTED = 50
 
-private fun reason(name: String) = when (name.substringAfter('-').substringBefore('.')) {
-    "tampering" -> "sign of tampering"
-    "signed-return" -> "wrong result from the signer"
-    "not-intended" -> "not what you intended"
-    "not-intended-compromised" -> "not what you intended, computer may be compromised"
-    else -> "refused"
-}
-
 private fun MainActivity.refusal(name: String): Unit = page {
     title("Refused payment")
     val o = Aegis.record(name)
-    val s = o?.optJSONObject("summary")
-    if (s == null) {
-        text("This record cannot be read. It was altered or belongs to another installation.", color = Ui.RED)
-        return@page
-    }
-    text("${Ui.time(o.getLong("time"))}: ${reason(name)}", bold = true)
-    // A Trezor's result has its reasons one level down.
-    val findings = (s.optJSONObject("report")?.optJSONArray("findings") ?: s.optJSONArray("findings")) ?: JSONArray()
-    for (i in 0 until findings.length()) text(findings.getString(i), color = Ui.RED)
-    if (s.has("outputs")) paid(s)
-    if (!s.isNull("txid")) text("txid ${s.getString("txid")}", mono = true, size = 11f)
-    val r = s.optJSONObject("report")
-    if (r != null && (r.has("default") || r.has("error"))) reportOffer(this@refusal, s)
-    else text(if (s.optString("decision") in listOf("MATCH", "WAIT")) "No report to share: the checks found nothing wrong with this payment." else "No report to share was kept with this record.", size = 13f)
+    if (o?.optJSONObject("summary") == null) text("This record cannot be read. It was altered or belongs to another installation.", color = Ui.RED)
+    else refused(name, o) { reportOffer(this@refusal, it) }
 }

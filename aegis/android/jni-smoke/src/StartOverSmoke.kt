@@ -161,6 +161,7 @@ fun startOverSmoke() {
 
     backupFaults(desc)
     lostRecord()
+    savedSmoke(dir)
 
     val f = JSONObject(File(System.getProperty("aegis.fixture")).readText())
     // The wallet is older than the checkpoint, so Rust saves the older blocks
