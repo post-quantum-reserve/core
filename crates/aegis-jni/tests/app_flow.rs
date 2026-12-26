@@ -493,11 +493,42 @@ fn enrollment_accepts_the_same_accounts_as_the_command_line() {
     let v: Value = serde_json::from_str(include_str!("../../aegis-qr/tests/data/descriptors.json")).unwrap();
     for c in v["cases"].as_array().unwrap() {
         let n = network_parse(c["network"].as_str().unwrap()).unwrap();
-        let mut app = App::open(None, None).unwrap();
-        let r = app.enroll(&mut Mem::authed(), c["text"].as_str().unwrap(), n, NOW);
-        assert_eq!(r["result"] == "ok", c["accepted"].as_bool().unwrap(), "{}: {r}", c["name"]);
-        assert_eq!(app.enroll.is_some(), c["accepted"].as_bool().unwrap(), "{}", c["name"]);
+        assert_eq!(enrolls_and_opens_again(c["text"].as_str().unwrap(), n), c["accepted"].as_bool().unwrap(), "{}", c["name"]);
     }
+    // Separate receive and change lines, and blank lines around one.
+    let (r, c) = (DESCRIPTOR.replace("/<0;1>/*", "/0/*"), DESCRIPTOR.replace("/<0;1>/*", "/1/*"));
+    for (text, want) in [(format!("{r}\n{c}"), true), (format!("{c}\r\n{r}\r\n"), true), (format!("\n{DESCRIPTOR}\n"), true), (format!("{r}\n{r}"), false)] {
+        assert_eq!(enrolls_and_opens_again(&text, Network::Mainnet), want, "{text:?}");
+    }
+}
+
+/// A scanned description that is refused says why, so the owner knows what to
+/// scan instead. Anything else gets no reason, and nothing is repeated.
+#[test]
+fn a_scanned_half_account_says_what_is_missing() {
+    let mut app = App::open(None, None).unwrap();
+    let scan = |app: &mut App, text: &str| app.enroll_frame(text)["error"].as_str().unwrap().to_string();
+    let e = scan(&mut app, &DESCRIPTOR.replace("/<0;1>/*", "/0/*"));
+    assert!(e.starts_with("Aegis could not read an account from this code. This names only the receive addresses"), "{e}");
+    let e = scan(&mut app, &DESCRIPTOR.replace("73c5da0a", "00000000"));
+    assert!(e.contains("does not know it"), "{e}");
+    for other in ["abandon abandon about", ALICE] {
+        assert_eq!(scan(&mut app, other), "Aegis could not read an account from this code.");
+    }
+}
+
+/// Whether the app enrolls `text`. If it does, a restart must open the same
+/// account from what was saved.
+fn enrolls_and_opens_again(text: &str, n: Network) -> bool {
+    let (mut app, mut m) = (App::open(None, None).unwrap(), Mem::authed());
+    if app.enroll(&mut m, text, n, NOW)["result"] != "ok" {
+        assert!(app.enroll.is_none() && m.writes.is_empty(), "{text:?}");
+        return false;
+    }
+    let (config, _, ledger) = m.last();
+    let again = App::open(Some(config), Some(ledger)).unwrap_or_else(|e| panic!("{text:?}: {e}"));
+    assert_eq!(again.enroll.as_ref().map(|e| &e.descriptor), app.enroll.as_ref().map(|e| &e.descriptor), "{text:?}");
+    true
 }
 
 /// An account that an earlier version of the app accepted still opens, with

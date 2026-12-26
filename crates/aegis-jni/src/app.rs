@@ -272,10 +272,17 @@ pub fn parse_descriptor(d: &str, network: Network) -> R<Enrollment> {
     Ok(e)
 }
 
-/// Read the account to enroll from typed or pasted text (§4.1).
-fn new_account(text: &str, network: Network) -> R<Enrollment> {
-    let e = read_account(text).and_then(|e| supported(&e, network).map(|()| e));
-    e.map_err(|e| e.to_string())
+/// Read the account to enroll from typed or pasted text (§4.1), with the one
+/// line to save for it: the text itself, or the descriptor that a bare key or
+/// two lines stand for. That line is read back here as a restart will read it,
+/// so nothing is saved that would not open again.
+fn new_account(text: &str, network: Network) -> R<(Enrollment, String)> {
+    let e = read_account(text).map_err(|e| e.to_string())?;
+    supported(&e, network).map_err(|e| e.to_string())?;
+    let typed = Some(text.trim().to_string()).filter(|t| !t.starts_with('['));
+    let opens = |line: &String| parse_descriptor(line, network).as_ref() == Ok(&e);
+    let line = typed.into_iter().chain(enrollable(&e)).find(opens);
+    line.map(|l| (e, l)).ok_or_else(|| "This account cannot be saved.".into())
 }
 
 /// The account as one descriptor line for the Account screen, or `None` for a
@@ -306,6 +313,8 @@ enum AccountFrame {
     Incomplete { received: usize, expected: Option<usize> },
     /// Not an account this app reads, with a reason that repeats nothing scanned.
     Unread(Option<String>),
+    /// An account description, but not a complete or clear one (§4.1).
+    Refused(DescriptorError),
     Accounts(Vec<Enrollment>),
 }
 
@@ -317,6 +326,7 @@ impl AccountFrame {
                 json!({"state": "incomplete", "received": received, "expected": expected})
             }
             AccountFrame::Unread(Some(e)) => json!({"state": "error", "error": format!("{UNREAD} ({e}).")}),
+            AccountFrame::Refused(e) => json!({"state": "error", "error": format!("{UNREAD}. {e}")}),
             _ => json!({"state": "error", "error": format!("{UNREAD}.")}),
         }
     }
@@ -795,20 +805,16 @@ impl App {
 
     /// `_now` is unused: enrollment dates nothing and settles nothing.
     pub fn enroll<S: Sink>(&mut self, sink: &mut S, descriptor: &str, network: Network, _now: u64) -> Value {
-        let e = match new_account(descriptor, network) {
-            Ok(e) => e,
+        let (e, line) = match new_account(descriptor, network) {
+            Ok(x) => x,
             Err(e) => return json!({"result": "error", "error": e}),
         };
         if !self.state.approvals.is_empty() || !self.state.payees.is_empty() {
             return json!({"result": "error", "error": "Remove every payee and approval before enrolling another account."});
         }
         let before = (self.enroll.clone(), self.enrollment.clone(), self.backup);
-        // A bare key is kept as the descriptor it stands for, so that the
-        // Account screen names its script type.
-        let typed = descriptor.trim();
-        let line = enrollable(&e).filter(|_| typed.starts_with('['));
         self.enroll = Some(EnrollRecord {
-            descriptor: line.unwrap_or_else(|| typed.to_string()),
+            descriptor: line,
             network,
         });
         self.enrollment = Some(e);
@@ -848,7 +854,7 @@ impl App {
                 Ok(AccountProgress::Incomplete { received, expected }) => {
                     return AccountFrame::Incomplete { received, expected };
                 }
-                Ok(AccountProgress::Complete(a)) => restored_accounts(&a),
+                Ok(AccountProgress::Complete(a)) => restored_accounts(&a).map_err(|_| None),
                 Err(e) => return AccountFrame::Unread(Some(format!("{e:?}"))),
             }
         } else if is_bbqr(trimmed) {
@@ -863,8 +869,8 @@ impl App {
                         return AccountFrame::Incomplete { received, expected };
                     }
                     Some((_, bytes)) => core::str::from_utf8(bytes)
-                        .map_err(|_| "Not UTF-8.".into())
-                        .and_then(|t| read_account(t).map(|e| vec![e]).map_err(|e| e.to_string())),
+                        .map_err(|_| None)
+                        .and_then(|t| read_account(t).map(|e| vec![e]).map_err(Some)),
                 },
                 Err(e) => {
                     if e == BbqrError::Mismatch {
@@ -874,13 +880,14 @@ impl App {
                 }
             }
         } else {
-            read_account(frame).map(|e| vec![e]).map_err(|e| e.to_string())
+            read_account(frame).map(|e| vec![e]).map_err(Some)
         };
         self.backup_reset();
         match read {
             Ok(a) => AccountFrame::Accounts(a),
-            // The readers' own errors can quote the text, so they are dropped.
-            Err(_) => AccountFrame::Unread(None),
+            // `Script`: not a descriptor at all.
+            Err(None | Some(DescriptorError::Script)) => AccountFrame::Unread(None),
+            Err(Some(e)) => AccountFrame::Refused(e),
         }
     }
 
@@ -923,6 +930,8 @@ impl App {
         };
         let restored = match self.account_frame(frame) {
             AccountFrame::Accounts(a) => a,
+            // What the signer shows is not the owner's to correct here.
+            AccountFrame::Refused(_) => return error(format!("{UNREAD}.")),
             other => return other.answer(),
         };
         let n = self.network();
