@@ -1,0 +1,42 @@
+name: Trial of the G2 gate in a cancelled run (temporary, #622)
+# Short sleeps only. Each gate has the condition and the shape of g2-required.
+on:
+  push:
+    branches: [claude/project-thread-0aek34]
+permissions: {}
+jobs:
+  good:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps: [{run: "true"}]
+  bad:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps: [{run: "false"}]
+  after-bad:
+    needs: bad
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps: [{run: "true"}]
+  last:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps: [{run: sleep 150}]
+  gate-last-part-running:
+    if: ${{ !cancelled() }}
+    needs: [good, last]
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps: [{run: "true"}]
+  gate-part-failed-and-last-running:
+    if: ${{ !cancelled() }}
+    needs: [good, bad, after-bad, last]
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps: [{run: "true"}]
+  gate-itself-running:
+    if: ${{ !cancelled() }}
+    needs: [good]
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps: [{run: sleep 150}]
