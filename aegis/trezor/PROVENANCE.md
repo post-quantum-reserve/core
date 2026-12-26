@@ -107,6 +107,22 @@ What entry 1 says about training data applies here too.
 
 The same session as entries 2 and 3, on 23 December 2026, with the same limits. It corrects what the app says when a Trezor never says what it is and when it is busy, in `crates/aegis-jni/src/trezor.rs`, with a test. The thread that wrote entry 4 found both. The words follow brief §5 on `main` at `30a5c7a`. The session also read entry 4 of this record. `crates/aegis-trezor` is unchanged.
 
+### 6. Three small answers to a review (`crates/aegis-trezor`, `crates/aegis-jni/src/trezor.rs`)
+
+A new session on 26 December 2026 (Claude Code, Claude Opus 5.6). It wrote neither the brief nor the earlier Trezor code. It fixed finding F-36 of [#686](https://github.com/continuon-org/core/issues/686), whose text describes the behaviour in words and gives no code:
+
+- a request for a recovery word gets its own message also while nothing is asked of the device (brief §8);
+- a TxRequest of type 2 with an index, or of type 3 with an index or a transaction ID, is refused, and a field that the brief does not list is skipped (brief §4);
+- a page count of 10 or more is not shown (brief §6 calls it only a hint).
+
+**Read:** `BRIEF.md` on `main`, both crates' own code and tests, `TrezorScreen.kt`, the end of this record (entries 4 and 5 and what follows), and the text of F-36. It did not read the reproducer code under F-36.
+
+**Not opened or searched for:** Trezor's source code, `.proto` files, `trezorlib`, Trezor's protocol documentation, `crates/aegis-trezor-emulator` and its notes, and this repository's `wire.py`, `adapter.py` and `emulator.py`.
+
+**Also read:** three private project notes, on the state of this library, of the Android Trezor code and of the plan for Trezor support. They hold status, decisions and review verdicts, and no source text.
+
+What entry 1 says about training data applies here too.
+
 ## Third-party crates considered
 
 | Crate | Licence | Decision |

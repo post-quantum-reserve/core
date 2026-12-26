@@ -28,9 +28,12 @@ object PickedFile {
 
     fun isBinaryPsbt(b: ByteArray) = b.size >= 5 && String(b, 0, 5, Charsets.ISO_8859_1) == "psbt\u00ff"
 
+    /** A binary PSBT over what Aegis takes. [read] stops any other file. */
+    fun tooLarge(b: ByteArray) = isBinaryPsbt(b) && b.size > MAX_PSBT
+
     /** The PSBT in a binary file or its Base64 or hex text; null for anything else. */
     fun psbt(b: ByteArray): ByteArray? {
-        if (isBinaryPsbt(b)) return b.takeIf { it.size <= MAX_PSBT }
+        if (isBinaryPsbt(b)) return b.takeIf { !tooLarge(it) }
         val s = Native.scannerNew()
         val r = JSONObject(Native.scannerReceive(s, String(b).trim()))
         Native.scannerFree(s)
