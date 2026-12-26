@@ -83,6 +83,7 @@ def tAccount : Account :=
     keys := (List.range 26).map (tkey .external) ++ (List.range 26).map (tkey .internal) }
 
 def payeeScript : Bytes := [0x00, 0x14] ++ List.replicate 20 0x55
+def bobScript : Bytes := [0x00, 0x14] ++ List.replicate 20 0x44
 def attacker : Bytes := [0x00, 0x14] ++ List.replicate 20 0x66
 def lookalike84 : Bytes := [0x00, 0x14] ++ List.replicate 19 0x55 ++ [0x57]
 def lookalike44 : Bytes := [0x00, 0x14] ++ List.replicate 19 0x55 ++ [0x58]
@@ -478,7 +479,7 @@ def r_fee_absolute_cap : Vector := ⟨{ ctx with rules := { rules with feeCap :=
 
 /-- Rolling caps: 260,000 approved two hours ago plus this 51,000 debit. -/
 def approval (t : Nat) (debit : Nat) (voided : Bool := false) (id : Bytes := txid 0xBB)
-    (paid : List (String × Nat) := []) : Approval :=
+    (paid : List Paid := []) : Approval :=
   { txid := id, time := t, debit := debit, voided := voided, paid := paid }
 def r_day_cap : Vector := ⟨{ ctx with history := [approval (now - 7200) 260000] }, baseline, .wait,
   [.dayCapExceeded 311000]⟩
@@ -553,15 +554,42 @@ def r_dust_taproot_change : Vector := ⟨tctx, psbt [tIn 0 1] [pay 50000, tChang
 def ctxPayeeWindow (dayCap monthCap : Option Nat) (age : Nat) : Context :=
   { ctx with
     payees := [{ payee with dayCap := dayCap, monthCap := monthCap }]
-    history := [approval (now - age) 81000 (paid := [("payee", 80000)])] }
+    history := [approval (now - age) 81000 (paid := [⟨"payee", payeeScript, 80000⟩])] }
 def r_payee_day_cap : Vector := ⟨ctxPayeeWindow (some 120000) none 7200, baseline, .wait,
   [.payeeDayCapExceeded "payee"]⟩
 /-- Two `paid` entries for one payee in one approval both count: 40,000 +
 40,000 + 50,000 = 130,000 > 120,000. -/
 def r_payee_paid_repeated : Vector := ⟨{ ctx with
     payees := [{ payee with dayCap := some 120000 }]
-    history := [approval (now - 7200) 81000 (paid := [("payee", 40000), ("payee", 40000)])] },
+    history := [approval (now - 7200) 81000 (paid := [⟨"payee", payeeScript, 40000⟩, ⟨"payee", payeeScript, 40000⟩])] },
   baseline, .wait, [.payeeDayCapExceeded "payee"]⟩
+/-- 80,000 went to this address while the payee had another name: the limits
+follow the address (promise 3). -/
+def ctxPayeeRenamed (dayCap monthCap : Option Nat) (age : Nat) (s : Bytes := payeeScript) :
+    Context :=
+  { ctx with
+    payees := [{ payee with name := "renamed", dayCap := dayCap, monthCap := monthCap }]
+    history := [approval (now - age) 81000 (paid := [⟨"payee", s, 80000⟩])] }
+def r_payee_renamed_day_cap : Vector := ⟨ctxPayeeRenamed (some 129999) none 7200, baseline,
+  .wait, [.payeeDayCapExceeded "renamed"]⟩
+def r_payee_renamed_day_cap_at : Vector :=
+  ⟨ctxPayeeRenamed (some 130000) none 7200, baseline, .matched, []⟩
+def r_payee_renamed_month_cap : Vector := ⟨ctxPayeeRenamed none (some 129999) (2 * day),
+  baseline, .wait, [.payeeMonthCapExceeded "renamed"]⟩
+/-- Another address under another name does not count. -/
+def r_payee_other_address_other_name : Vector :=
+  ⟨ctxPayeeRenamed (some 50000) (some 50000) 7200 bobScript, baseline, .matched, []⟩
+/-- The same name with a new address still counts what the old address got. -/
+def r_payee_same_name_new_address : Vector := ⟨{ ctx with
+    payees := [{ payee with dayCap := some 129999 }]
+    history := [approval (now - 7200) 81000 (paid := [⟨"payee", bobScript, 80000⟩])] },
+  baseline, .wait, [.payeeDayCapExceeded "payee"]⟩
+/-- An earlier payment to the payee's other address counts for the whole payee. -/
+def r_payee_renamed_second_address : Vector := ⟨{ ctx with
+    payees := [{ payee with name := "renamed", scripts := [payeeScript, bobScript],
+                            dayCap := some 129999 }]
+    history := [approval (now - 7200) 81000 (paid := [⟨"payee", bobScript, 80000⟩])] },
+  baseline, .wait, [.payeeDayCapExceeded "renamed"]⟩
 def r_payee_day_cap_at : Vector := ⟨ctxPayeeWindow (some 130000) none 7200, baseline, .matched, []⟩
 def r_payee_month_cap : Vector := ⟨ctxPayeeWindow (some 120000) (some 120000) (2 * day), baseline,
   .wait, [.payeeMonthCapExceeded "payee"]⟩
@@ -823,7 +851,6 @@ def r_hold_cooling_off_released : Vector :=
 /-- An intended amount for one payee does not allow a second enrolled payee to
 be paid alongside it. Without an intended amount the same transaction is within
 every cap. -/
-def bobScript : Bytes := [0x00, 0x14] ++ List.replicate 20 0x44
 def bob : Payee :=
   { name := "bob", scripts := [bobScript], enrolledAt := now - 30 * day, coolingOff := day,
     cap := some 100000, dayCap := none, monthCap := none }
@@ -871,7 +898,7 @@ stop one more payment to "payee". -/
 def ctxPayeeOverMonth : Context :=
   { ctx with
       payees := [{ payee with monthCap := some 100000 }, bob]
-      history := [approval (now - 2 * day) 151000 (paid := [("payee", 150000)])] }
+      history := [approval (now - 2 * day) 151000 (paid := [⟨"payee", payeeScript, 150000⟩])] }
 def r_payee_cap_uninvolved : Vector :=
   ⟨ctxPayeeOverMonth, psbt [in0] [pay 50000 bobScript, change0], .matched, []⟩
 def r_payee_cap_involved : Vector :=
@@ -972,6 +999,12 @@ theorem r_dust_at_ok : r_dust_at.passes = true := by decide +kernel
 theorem r_dust_taproot_change_ok : r_dust_taproot_change.passes = true := by decide +kernel
 theorem r_payee_day_cap_ok : r_payee_day_cap.passes = true := by decide +kernel
 theorem r_payee_paid_repeated_ok : r_payee_paid_repeated.passes = true := by decide +kernel
+theorem r_payee_renamed_day_cap_ok : r_payee_renamed_day_cap.passes = true := by decide +kernel
+theorem r_payee_renamed_day_cap_at_ok : r_payee_renamed_day_cap_at.passes = true := by decide +kernel
+theorem r_payee_renamed_month_cap_ok : r_payee_renamed_month_cap.passes = true := by decide +kernel
+theorem r_payee_other_address_other_name_ok : r_payee_other_address_other_name.passes = true := by decide +kernel
+theorem r_payee_same_name_new_address_ok : r_payee_same_name_new_address.passes = true := by decide +kernel
+theorem r_payee_renamed_second_address_ok : r_payee_renamed_second_address.passes = true := by decide +kernel
 theorem r_payee_day_cap_at_ok : r_payee_day_cap_at.passes = true := by decide +kernel
 theorem r_payee_month_cap_ok : r_payee_month_cap.passes = true := by decide +kernel
 theorem r_change_reserved_elsewhere_ok : r_change_reserved_elsewhere.passes = true := by decide +kernel
@@ -1159,6 +1192,12 @@ def ruleVectors : List (String × Vector) := [
   ("r_dust_taproot_change", r_dust_taproot_change),
   ("r_payee_day_cap", r_payee_day_cap),
   ("r_payee_paid_repeated", r_payee_paid_repeated),
+  ("r_payee_renamed_day_cap", r_payee_renamed_day_cap),
+  ("r_payee_renamed_day_cap_at", r_payee_renamed_day_cap_at),
+  ("r_payee_renamed_month_cap", r_payee_renamed_month_cap),
+  ("r_payee_other_address_other_name", r_payee_other_address_other_name),
+  ("r_payee_same_name_new_address", r_payee_same_name_new_address),
+  ("r_payee_renamed_second_address", r_payee_renamed_second_address),
   ("r_payee_day_cap_at", r_payee_day_cap_at),
   ("r_payee_month_cap", r_payee_month_cap),
   ("r_change_reserved_elsewhere", r_change_reserved_elsewhere),

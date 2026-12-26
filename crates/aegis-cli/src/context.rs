@@ -4,7 +4,7 @@ use aegis_check::address::Network;
 use aegis_check::bip32::{Enrollment, Xpub};
 use aegis_check::rules::{
     Account, Approval, CapKind, Chain, ChainState, Context, DerivedKey, HoldRecord, Intended,
-    KeyOrigin, OutPoint, Payee, PerChain, Rules, ScriptKind, TxOut,
+    KeyOrigin, OutPoint, Paid, Payee, PerChain, Rules, ScriptKind, TxOut,
 };
 use aegis_check::state::{PayeeEntry, MAX_WINDOW};
 use aegis_check::tx::{self, Tx};
@@ -13,7 +13,7 @@ use aegis_qr::account::{
     EnrolledDescriptor,
 };
 use aegis_qr::bip21::{is_bip21, parse_bip21, MAX_MONEY_SATS};
-use aegis_qr::descriptor::{supported, DescriptorError};
+use aegis_qr::descriptor::{consistent, supported};
 use serde_json::Value;
 
 use crate::codec::{
@@ -527,11 +527,9 @@ fn parse_account(network: Network, obj: &Value) -> Result<(Account, Option<Enrol
         };
         if matches!(kind, ScriptKind::P2wpkh | ScriptKind::P2tr) {
             // The same limits as for a description (§4.1).
-            let limits = match fingerprint {
-                [0, 0, 0, 0] => Err(DescriptorError::UnknownFingerprint),
-                _ => supported(&enrollment, network),
-            };
-            limits.map_err(|e| CliError::Config(format!("account: {e}")))?;
+            consistent(&enrollment)
+                .and_then(|()| supported(&enrollment, network))
+                .map_err(|e| CliError::Config(format!("account: {e}")))?;
             enrollment
                 .derive(Chain::External, 0)
                 .map_err(|e| CliError::Config(format!("account xpub/path mismatch: {e:?}")))?;
@@ -666,6 +664,32 @@ fn parse_rules(val: &Value) -> Result<Rules, CliError> {
     })
 }
 
+/// What an approval paid to a payee: `[name, script, sats]`, or an object with
+/// `payee`, `script` and `amount`. Without a script, as in files written before
+/// scripts were kept, the payment counts by the payee's name alone.
+pub(crate) fn parse_paid(entry: &Value) -> Result<Paid, CliError> {
+    let bad = |what: &str| CliError::Config(format!("approval 'paid' {what}"));
+    let (payee, script, amount) = match entry.as_array().map(Vec::as_slice) {
+        Some([n, a]) => (n, None, a),
+        Some([n, s, a]) => (n, Some(s), a),
+        Some(_) => return Err(bad("entry must be [name, script, sats]")),
+        None => (&entry["payee"], entry.get("script"), &entry["amount"]),
+    };
+    Ok(Paid {
+        payee: payee
+            .as_str()
+            .ok_or_else(|| bad("payee name must be a string"))?
+            .to_string(),
+        script: match script {
+            None => Vec::new(),
+            Some(s) => hex_decode(s.as_str().ok_or_else(|| bad("script must be hex"))?)?,
+        },
+        amount: amount
+            .as_u64()
+            .ok_or_else(|| bad("amount must be u64"))?,
+    })
+}
+
 fn parse_history(val: Option<&Value>) -> Result<Vec<Approval>, CliError> {
     let Some(v) = val else {
         return Ok(Vec::new());
@@ -694,25 +718,7 @@ fn parse_history(val: Option<&Value>) -> Result<Vec<Approval>, CliError> {
                     .as_array()
                     .ok_or_else(|| CliError::Config("approval 'paid' must be an array".into()))?;
                 for entry in p_arr {
-                    if let Some(pair) = entry.as_array() {
-                        if pair.len() != 2 {
-                            return Err(CliError::Config(
-                                "approval 'paid' tuple must have [name, sats]".into(),
-                            ));
-                        }
-                        let n = pair[0].as_str().ok_or_else(|| {
-                            CliError::Config("approval 'paid' payee name must be a string".into())
-                        })?;
-                        let amt = pair[1].as_u64().ok_or_else(|| {
-                            CliError::Config("approval 'paid' amount must be u64".into())
-                        })?;
-                        paid.push((n.to_string(), amt));
-                    } else {
-                        paid.push((
-                            req_str(entry, "payee")?.to_string(),
-                            req_u64(entry, "amount")?,
-                        ));
-                    }
+                    paid.push(parse_paid(entry)?);
                 }
             }
         }
@@ -1280,5 +1286,11 @@ mod tests {
             v[field] = bad.into();
             assert!(parse_account(Network::Mainnet, &v).is_err(), "{field} {bad}");
         }
+        // A `zpub` is a key for `wpkh`; the same key as an `xpub` fits `tr` too.
+        let mut v = good.clone();
+        (v["kind"], v["account_path"]) = ("p2tr".into(), "m/86'/0'/0'".into());
+        assert!(parse_account(Network::Mainnet, &v).is_err());
+        v["xpub"] = "xpub6CatWdiZiodmUeTDp8LT5or8nmbKNcuyvz7WyksVFkKB4RHwCD3XyuvPEbvqAQY3rAPshWcMLoP2fMFMKHPJ4ZeZXYVUhLv1VMrjPC7PW6V".into();
+        assert!(parse_account(Network::Mainnet, &v).is_ok());
     }
 }

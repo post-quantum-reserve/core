@@ -570,11 +570,20 @@ fn compare_history(seen: &mut BTreeMap<[u8; 32], Seen>, history: &[EarlierTx]) -
         // No block can hold a transaction that spends an output twice.
         let possible = past.tx.inputs.iter().all(|i| spent.insert(i.prevout));
         // BIP 341 signs every input's funding output, so one unknown output
-        // leaves a P2TR signature unverifiable.
+        // leaves a P2TR signature unverifiable, except with ANYONECANPAY, which
+        // signs only its own. An unknown one is filled with an empty output.
         let p2tr = |f: &&TxOut| script_kind(&f.script) == ScriptKind::P2tr;
-        let all: Option<Vec<TxOut>> = (possible && past.funding.iter().flatten().any(p2tr))
-            .then(|| past.funding.iter().map(|f| f.cloned()).collect())
-            .flatten();
+        let all_known = past.funding.iter().all(Option::is_some);
+        let spent: Vec<TxOut> = if possible && past.funding.iter().flatten().any(p2tr) {
+            let empty = TxOut {
+                value: 0,
+                script: Vec::new(),
+            };
+            let known = |f: &Option<&TxOut>| f.map_or_else(|| empty.clone(), TxOut::clone);
+            past.funding.iter().map(known).collect()
+        } else {
+            Vec::new()
+        };
         for (n, (inp, f)) in past.tx.inputs.iter().zip(&past.funding).enumerate() {
             let Some(f) = f else {
                 continue;
@@ -597,9 +606,7 @@ fn compare_history(seen: &mut BTreeMap<[u8; 32], Seen>, history: &[EarlierTx]) -
             let verified = match script_kind(&f.script) {
                 _ if !possible => None,
                 ScriptKind::P2wpkh => history_p2wpkh(past.tx, n, f, &inp.witness),
-                ScriptKind::P2tr => all
-                    .as_deref()
-                    .and_then(|spent| history_p2tr(past.tx, n, spent, &inp.witness)),
+                ScriptKind::P2tr => history_p2tr(past.tx, n, &spent, all_known, &inp.witness),
                 _ => None,
             };
             match verified {
@@ -802,18 +809,14 @@ fn check_p2tr(
     }
 }
 
+/// An earlier signature that a block may hold. Consensus takes any sighash
+/// byte and an uncompressed key here, although nodes relay neither.
 fn history_p2wpkh(t: &Tx, n: usize, f: &TxOut, w: &[Vec<u8>]) -> Option<([u8; 32], Digest32)> {
     let [sig_bytes, key] = w else {
         return None;
     };
     let (r_der, s_der) = strict_der(sig_bytes)?;
     let hash_type = *sig_bytes.last()?;
-    if !matches!(hash_type, 0x01..=0x03 | 0x81..=0x83) {
-        return None;
-    }
-    if key.len() != 33 || !matches!(key.first(), Some(0x02 | 0x03)) {
-        return None;
-    }
     let key_hash = hash160(key);
     if f.script.get(2..22) != Some(&key_hash[..]) {
         return None;
@@ -846,10 +849,13 @@ pub fn signed_p2wpkh_spend(t: &Tx, n: usize, funding: &TxOut) -> bool {
             .is_some_and(|i| history_p2wpkh(t, n, funding, &i.witness).is_some())
 }
 
+/// `all_known` says whether `funding` holds every input's true output. Input
+/// `n`'s own is always known.
 fn history_p2tr(
     t: &Tx,
     n: usize,
     funding: &[TxOut],
+    all_known: bool,
     w: &[Vec<u8>],
 ) -> Option<([u8; 32], Digest32)> {
     let [sig] = w else {
@@ -860,6 +866,9 @@ fn history_p2tr(
         (rs, &[t @ (0x01..=0x03 | 0x81..=0x83)]) => (rs, t),
         _ => return None,
     };
+    if !all_known && hash_type & 0x80 == 0 {
+        return None;
+    }
     let digest = sighash::bip341(t, n, funding, hash_type)?;
     if !schnorr_verify(funding.get(n)?.script.get(2..34)?, &digest, rs) {
         return None;

@@ -189,12 +189,14 @@ fun startOverSmoke() {
 
     // A connection test to a silent server keeps the worker busy.
     val silent = Listener(null) { Thread.sleep(60_000) }
-    ChainSync.probe(Endpoint("127.0.0.1", silent.port, true), here) {}
+    var probe: String? = null
+    ChainSync.probe(Endpoint("127.0.0.1", silent.port, true), here) { probe = it.exceptionOrNull()?.message }
     val r = sync(true) {
         check(held(), "a start over still waiting its turn holds payments")
         ChainSync.cancel()
     }
     check(!r.ok && r.message == "Cancelled." && held() && blocks.readBytes().contentEquals(before), "a start over stopped before its turn: ${r.message}")
+    check(probe == "Cancelled.", "and the connection test stops too: $probe")
 
     check(sync(true).ok && !held() && !blocks.readBytes().contentEquals(before), "a start over that works replaces the blocks")
 

@@ -12,8 +12,10 @@ ROOT = Path(__file__).resolve().parents[1]
 
 # As in lean_check.py: nothing unlocked in this folder may run here.
 with tempfile.TemporaryDirectory() as alone:
-    Path(alone, "spec_manifest.py").symlink_to(Path(__file__).resolve().with_name("spec_manifest.py"))
+    for script in ("lean_check.py", "spec_manifest.py"):
+        Path(alone, script).symlink_to(Path(__file__).resolve().with_name(script))
     sys.path.insert(0, alone)
+    import lean_check
     import spec_manifest
     sys.path.remove(alone)
 
@@ -120,8 +122,6 @@ class ProofInventoryTests(unittest.TestCase):
         spec = read("lean/monetary-invariants/MonetaryInvariants/EmissionSpec.lean")
         self.assertRegex(spec, r"(?m)^def MAX_SUPPLY_CAP : Nat := 2100000000000000$")
         self.assertRegex(spec, r"(?m)^def FRONTIER_PERIOD_BLOCKS : Nat := 2629800$")
-        self.assertIn("diff -u vectors/emission_vectors.json",
-                      read(".github/workflows/ci-gates.yml"))
 
     def test_published_emission_scope(self):
         self.assertIn("emission_target_alignment: testnet_v0_schedule",
@@ -213,7 +213,7 @@ class ProofInventoryTests(unittest.TestCase):
             if fields.get("spec_locked") != "false":
                 stmt = fields["statement_def"]
                 expected_triples.append((fields["symbol"], stmt, declared[stmt]))
-        self.assertEqual(len(expected_triples), 20)
+        self.assertEqual(len(expected_triples), 21)
         self.assertCountEqual([stmt for _, stmt, _ in expected_triples], declared)
 
         axioms_src = read("lean/aegis-checker/Axioms.lean")
@@ -233,15 +233,6 @@ class ProofInventoryTests(unittest.TestCase):
         )
         self.assertEqual(re.findall(triple, commented_sample), expected_triples)
         self.assertIn("def exemptFromRefutation : List (Name × String) := []", axioms_code)
-
-        workflow = read(".github/workflows/ci-gates.yml")
-        for exe, vec_file in (
-            ("export-vectors", "vectors/aegis_checker_vectors.json"),
-            ("export-inputs", "vectors/aegis_checker_inputs.json"),
-            ("export-lifecycle-traces", "vectors/aegis_lifecycle_traces.json"),
-        ):
-            self.assertIn(f"lake exe {exe}", workflow)
-            self.assertIn(f"diff -u {vec_file}", workflow)
 
     def test_aegis_checker_axioms_rejects_weakened_theorem_type(self):
         import shutil
@@ -293,13 +284,21 @@ class ProofInventoryTests(unittest.TestCase):
                 audit.stderr,
             )
 
+    def test_every_vector_file_of_the_inventory_is_compared_in_ci(self):
+        listed = {}
+        for package in read("lean/formalization.yaml").split("\npackages:\n")[1].split("  - name: ")[1:]:
+            header = package.split("\n      - id: ")[0]
+            files = {*vector_files(header), *re.findall(r"(?m)^    verified_\w+_file: (\S+)$", header)}
+            listed[package.splitlines()[0]] = {path.removeprefix("vectors/") for path in files}
+        self.assertEqual(listed, {name: set(files.values()) for name, files in lean_check.VECTORS.items()})
+
     def test_vector_files_reads_the_extra_list(self):
         header = "    verified_vectors_file: vectors/a.json\n"
         self.assertEqual(vector_files(header), ["vectors/a.json"])
         header += "    extra_vector_files:\n      - vectors/b.json\n      - vectors/c.json\n    scopes:\n"
         self.assertEqual(vector_files(header), ["vectors/a.json", "vectors/b.json", "vectors/c.json"])
 
-    def test_consensus_rules_locked_triples_and_ci_vector_diff(self):
+    def test_consensus_rules_locked_triples(self):
         # test_g2_stmt_binding.py checks that each statement is bound to the file that declares it.
         section = package_section("consensus-rules")
         expected = locked_pairs(section)
@@ -308,20 +307,14 @@ class ProofInventoryTests(unittest.TestCase):
         self.assertEqual([(thm, stmt) for thm, stmt, _ in bound], expected)
         specs = re.findall(r"- lean/consensus-rules/(\S+Spec)\.lean", section)
         self.assertEqual({module for _, _, module in bound}, {path.replace("/", ".") for path in specs})
-        workflow = read(".github/workflows/ci-gates.yml")
-        for path in vector_files(section):
-            self.assertIn(f"diff -u {path}", workflow)
 
-    def test_wire_codec_locked_triples_and_ci_vector_diff(self):
+    def test_wire_codec_locked_triples(self):
         section = package_section("wire-codec")
         expected = locked_pairs(section)
         self.assertEqual(len(expected), 16)  # 16th: PowBindsStmt (wave2 v5.7)
         bound = axioms_triples("lean/wire-codec/Axioms.lean")
         self.assertEqual([(thm, stmt) for thm, stmt, _ in bound], expected)
         self.assertEqual({module for _, _, module in bound}, {"WireCodec.CodecSpec"})
-        workflow = read(".github/workflows/ci-gates.yml")
-        for path in vector_files(section):
-            self.assertIn(f"diff -u {path}", workflow)
 
     def test_consensus_rules_axioms_rejects_weakened_theorem_type(self):
         import shutil
@@ -416,6 +409,7 @@ class ProofInventoryTests(unittest.TestCase):
                 "Aegis.Checker.Waiver",
                 "Aegis.Checker.MatchOutputs",
                 "Aegis.Checker.MatchAmounts",
+                "Aegis.Checker.MatchAddressCaps",
                 "Aegis.Checker.MatchSilentFields",
                 "Aegis.Checker.MatchPayeeAmounts",
                 "Aegis.Approval.InitialGate",
@@ -431,7 +425,7 @@ class ProofInventoryTests(unittest.TestCase):
                 "Aegis.Persistence.UnauthenticatedCommitPrefix",
                 "Aegis.Persistence.TwoPhaseVaultCrashAndRollback",
             ]
-            self.assertEqual(len(locked), 20)
+            self.assertEqual(len(locked), 21)
             for name in locked:
                 self.assertIn(
                     f"{name}Stmt: no audited theorem proves ¬ {name}For for another candidate",
