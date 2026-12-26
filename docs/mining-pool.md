@@ -155,7 +155,7 @@ Each kind of line, and each way in which a block pays, is held to this as follow
 **The miner's program must also guarantee something that no log can show:**
 
 5. **Every block that this miner solves reaches a node that the operator does not control.**
-6. **The miner works only on blocks that its own node would take next.** So its work is not lost, whatever the pool says.
+6. **The miner works only on blocks that its own node would take next.** So its work is not lost, whatever the pool says. Between two blocks at the same height the pool can choose, but never against a block of its own.
 7. **In each run, the pool can refuse at most five shares and a fifth of all as too late,** and answer with jobs that are not on the tip for at most 5 seconds and half of the time. Then the program stops. A slow answer with a good job is not limited (see below).
 
 An earlier version had only the audit. An operator that kept the miners' blocks out of the chain, and worked for itself outside the pool, then got all coins with a quarter of the work, and no audit can close that. These three do, for miners with a node of their own.
@@ -192,6 +192,19 @@ Of 160 random mixes, 25 were not noticed. The best of them got 8 percentage poin
 
 **A miner's program checks each job before working on it.** The coinbase must be in the block, have the pool's form and pay at least the whole subsidy. Then the program fetches the whole block (`getworkblock`), compares it with the job, and has the miner's own node check it (`checktemplate`). The node checks everything except the proof of work: that the block is on its tip, and the difficulty, the transactions and the reward. The time must not be more than a minute ahead of this node. If the job is on another block than the tip, the program asks again. If something else is wrong, it stops.
 
+**Two blocks at the same height.** The pool and a miner can use different nodes, and each node keeps the block that it saw first. Neither passes the other one on, because it has no more work. If all miners of the network were in the pool, they would wait for ever for somebody to end the tie. So there are two rules, both only for blocks with exactly the same work:
+
+- The pool works on its own block, also if its node saw somebody else's first. Of two own blocks it keeps the first one.
+- If a job is on another block than the tip of the miner's node, at the same height, the program fetches that block from the pool (`getparentblock`). It gives the block to its own node, which checks it in full and then prefers it. The miner goes on with the job.
+
+**The program does not leave a block of its pool for one of somebody else.** An operator who also mines alone could otherwise have the miners work against their own blocks. If the pool says that the other block is its own too, it has to name the job. The program looks for that job in the log afterwards, like for those that it worked on itself. A pool that claims a foreign block is found out this way, and an honest one cannot be blamed for a block of others that copies its tag. The program tells by this tag whether its own node's block is the pool's. A copied tag can therefore make a miner wait for the next block.
+
+Between two blocks of others, the miner takes the pool's choice. An operator who mines alone and keeps a block back until somebody else finds one can use this: all miners of the pool then work on the operator's block. This costs the miners nothing, because both blocks pay them nothing, but it hurts the miner of the other block. In other pools the operator has this power too.
+
+In tests with real programs, the pool and its miners used nodes of their own. With all miners in the pool, 24 of 325 solved blocks were lost and nobody stopped. With somebody else finding about two blocks in five, 25 to 32 of about 380 were lost, and no program blamed the pool `[measured, four runs]`. An earlier version stopped at the first tie.
+
+Which of two equal chains a node follows is not part of consensus, so no rule of the chain changes. After a restart, a node goes back to the block that it stored first, and the next job makes it change again.
+
 **When a share solves the block, the program sends the block to its own node at the same moment as the share goes to the pool.** It does not wait for the pool's answer.
 
 The test miner does not check that the miner itself is paid, or how much. That needs the log and a node, and only the audit does it, afterwards. After mining, the program looks for its own jobs and shares in the published log, and complains if one is missing. Only the miner can do this, because nobody else knows them. It then audits the same copy of the log with its own node. This matters: a pool could show the miner a log with its shares, and everybody else one without. The shares then contradict the jobs after them.
@@ -217,9 +230,9 @@ It cannot see shares that the pool never wrote down. It does not know the exact 
 
 **A pool can refuse shares that came in time.** The operator can hold back its answer until there is a newer block, and then say that the share came too late. The miner loses the pay for this share, but not its blocks. So the program counts these refusals, and stops at more than five and a fifth of all shares. In a test in which the operator refused every share like this, it stopped after about seven for each miner. An operator that refuses exactly as many as the program allows is not noticed. In a test it did 25% of the work and got 29% of the coins with 300 shares for each miner. With 50 shares, of which the five free ones are a larger part, it did 31% and got 39% `[measured, eight and six runs]`. With a quarter of the work, a fifth of refusals makes it 29% of the counted work `[computed]`.
 
-**The five free refusals start again with each run of `mine`,** so many short runs protect a miner badly. With 10 shares for each miner, an operator had 18 of 30 refused without being noticed, and got 86% of the coins for 61% of the work `[measured, six runs]`. A miner should let the program run for hundreds of shares.
+**The five free refusals start again with each run of `mine`,** so many short runs protect a miner badly. With 10 shares for each miner, an operator had 18 of 30 refused without being noticed, and got 86% of the coins for 61% of the work `[measured, six runs]`. A miner should let the program run for minutes, not for a number of shares (see below).
 
-**A pool can also give out old jobs for a while after each block.** The miners lose this time, and the operator's own work then counts for more. The program allows it for half of the time. With a quarter of the hash rate, an operator that uses all of this does 40% of the counted work, and 45% if it also refuses a fifth of the shares `[computed]`. It is still paid only for real work. In a test, `mine` found no fault in a pool that did this for 47% of the time, and took 40 seconds for 6,000 shares instead of 21 `[measured, one run each]`. In the table above, the operator that gives out a fifth of its jobs below the tip is noticed only because it writes them into its log: its other jobs end with that, and it has to refuse their shares.
+**A pool can also give out old jobs for a while after each block.** The miners lose this time, and the operator's own work then counts for more. The program allows it for half of the time. With a quarter of the hash rate, an operator that uses all of this does 40% of the counted work in a long run, and 45% if it also refuses a fifth of the shares. The first five seconds are free in each run, so short runs protect badly here too: it is 44% in a run of one minute, and 86% if a run with half a second of work is stretched to eight seconds `[computed]`. It is still paid only for real work. In a test, `mine` found no fault in a pool that did this for 47% of the time, and took 40 seconds for 6,000 shares instead of 21 `[measured, one run each]`. In the table above, the operator that gives out a fifth of its jobs below the tip is noticed only because it writes them into its log: its other jobs end with that, and it has to refuse their shares.
 
 The limit is a fifth, because on the local network blocks come many times a second and some shares are really late. The real pool refused none of 72,000 shares of up to three honest miners at once, but the slower one in the test refused about one in ten `[measured]`. An earlier version measured the time of the answers instead. It blamed honest pools in long runs, and missed dishonest ones in short runs.
 
@@ -239,7 +252,7 @@ What a pool can do is count. Work worth *U* blocks finds no block with a probabi
 
 - **Connections from outside.** It listens only on the same computer, on the node's simple interface, with eight connections. A protocol for remote miners needs encryption, limits for each sender, and new jobs pushed to miners instead of fetched.
 - **Honest refusals.** `mine` calls it a fault if the pool refuses a share as too late while the miner's own node still has the same tip, or if the block of a refused share is in the chain later. On the local network both should use the same node. On a public network a block reaches one of them first now and then, and one of two blocks at the same height can win late. A few such refusals must be allowed, and a block that the miner's node has and the pool's node does not have yet is no fault of the audit. The two limits for late shares and for jobs behind the tip are for the local network. With a block every two minutes, both can be much lower. A share for a job that is more than 16 jobs old is refused as well, although the tip is the same. That takes about 80 seconds, which the test miner never needs.
-- **Two blocks at the same height.** If the pool and a miner use different nodes, each can keep another one of the two. The pool then gives out jobs on one, and the miner's program works only on the other, until the next block. If the pool has all miners of the network, nobody finds that block. All of them stop, and `mine` blames the pool, which is honest `[measured, two nodes with two miners]`. The program needs a rule for this. For example, a job on another tip that the miner's node knows, with the same work, is no fault.
+- **A tie that a miner waits out.** If a miner's node has a block of the pool and the pool's node has somebody else's at the same height, this miner has no work until the next block (section 7). That happens when the pool gets the other block first and then refuses the share for its own as too late. It is rare with two minutes between blocks, but `mine` counts the time as time without a job on the tip.
 - **One log for all miners.** A miner cannot tell whether others are shown the same log (section 7). The latest digests must stand where all miners see the same, for example with several people who audit the pool.
 - **The cost of the miner's check.** Its node checks each new job in full, twice: once to learn the time, and once for the job. With a full block this has not been measured. A miner that has seen the transactions before need not check their signatures again.
 - **Miners without a node** must trust the operator to pass their blocks on and to give out good jobs (section 7). They could send their blocks to several public nodes, and ask these for the tip and the difficulty.
@@ -278,7 +291,7 @@ target/release/pqr-pool account <address>
 target/release/pqr-pool audit
 ```
 
-**The pool and all miners must use the same node here.** With nodes of their own, two blocks at the same height can stop them all (section 9).
+The pool and the miners can also use different nodes, each with [`pqr-node`](./running-a-node.md). `run` and `mine` take the port of the node as their last value.
 
 `mine` can run several times at once, with different addresses. A few blocks are then `side_branch`: a block takes about 15 hashes here, so two miners can find one at the same height. With three miners at once, 125 of 129 blocks were in the chain `[measured, one run]`.
 
@@ -290,5 +303,6 @@ target/release/pqr-pool audit
 | `getaccount {locking_digest}` | Work in the window, and credit (or advance as a negative number) |
 | `getlog {from}` | The log from a byte position, in pages |
 | `getworkblock {job}` | The whole block of a current job |
+| `getparentblock {job}` | The whole block that a current job follows, and the number of its `job` if it is one of the pool's |
 
 The format is that of the [node interface](./node-rpc.md). Error -32010 means that the pool has no job yet or cannot reach its node, and -32011 that a share is refused.

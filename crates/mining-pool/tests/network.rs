@@ -2267,6 +2267,8 @@ fn waiting_time_counts_once() {
     let behind = miner.step().err().unwrap();
     assert!(behind.contains("too often not on the tip"), "{behind}");
     assert!(miner.waited() <= start.elapsed());
+    // The limit, before half of the time.
+    assert!(miner.waited() >= Duration::from_secs(5));
 }
 
 /// A node that gets a solved block of the pool just before it is first asked for its height.
@@ -2323,4 +2325,150 @@ fn a_block_can_come_while_the_audit_starts() {
     assert!(audit.status.success(), "{fault}");
     assert!(said.contains("1 blocks found, 1 in the chain"), "{said}");
     assert!(!said.contains("WARNING"), "{said}");
+}
+
+/// Two nodes that do not hear of each other, a pool on the first one, and what the tests send from one
+/// to the other.
+struct Split {
+    net: Network,
+    other: SocketAddr,
+}
+
+fn send_to(node: SocketAddr, block: &Block) -> String {
+    let params = json!({ "block": Hex(block.encode()) });
+    let answer: Value = call(node, "submitblock", params).unwrap();
+    answer["status"].as_str().unwrap().to_owned()
+}
+
+fn tip_of(node: SocketAddr) -> Value {
+    let info: Value = call(node, "getchaininfo", json!({})).unwrap();
+    info["tip"].clone()
+}
+
+impl Split {
+    /// Both nodes have the pool's first block.
+    fn new(name: &str) -> Split {
+        let net = network(name);
+        net.mine(&mut [net.miner([1; 32], 3)], 1);
+        let other = start_node(&net.place.0.join("other"));
+        assert_eq!(send_to(other, &net.block(1)), "active");
+        net.pool.refresh().unwrap();
+        Split { net, other }
+    }
+
+    /// A solved block of the pool's present job, which nobody has yet.
+    fn solved(&self, payee: Hash32) -> (u32, Block) {
+        let work = self.net.pool.work(&payee).unwrap();
+        let params = json!({ "job": work.job });
+        let mut block = decode(&call(self.net.at, "getworkblock", params).unwrap());
+        let target = work.check().unwrap().target;
+        let mut miner = self.net.miner(payee, 0);
+        loop {
+            block.header.nonce = miner.search(&block.header, &target).unwrap();
+            if U256::from_be_bytes(&pow(&block.header)) <= target {
+                return (work.job, block);
+            }
+        }
+    }
+
+    fn miner(&self, pool: SocketAddr) -> Miner {
+        let mut miner = Miner::new(pool, [1; 32], 3, [0; 7]);
+        miner.node = Some(self.other);
+        miner
+    }
+
+    fn tied(&self) -> bool {
+        let heights = [self.net.node, self.other].map(|node| {
+            let info: Value = call(node, "getchaininfo", json!({})).unwrap();
+            info["height"].clone()
+        });
+        heights[0] == heights[1] && tip_of(self.net.node) != tip_of(self.other)
+    }
+}
+
+/// Two blocks of the pool at the same height, or two of others: the miner's node takes the one that the
+/// pool's node has, and the miner goes on.
+#[test]
+fn a_tie_does_not_stop_the_miners() {
+    for pools in [true, false] {
+        let split = Split::new(&format!("tie-{pools}"));
+        let (net, other) = (&split.net, split.other);
+        if pools {
+            let ((_, first), (_, second)) = (split.solved([1; 32]), split.solved([2; 32]));
+            assert_eq!(send_to(net.node, &first), "active");
+            assert_eq!(send_to(other, &second), "active");
+        } else {
+            mine_and_send(net.node);
+            mine_and_send(other);
+        }
+        assert!(split.tied());
+        net.pool.refresh().unwrap();
+        let chosen = tip_of(net.node);
+        let mut miner = split.miner(net.at);
+        miner.step().unwrap();
+        assert_eq!(json!(Hex(miner.parent)), chosen);
+        assert_eq!(miner.check_log(&net.log()), Ok(vec![]));
+        assert_eq!(net.audit().faults, [""; 0]);
+        assert_eq!(miner.late, 0);
+    }
+}
+
+/// The pool works on its own block, also if its node had another one first. Of two own ones, the first
+/// one stays.
+#[test]
+fn a_pool_prefers_its_own_block() {
+    for (first_is_own, status) in [(false, "active"), (true, "side_branch")] {
+        let split = Split::new(&format!("own-{first_is_own}"));
+        let net = &split.net;
+        let (_, first) = split.solved([2; 32]);
+        let (job, block) = split.solved([1; 32]);
+        if first_is_own {
+            assert_eq!(send_to(net.node, &first), "active");
+        } else {
+            mine_and_send(net.node);
+        }
+        let before = tip_of(net.node);
+        let accepted = net.submit(job, [1; 32], block.header.nonce).unwrap();
+        assert_eq!(accepted["block"], status);
+        assert_eq!(tip_of(net.node) == before, first_is_own);
+        net.pool.refresh().unwrap();
+        assert_eq!(net.audit().faults, [""; 0]);
+    }
+}
+
+/// A pool that says of every parent block that it was this job.
+struct Claims(SocketAddr, Option<u32>);
+
+impl Service for Claims {
+    fn call(&self, method: &str, params: Params<'_>) -> Result<Box<RawValue>, RpcError> {
+        let params: Value = params.read()?;
+        let mut answer: Value = call(self.0, method, params)
+            .map_err(|_| RpcError::new(SHARE_REFUSED, "the job is out of date"))?;
+        if method == "getparentblock" {
+            answer["job"] = json!(self.1);
+        }
+        result(&answer)
+    }
+}
+
+/// An operator cannot have the miners leave a block of the pool for one of their own. If they claim
+/// that it was a job of the pool, the log shows that it was not.
+#[test]
+fn a_miner_does_not_leave_the_pools_block() {
+    let split = Split::new("stays");
+    let net = &split.net;
+    let (_, own) = split.solved([1; 32]);
+    assert_eq!(send_to(split.other, &own), "active");
+    mine_and_send(net.node);
+    net.pool.refresh().unwrap();
+    let kept = tip_of(split.other);
+    let fault = split.miner(net.at).step().unwrap_err();
+    assert!(fault.contains("too often not on the tip"), "{fault}");
+    assert_eq!(tip_of(split.other), kept);
+
+    let mut miner = split.miner(serve(Arc::new(Claims(net.at, Some(0)))));
+    miner.step().unwrap();
+    assert_ne!(tip_of(split.other), kept);
+    let missing = miner.check_log(&net.log()).unwrap_err();
+    assert!(missing.contains("lacks 1 job(s)"), "{missing}");
 }
