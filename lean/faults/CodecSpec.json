@@ -230,7 +230,8 @@
      " && decide (nbitsMant n < 2 ^ 23) &&",
      " &&"
     ]
-   ]
+   ],
+   "same_rule": "the round trip and the cap already imply it: compress never yields such an n_bits for a target up to 2^252"
   },
   {
    "name": "nb-round-off",
@@ -1004,7 +1005,8 @@
      "decide (1 ≤ nbitsExp n) && ",
      ""
     ]
-   ]
+   ],
+   "same_rule": "the round trip and the cap already imply it: compress never yields such an n_bits for a target up to 2^252"
   },
   {
    "name": "co-nbits-exp33",
@@ -1013,7 +1015,8 @@
      " && decide (nbitsExp n ≤ 32) &&",
      " &&"
     ]
-   ]
+   ],
+   "same_rule": "the round trip and the cap already imply it: compress never yields such an n_bits for a target up to 2^252"
   },
   {
    "name": "co-nbits-mant0",
@@ -1022,7 +1025,8 @@
      "decide (nbitsMant n ≠ 0) && ",
      ""
     ]
-   ]
+   ],
+   "same_rule": "the round trip and the cap already imply it: compress never yields such an n_bits for a target up to 2^252"
   },
   {
    "name": "co-nbits-max",

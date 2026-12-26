@@ -149,7 +149,8 @@
      "  | a :: b :: rest => nodeDigest H a b :: nextLevel H rest\n  | _ => []",
      "  | a :: b :: rest => nodeDigest H a b :: nextLevel H rest\n  | l => l"
     ]
-   ]
+   ],
+   "same_rule": "a level always has 2^k entries, so no node is ever odd"
   },
   {
    "name": "verify any index",

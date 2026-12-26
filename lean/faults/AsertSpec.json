@@ -257,7 +257,8 @@
      "Nat := n % 2 ^ 24\n",
      "Nat := n % 2 ^ 23\n"
     ]
-   ]
+   ],
+   "same_rule": "the round trip and the cap already imply it: compress never yields such an n_bits for a target up to 2^252"
   },
   {
    "name": "expand <=2",
@@ -266,7 +267,8 @@
      "if nbitsExp n ≤ 3 then nbitsMant n % 2 ^ 23 / 256 ^ (3 - nbitsExp n)",
      "if nbitsExp n ≤ 2 then nbitsMant n % 2 ^ 23 / 256 ^ (3 - nbitsExp n)"
     ]
-   ]
+   ],
+   "same_rule": "both branches give the mantissa for exponent 3"
   },
   {
    "name": "expand small zero",
@@ -356,7 +358,8 @@
      "byteLenFuel f (t / 256) + 1",
      "byteLenFuel f (t / 255) + 1"
     ]
-   ]
+   ],
+   "same_rule": "up to 2^252 it adds one byte at most, and only when the top bit is set, where compress adds that byte itself"
   },
   {
    "name": "byteLen min 1",
@@ -365,7 +368,8 @@
      "Nat := byteLenFuel t t",
      "Nat := max 1 (byteLenFuel t t)"
     ]
-   ]
+   ],
+   "same_rule": "differs only for target 0, which no header rule reaches"
   },
   {
    "name": "byteLen less fuel",
@@ -374,7 +378,8 @@
      "Nat := byteLenFuel t t",
      "Nat := byteLenFuel 31 t"
     ]
-   ]
+   ],
+   "same_rule": "up to 2^252 it is one byte short at most, and compress then drops that byte itself"
   },
   {
    "name": "compress s<=2",
@@ -383,7 +388,8 @@
      "if s ≤ 3 then t",
      "if s ≤ 2 then t"
     ]
-   ]
+   ],
+   "same_rule": "both branches give t for 3 bytes"
   },
   {
    "name": "compress no sign",
@@ -428,7 +434,8 @@
      "decide (n < 2 ^ 32) && ",
      ""
     ]
-   ]
+   ],
+   "same_rule": "the round trip and the cap already imply it: compress never yields such an n_bits for a target up to 2^252"
   },
   {
    "name": "canonical drops exp>=1",
@@ -437,7 +444,8 @@
      "decide (1 ≤ nbitsExp n) && ",
      ""
     ]
-   ]
+   ],
+   "same_rule": "the round trip and the cap already imply it: compress never yields such an n_bits for a target up to 2^252"
   },
   {
    "name": "canonical drops exp<=32",
@@ -446,7 +454,8 @@
      "decide (nbitsExp n ≤ 32) &&\n    ",
      ""
     ]
-   ]
+   ],
+   "same_rule": "the round trip and the cap already imply it: compress never yields such an n_bits for a target up to 2^252"
   },
   {
    "name": "canonical drops mant!=0",
@@ -455,7 +464,8 @@
      "decide (nbitsMant n ≠ 0) && ",
      ""
     ]
-   ]
+   ],
+   "same_rule": "the round trip and the cap already imply it: compress never yields such an n_bits for a target up to 2^252"
   },
   {
    "name": "canonical drops sign",
@@ -464,7 +474,8 @@
      "decide (nbitsMant n < 2 ^ 23) &&\n    ",
      ""
     ]
-   ]
+   ],
+   "same_rule": "the round trip and the cap already imply it: compress never yields such an n_bits for a target up to 2^252"
   },
   {
    "name": "canonical drops roundtrip",
@@ -509,7 +520,8 @@
      "nbitsExp n ≤ 32)",
      "nbitsExp n ≤ 33)"
     ]
-   ]
+   ],
+   "same_rule": "the round trip and the cap already imply it: compress never yields such an n_bits for a target up to 2^252"
   },
   {
    "name": "canonical exp>=2",
@@ -581,7 +593,8 @@
      "ts.getD (ts.length - min ts.length 11 + min ts.length 11 / 2) 0",
      "ts.getD (ts.length - min ts.length 12 + min ts.length 12 / 2) 0"
     ]
-   ]
+   ],
+   "same_rule": "h - 12 + 6 = h - 11 + 5"
   },
   {
    "name": "mtp window 13",
@@ -908,7 +921,8 @@
      "if 0 ≤ q then",
      "if 0 < q then"
     ]
-   ]
+   ],
+   "same_rule": "both shifts by 0 give x"
   },
   {
    "name": "shift right -1",

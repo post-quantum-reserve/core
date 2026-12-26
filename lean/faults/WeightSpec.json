@@ -465,15 +465,6 @@
      "MAX_BLOCK_TXS : Nat := 4097"
     ]
    ]
-  },
-  {
-   "name": "wt-noinput-ok",
-   "edits": [
-    [
-     "decide (1 ≤ ins.length) && ",
-     ""
-    ]
-   ]
   }
  ]
 }

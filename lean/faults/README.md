@@ -1,6 +1,6 @@
 # Planted faults for the locked specs
 
-Each list holds small wrong edits to one `*Spec.lean`, such as a dropped check or a limit that is off by one. [`scripts/spec_faults.py`](../../scripts/spec_faults.py) makes one edit at a time and checks that a proof or an exported vector file no longer fits. An edit that nothing notices is a gap: a rule that could change without anyone seeing it.
+Each list holds small wrong edits to one `*Spec.lean`, such as a dropped check or a limit that is off by one. [`scripts/spec_faults.py`](../../scripts/spec_faults.py) makes one edit at a time and checks whether an exported vector file or a proof no longer fits. An edit that nothing notices is a gap: a rule that could change without anyone seeing it.
 
 ```bash
 python3 scripts/spec_faults.py --check      # the edits still fit the specs (runs in CI, no Lean)
@@ -12,4 +12,11 @@ python3 scripts/spec_faults.py ChainSpec    # plant every fault of one list
 - `edits`: pairs of old and new text. The old text must occur exactly once.
 - `same_rule`: why the edited spec still accepts exactly the same things. Such a fault may survive.
 
-"Caught" means that something failed. If only a proof script broke, the statement can still be true, so read the names it prints. A list also shows only the faults someone thought of.
+The results:
+
+- **caught:** an exported vector changed.
+- **only proofs broke** (`?`): a proof no longer builds. The statement can still be true, so find the one that became false. If there is none, the fault either changes nothing (add `same_rule`) or is a gap.
+- **survives:** nothing noticed it. Without `same_rule` this is a gap.
+- **unclear:** a build timed out or was killed, which says nothing. It counts as a gap; run it again with a lower `-j`.
+
+A list shows only the faults someone thought of.

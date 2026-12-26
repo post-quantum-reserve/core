@@ -329,7 +329,8 @@
      "chainWork ns h + blockWork (expand (ns.getD (h + 1) 0))",
      "chainWork ns h + blockWork (expand (ns.getD (h + 1) 1))"
     ]
-   ]
+   ],
+   "same_rule": "the default is read only past the end of the chain"
   },
   {
    "name": "chainWork genesis 1",

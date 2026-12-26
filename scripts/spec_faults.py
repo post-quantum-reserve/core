@@ -13,12 +13,14 @@ the spec's proofs, compares the exported vectors, and reports the edits that not
 A fault "same_rule" gives the reason why the edited spec accepts exactly the same things. It may
 survive. Every other survivor is a gap: add a statement, a refuted example or a vector row.
 
-"Caught" can also mean that a proof script no longer fits the edited text, although the statement
-is still true. Read the theorem names before you call a proof failure a real catch.
+"Caught" means that an exported vector changed. "Only proofs broke" can also mean that a proof script
+no longer fits the edited text, although every statement is still true: find the false statement by
+hand. A run that timed out or was killed says nothing and counts as a gap.
 """
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
@@ -65,13 +67,24 @@ def plant(text: str, fault: dict, where: str) -> str:
     return text
 
 
+class Unclear(Exception):
+    """Lake, Lean or an exporter died, so the failure says nothing about the planted fault."""
+
+
 def lake(package: Path, *args: str) -> tuple[bool, str]:
+    """(ok, output). A build may fail only with an error at a line of a Lean file."""
     try:
         done = subprocess.run(["lake", *args], cwd=package, capture_output=True, text=True,
                               timeout=TIMEOUT, check=False)
     except subprocess.TimeoutExpired:
-        return False, f"error: lake {' '.join(args)} took over {TIMEOUT} s"
-    return done.returncode == 0, done.stdout if args[0] == "exe" else done.stdout + done.stderr
+        raise Unclear(f"lake {' '.join(args)} took over {TIMEOUT} s") from None
+    log = done.stdout + done.stderr
+    died = re.search(r"error: Lean exited with code (?!1$)\d+$", log, re.M)
+    if done.returncode < 0 or died:
+        raise Unclear(f"lake {' '.join(args)}: {died[0] if died else f'signal {-done.returncode}'}")
+    if done.returncode and args[0] == "build" and not re.search(r"error: \S+\.lean:\d+:", log):
+        raise Unclear(f"lake {' '.join(args)}: {(re.findall('error: (.*)', log) or ['no Lean error'])[0]}")
+    return done.returncode == 0, done.stdout if args[0] == "exe" else log
 
 
 def broken(package: Path, output: str) -> str:
@@ -92,8 +105,11 @@ def broken(package: Path, output: str) -> str:
 
 
 def changed_vectors(package: Path, data: dict) -> str:
-    """The first committed vector file that the package no longer exports, or ""."""
+    """The first committed vector file that the package no longer exports, or "". An exporter that
+    cannot be built, because it imports a broken proof, tells nothing: the proofs decide then."""
     for exe, vectors in data["vectors"].items():
+        if not lake(package, "build", exe)[0]:
+            continue
         ok, output = lake(package, "exe", exe)
         if not ok or output.encode() != (ROOT / vectors).read_bytes():
             return vectors
@@ -102,10 +118,15 @@ def changed_vectors(package: Path, data: dict) -> str:
 
 def require_clean(package: Path, data: dict) -> None:
     """Stop if the unchanged tree fails already: every fault would then look caught."""
-    ok, output = lake(package, "build")
+    try:
+        ok, output = lake(package, "build")
+        if ok:
+            ok, output = lake(package, "build", *data["vectors"])
+        stale = ok and changed_vectors(package, data)
+    except Unclear as error:
+        raise SystemExit(f"the unchanged tree: {error}") from None
     if not ok:
         raise SystemExit(f"the unchanged tree does not build:\n{output[-2000:]}")
-    stale = changed_vectors(package, data)
     if stale:
         raise SystemExit(f"the unchanged tree does not export {stale}: update the vectors first")
 
@@ -121,23 +142,23 @@ def verdict(lean: Path, data: dict, fault: dict) -> tuple[str, str]:
         ok, output = lake(package, "build", module)
         if not ok:
             return "does not compile", broken(package, output)
-        ok, output = lake(package, "build", *data["proofs"])
-        if not ok:
-            return "caught", "proofs: " + broken(package, output)
         stale = changed_vectors(package, data)
         if stale:
             return "caught", f"vectors: {stale}"
-        ok, output = lake(package, "build", module.split(".")[0])
-        if not ok:
-            return "caught", "other proofs: " + broken(package, output)
+        for target in (*data["proofs"], module.split(".")[0]):
+            ok, output = lake(package, "build", target)
+            if not ok:
+                return "only proofs broke", broken(package, output)
         return "survives", ""
+    except Unclear as error:
+        return "unclear", str(error)
     finally:
         spec.write_text(original, encoding="utf-8")
 
 
 def run(data: dict, chosen: list[dict], jobs: int) -> int:
     """Plant the chosen faults in private copies of lean/. Returns the number of gaps."""
-    gaps = 0
+    gaps, results = 0, Counter()
     with tempfile.TemporaryDirectory(prefix="spec-faults-") as tmp:
         folders: queue.Queue[Path] = queue.Queue()
         for index in range(min(jobs, len(chosen))):
@@ -155,11 +176,14 @@ def run(data: dict, chosen: list[dict], jobs: int) -> int:
 
         with ThreadPoolExecutor(jobs) as pool:
             for fault, result, detail in pool.map(one, chosen):
-                excused = result == "survives" and "same_rule" in fault
-                gaps += result != "caught" and not excused
+                results[result] += 1
+                excused = result in ("survives", "only proofs broke") and "same_rule" in fault
+                gap = result not in ("caught", "only proofs broke") and not excused
+                gaps += gap
                 note = f" (same rule: {fault['same_rule']})" if "same_rule" in fault else ""
-                mark = "ok  " if result == "caught" or excused else "GAP "
+                mark = "GAP " if gap else "ok  " if result == "caught" or excused else "?   "
                 print(f"{mark} {fault['name']}: {result}{'. ' + detail if detail else ''}{note}", flush=True)
+    print("; ".join(f"{count} {result}" for result, count in results.most_common()))
     return gaps
 
 
@@ -183,7 +207,7 @@ def main() -> int:
         if chosen and not args.check:
             gaps += run(data, chosen, args.j)
     if gaps:
-        print(f"{gaps} planted faults went unnoticed or did not compile.", file=sys.stderr)
+        print(f"{gaps} planted faults went unnoticed, did not compile or gave no clear result.", file=sys.stderr)
     return 1 if gaps else 0
 
 

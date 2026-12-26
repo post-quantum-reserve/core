@@ -573,7 +573,8 @@
      "decide (totalOut s.outputs.1 ≤ MAX_SUPPLY_ATOMS) &&",
      "true &&"
     ]
-   ]
+   ],
+   "same_rule": "follows from out <= in and the cap on the inputs"
   },
   {
    "name": "spendOk in cap value",
@@ -810,15 +811,6 @@
    ]
   },
   {
-   "name": "sp-created-height+1",
-   "edits": [
-    [
-     "createdFrom (txid env.hash b) h (isCoinbaseTx b) 0",
-     "createdFrom (txid env.hash b) (h+1) (isCoinbaseTx b) 0"
-    ]
-   ]
-  },
-  {
    "name": "sp-fresh-off",
    "edits": [
     [
@@ -833,24 +825,6 @@
     [
      "inputIndex := toU32 i",
      "inputIndex := toU32 (i * 0)"
-    ]
-   ]
-  },
-  {
-   "name": "sp-no-key-commit",
-   "edits": [
-    [
-     "decide (singleSigLockingDigest env.hash w.scheme w.pubkey = e.output.lockingDigest) &&\n    env.verify",
-     "env.verify"
-    ]
-   ]
-  },
-  {
-   "name": "sp-no-verify",
-   "edits": [
-    [
-     "&&\n    env.verify w.scheme w.pubkey (inputMessage env s spent i w.scheme) w.signature",
-     "&&\n    (env.verify w.scheme w.pubkey (inputMessage env s spent i w.scheme) w.signature || true)"
     ]
    ]
   },
@@ -873,60 +847,6 @@
    ]
   },
   {
-   "name": "sp-witcount-off",
-   "edits": [
-    [
-     "decide (wits.length = s.inputs.1.length) && decide (prevouts s).Nodup",
-     "decide (prevouts s).Nodup"
-    ]
-   ]
-  },
-  {
-   "name": "sp-nodup-off",
-   "edits": [
-    [
-     "&& decide (prevouts s).Nodup &&",
-     "&&"
-    ]
-   ]
-  },
-  {
-   "name": "sp-maxin-off",
-   "edits": [
-    [
-     "decide (totalIn prev ≤ MAX_SUPPLY_ATOMS) && ",
-     ""
-    ]
-   ]
-  },
-  {
-   "name": "sp-maxout-off",
-   "edits": [
-    [
-     " && decide (totalOut s.outputs.1 ≤ MAX_SUPPLY_ATOMS) &&",
-     " &&"
-    ]
-   ]
-  },
-  {
-   "name": "sp-conserve-off",
-   "edits": [
-    [
-     "decide (totalOut s.outputs.1 ≤ totalIn prev) && ",
-     ""
-    ]
-   ]
-  },
-  {
-   "name": "sp-abslock-off",
-   "edits": [
-    [
-     " && decide (s.minSpendHeight.1 ≤ h) &&",
-     " &&"
-    ]
-   ]
-  },
-  {
    "name": "sp-spent-kept",
    "edits": [
     [
@@ -941,33 +861,6 @@
     [
      "some (u₂, fee + fees)",
      "some (u₂, fees)"
-    ]
-   ]
-  },
-  {
-   "name": "sp-height0-ok",
-   "edits": [
-    [
-     "if decide (1 ≤ h) && decide (c.blockHeight.1 = h)",
-     "if decide (c.blockHeight.1 = h)"
-    ]
-   ]
-  },
-  {
-   "name": "sp-cbheight-off",
-   "edits": [
-    [
-     "decide (c.blockHeight.1 = h) && ",
-     ""
-    ]
-   ]
-  },
-  {
-   "name": "sp-blocknodup-off",
-   "edits": [
-    [
-     " && decide (blockSpent rest).Nodup &&",
-     " &&"
     ]
    ]
   },

@@ -1,7 +1,9 @@
 """Check the fault lists in lean/faults and what scripts/spec_faults.py says about a fault."""
+import contextlib
+import io
 import json
-from pathlib import Path
 import os
+from pathlib import Path
 import sys
 import tempfile
 import unittest
@@ -75,9 +77,9 @@ elif target == "Toy" and "other := 9" not in text:
             data = {"spec": "lean/toy/Toy/ToySpec.lean", "proofs": ["Toy.ToyProofs"],
                     "vectors": {"export": str(vectors)}}
             for old, new, expected in (
-                ("limit := 5", "limit := 6", ("caught", "proofs: limit_is_five")),
+                ("limit := 5", "limit := 6", ("only proofs broke", "limit_is_five")),
                 ("row := 7", "row := 8", ("caught", f"vectors: {vectors}")),
-                ("other := 9", "other := 8", ("caught", "other proofs: later")),
+                ("other := 9", "other := 8", ("only proofs broke", "later")),
                 ("spare := 1", "spare := 2", ("survives", "")),
             ):
                 with self.subTest(new), mock.patch.dict(os.environ, PATH=f"{tmp}{os.pathsep}{os.environ['PATH']}"):
@@ -87,11 +89,31 @@ elif target == "Toy" and "other := 9" not in text:
             with mock.patch.dict(os.environ, PATH=f"{tmp}{os.pathsep}{os.environ['PATH']}"):
                 broken = {"name": "x", "edits": [["spare := 1", "broken"]]}
                 self.assertEqual(spec_faults.verdict(package.parent, data, broken)[0], "does not compile")
-                # With stale vectors every fault would look caught, so nothing may run.
-                spec_faults.require_clean(package, data)
-                vectors.write_text("old row\n", encoding="utf-8")
-                with self.assertRaisesRegex(SystemExit, "update the vectors first"):
-                    spec_faults.require_clean(package, data)
+                # A build that dies says nothing about the fault, so it is never "caught".
+                fault = {"name": "x", "edits": [["spare := 1", "spare := 2"]]}
+                clean = (Path(tmp) / "lake").read_text(encoding="utf-8")
+                for cause, code in {
+                    "took over": "time.sleep(9)",
+                    "signal 9": "os.kill(os.getpid(), 9)",
+                    "code 137": "sys.exit('error: Toy/ToyProofs.lean:3:2: x\\nerror: Lean exited with code 137')",
+                    "no space": "sys.exit('error: no space left on device')",
+                }.items():
+                    with self.subTest(cause), mock.patch.object(spec_faults, "TIMEOUT", 2):
+                        dies = f"import os, time\nif target == 'Toy.ToyProofs' and 'spare := 2' in text: {code}\n"
+                        (Path(tmp) / "lake").write_text(clean + dies, encoding="utf-8")
+                        result, detail = spec_faults.verdict(package.parent, data, fault)
+                        self.assertEqual(result, "unclear")
+                        self.assertIn(cause, detail)
+                (Path(tmp) / "lake").write_text(clean, encoding="utf-8")
+                # The number of gaps decides the exit code.
+                proofs = {"name": "x", "edits": [["limit := 5", "limit := 6"]]}
+                with mock.patch.object(spec_faults, "ROOT", Path(tmp)), contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(spec_faults.run(data, [fault, broken, proofs], 1), 2)
+                    self.assertEqual(spec_faults.run(data, [{**fault, "same_rule": "unused"}], 1), 0)
+                    # With stale vectors every fault would look caught, so nothing may run.
+                    vectors.write_text("old row\n", encoding="utf-8")
+                    with self.assertRaisesRegex(SystemExit, "update the vectors first"):
+                        spec_faults.run(data, [fault], 1)
 
 
 if __name__ == "__main__":
