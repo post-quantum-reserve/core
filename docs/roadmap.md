@@ -120,6 +120,8 @@ After Mainnet there is no later ([`ARCHITECTURE.md`](../ARCHITECTURE.md) §1), s
 
 ### Proofs of the Rust rule code
 
+*This section is from 2026-12-24 and is updated with #600 and the PR after it. Merged since then: #541 (step 1), #642 (more Kani checks for steps 3 and 4) and #639 (the node methods of step 6 are written; their proofs are missing).*
+
 The maintainer made this a launch requirement on 2026-12-24. It replaces the 2026-12-23 plan on #528, which stopped translating Rust to Lean after `emission.rs` and accepted random comparison where a proof was hard. It adds work before launch. The trial in step 2 puts the rest at 8 to 11 pull requests ([estimate](../verification/rules-aeneas/README.md#what-the-rest-will-cost)).
 
 Translation alone proves nothing. The axiom counts below are standard-library functions that the translator has no model for; each must go, usually by a small change to the Rust. They come from trial runs with the tool versions in #541, the latest on 2026-12-24, with each rule function named as the start. Naming a whole file also brings in its derived `Hash`, which adds 2.
@@ -150,7 +152,7 @@ Open: the length of the red-team window and its restart rule. One proposal from 
 
 | # | Item | Pending action | Unblocks |
 | --- | --- | --- | --- |
-| 1 | #600 | `spec-lock-approved` is on it. It merges once its reviews and checks pass | The Rust proofs block a merge |
+| 1 | #600 | After it has merged, make its `Rule Code Proofs` job a required check. `spec-lock-approved` is already on it | A failed Rust proof blocks a merge |
 | 2 | Admission of the eight specs | `spec-lock-approved` on one admission PR, which is being prepared | A live node may use the rules; first manifest |
 | 3 | #126 | Outside review of the economics, before the freeze | Mainnet emission sign-off |
 | 4 | Red-team window | Length, restart rule, bounty funding | Mainnet date |
