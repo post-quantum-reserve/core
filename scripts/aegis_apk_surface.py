@@ -9,7 +9,8 @@ It reads the finished APK, not the source, and writes down five things:
 
 * the whole compiled manifest (permissions, features, activities, receivers,
   what other apps can open, backup and debug switches) and every XML resource;
-* every file in the APK, without its size;
+* every file in the APK besides classes.dex, without its size. A second dex file
+  is a new line: code in it could call what the app inherits without being seen;
 * every class outside the APK that the app's bytecode names, except plain
   Java and Kotlin helpers: Android, network, TLS, process, reflection and
   class-loading classes. For a few broad classes, each method it calls,
@@ -61,11 +62,12 @@ FORBIDDEN = [
     r'class android\.app\.DownloadManager.*',
     r'class java\.lang\.ProcessBuilder.*',
     r'method android\.system\.Os\.(socket|connect|sendto|execve?|dup2)',
-    r'method android\.content\.Context\.(bindService|startService|startForegroundService|createPackageContext)',
+    r'method android\.(content\.Context|app\.Activity)\.(bindService|startService|startForegroundService|createPackageContext)',
+    r'method android\.app\.PendingIntent\.get(Foreground)?Service',
     r'method inherited\.(bindService|startService|startForegroundService|createPackageContext)',
     # What the libraries name for their own use, the app's own classes may not.
     r'uses org\.continuon\.aegis (android\.webkit|dalvik|java\.lang\.(reflect|invoke|ClassLoader|Runtime|Process|ProcessBuilder)'
-    r'|java\.nio\.channels|java\.util\.(jar|ServiceLoader)|java\.net\.(URL|Http|Jar|Datagram|Multicast|ServerSocket|Proxy)'
+    r'|java\.nio\.channels|java\.util\.(jar|ServiceLoader|ResourceBundle)|java\.net\.(URL|Http|Jar|Datagram|Multicast|ServerSocket|Proxy)'
     r'|javax\.net\.ssl\.Https)\S*',
     r'uses org\.continuon\.aegis java\.lang\.Class\.(forName|newInstance|get(Declared|Enclosing)?(Method|Constructor|Field|Class)(es|s|Loader)?|getResource\w*)',
     r'uses org\.continuon\.aegis (java\.lang\.System\.load|invoke-.*)',
@@ -75,11 +77,12 @@ FORBIDDEN = [
 # Outside classes that cannot reach the phone or the network. The rest is listed.
 PLAIN = re.compile(r"(java\.(lang|util|io|math|text|time|nio)|kotlin)(\.|$)")
 NOT_PLAIN = re.compile(r"java\.lang\.(Process|ProcessBuilder|Runtime|ClassLoader|System|reflect|invoke)\b"
-                       r"|java\.nio\.channels|java\.util\.(prefs|logging|jar)|java\.io\.Object")
+                       r"|java\.nio\.channels|java\.util\.(prefs|logging|jar|ServiceLoader|ResourceBundle)|java\.io\.Object")
 # Classes that can do harmless and harmful things: their methods are listed too.
 APP = "org.continuon.aegis."
 METHODS_OF = {"android.system.Os", "java.lang.System", "java.lang.ClassLoader", "java.lang.Class",
-              "android.content.Context", "android.content.ContentResolver", "android.app.Activity"}
+              "android.content.Context", "android.content.ContentResolver", "android.app.Activity",
+              "android.app.PendingIntent"}
 
 
 class Bad(Exception):
@@ -196,7 +199,7 @@ def dex_uses(dump: str, classes: int) -> set[tuple[str, str, str]]:
             seen += 1
         elif m := re.fullmatch(r"  Superclass        : 'L(.+);'|    #\d+ +: 'L(.+);'", line):
             out.add((own, (m[1] or m[2]).replace("/", "."), ""))
-        elif m := re.match(r"[0-9a-f]+: [^|]*\|[0-9a-f]{4}: (\S+)(.*)", line):
+        elif m := re.match(r"[0-9a-f]+: [^|]*\|[0-9a-f]{4,}: (\S+)(.*)", line):
             if m[1].startswith(("invoke-custom", "invoke-polymorphic", "const-method")):
                 out.add((own, "invoke-by-handle", ""))
             elif not m[1].startswith("const-string") and (n := NAMED.search(m[2])):
@@ -218,6 +221,12 @@ def uses(named: set[tuple[str, str, str]], defined: set[str]) -> list[str]:
         elif listed(name):
             out.add(f"uses {package(own)} {name}")
     return sorted(out)
+
+
+def app_classes(apk: zipfile.ZipFile) -> set[str]:
+    """The app's own classes, without those inside another: a decompiler writes one file for each."""
+    dexes = [data for n in apk.namelist() if (data := apk.read(n))[:4] == b"dex\n"]
+    return {n for data in dexes for n in dex_types(data)[1] if n.startswith(APP) and "$" not in n}
 
 
 def native_imports(readelf: str) -> list[str]:
@@ -246,7 +255,7 @@ def surface(apk: Path, aapt2: str) -> list[str]:
         names = z.namelist()
         if len(names) != len(set(names)):
             raise Bad("a file name appears twice in the APK")
-        out += [f"file {n}" for n in sorted(names) if not re.fullmatch(r"classes\d*\.dex", n)]
+        out += [f"file {n}" for n in sorted(names) if n != "classes.dex"]
         if "classes.dex" not in names:
             raise Bad("no classes.dex in the APK")
         for xml in ["AndroidManifest.xml"] + sorted(n for n in names if n.startswith("res/") and n.endswith(".xml")):

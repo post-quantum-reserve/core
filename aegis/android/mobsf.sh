@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Scan an APK with MobSF in a container that has no network, so nothing about
-# the app leaves this machine.
+# the app leaves this machine. The report also gets `java_files`, the classes that
+# the decompiler wrote: MobSF does not say when it crashed half-way.
 #
 #   aegis/android/mobsf.sh APK OUT.json
 set -euo pipefail
@@ -18,5 +19,14 @@ for _ in $(seq 60); do
 done
 docker cp -q "$apk" "$name:/tmp/aegis.apk"
 api -F file=@/tmp/aegis.apk http://localhost:8000/api/v1/upload >/dev/null
-api -m 900 --data "hash=$(md5sum "$apk" | cut -d' ' -f1)" http://localhost:8000/api/v1/scan >"$out"
-test -s "$out"
+hash=$(md5sum "$apk" | cut -d' ' -f1)
+work=$(mktemp -d)
+trap 'docker rm -f "$name" >/dev/null 2>&1 || true; rm -rf "$work"' EXIT
+api -m 900 --data "hash=$hash" http://localhost:8000/api/v1/scan >"$work/scan.json"
+docker exec "$name" sh -c 'cd ~/.MobSF/uploads/"$1"/java_source && find . -name "*.java" -size +0' - "$hash" >"$work/files"
+python3 -I - "$work/scan.json" "$work/files" >"$out" <<'EOF'
+import json, sys
+scan = json.load(open(sys.argv[1]))
+scan["java_files"] = sorted(x.strip()[2:-len(".java")].replace("/", ".") for x in open(sys.argv[2]))
+json.dump(scan, sys.stdout)
+EOF

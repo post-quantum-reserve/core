@@ -216,6 +216,8 @@ method android.app.Activity.onDestroy
 method android.app.Activity.onPause
 method android.app.Activity.onRequestPermissionsResult
 method android.app.Activity.onResume
+method android.app.PendingIntent.getActivity
+method android.app.PendingIntent.getBroadcast
 method android.content.ContentResolver.openInputStream
 method android.content.ContentResolver.openOutputStream
 method android.content.Context.getApplicationContext
@@ -426,7 +428,8 @@ uses org.continuon.aegis android.app.Notification$Builder
 uses org.continuon.aegis android.app.Notification$Style
 uses org.continuon.aegis android.app.NotificationChannel
 uses org.continuon.aegis android.app.NotificationManager
-uses org.continuon.aegis android.app.PendingIntent
+uses org.continuon.aegis android.app.PendingIntent.getActivity
+uses org.continuon.aegis android.app.PendingIntent.getBroadcast
 uses org.continuon.aegis android.content.BroadcastReceiver
 uses org.continuon.aegis android.content.ClipData
 uses org.continuon.aegis android.content.ClipboardManager
