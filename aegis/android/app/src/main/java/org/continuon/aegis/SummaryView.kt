@@ -67,3 +67,28 @@ internal fun Ui.details(s: JSONObject) {
     }
     text("txid ${s.getString("txid")}", mono = true, size = 11f)
 }
+
+internal fun reason(name: String) = when (name.substringAfter('-').substringBefore('.')) {
+    "tampering" -> "sign of tampering"
+    "signed-return" -> "wrong result from the signer"
+    "not-intended" -> "not what you intended"
+    "not-intended-compromised" -> "not what you intended, computer may be compromised"
+    else -> "refused"
+}
+
+/** The kept record [o] of a refused payment (§7 step 4), which an older version
+ * of the app may have written: read a newer field only where it is there. The
+ * desktop smoke test runs this on such records. [offer] makes the button for
+ * the report in the summary. */
+internal fun Ui.refused(name: String, o: JSONObject, offer: (JSONObject) -> Unit) {
+    val s = o.getJSONObject("summary")
+    text("${Ui.time(o.getLong("time"))}: ${reason(name)}", bold = true)
+    // A Trezor's result has its reasons one level down.
+    val findings = (s.optJSONObject("report")?.optJSONArray("findings") ?: s.optJSONArray("findings")) ?: JSONArray()
+    for (i in 0 until findings.length()) text(findings.getString(i), color = Ui.RED)
+    if (s.has("outputs")) paid(s)
+    if (!s.isNull("txid")) text("txid ${s.getString("txid")}", mono = true, size = 11f)
+    val r = s.optJSONObject("report")
+    if (r != null && (r.has("default") || r.has("error"))) offer(s)
+    else text(if (s.optString("decision") in listOf("MATCH", "WAIT")) "No report to share: the checks found nothing wrong with this payment." else "No report to share was kept with this record.", size = 13f)
+}

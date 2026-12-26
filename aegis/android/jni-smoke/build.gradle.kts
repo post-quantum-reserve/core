@@ -11,9 +11,10 @@ kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarg
 java { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
 
 // The app's own files, copied as-is so this test compiles what ships. Vault.kt
-// needs the Android Keystore, so src/Vault.kt stands in for it.
+// needs the Android Keystore, so src/Vault.kt stands in for it, and src/Ui.kt
+// writes down what a screen says instead of drawing it.
 val nativeKt = tasks.register<Sync>("nativeKt") {
-    from("../app/src/main/java/org/continuon/aegis") { include("Native.kt", "ElectrumLink.kt", "CoverGuard.kt", "SealedFile.kt", "Aegis.kt", "ChainSync.kt", "TrezorRun.kt", "Amounts.kt", "PickedFile.kt") }
+    from("../app/src/main/java/org/continuon/aegis") { include("Native.kt", "ElectrumLink.kt", "CoverGuard.kt", "SealedFile.kt", "Aegis.kt", "ChainSync.kt", "TrezorRun.kt", "Amounts.kt", "PickedFile.kt", "SummaryView.kt") }
     into(layout.buildDirectory.dir("native"))
 }
 
@@ -58,6 +59,8 @@ application {
         "-Daegis.fixture=" + rootDir.resolve("../../../crates/aegis-chain/tests/data/regtest_server.json").canonicalPath,
         // A payment and a software Trezor's replies, written by aegis-jni's Rust tests.
         "-Daegis.trezor=" + rootDir.resolve("../../../crates/aegis-jni/tests/data/trezor_payment.json").canonicalPath,
+        // Files that older versions of the app saved (#725).
+        "-Daegis.saved=" + rootDir.resolve("../../../crates/aegis-jni/tests/data/saved").canonicalPath,
         "-Daegis.app=" + rootDir.resolve("../app/src/main/java").canonicalPath,
         "-Daegis.tls=" + rootDir.resolve("build/tls").canonicalPath,
     )
