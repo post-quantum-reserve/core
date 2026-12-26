@@ -122,9 +122,10 @@ class CustodyWitness(NamedTuple):
         head = b"\x01" + self.policy.params() + bytes([self.branch, self.signer_mask])
         return head + b"".join(self.signatures)
 
-    def unlock(self, height: int, created: int) -> tuple[int, list[bytes]]:
-        """`(spend_branch_tag, keys that must have signed)`."""
+    def unlock(self, lock: bytes, height: int, created: int) -> tuple[int, list[bytes]]:
+        """`(spend_branch_tag, keys that must have signed)` for a coin locked by `lock`."""
         self.check()
+        need(self.policy.digest() == lock, "locking digest")
         need(created + self.policy.branches[self.branch].wait <= height, "wait")
         keys = self.policy.keys
         return self.branch, [k for i, k in enumerate(keys) if self.signer_mask >> i & 1]
@@ -208,8 +209,9 @@ class SwapWitness(NamedTuple):
         head = b"\x03" + self.terms.params() + bytes([self.path])
         return head + self.secret + b"".join(self.signatures)
 
-    def unlock(self, height: int) -> tuple[int, list[bytes]]:
+    def unlock(self, lock: bytes, height: int) -> tuple[int, list[bytes]]:
         t = self.terms
+        need(t.digest() == lock, "locking digest")
         if self.path == CLAIM:
             need(len(self.secret) == 32, "secret length")
             need(hashlib.sha256(self.secret).digest() == t.hash_lock, "secret")
@@ -333,22 +335,42 @@ def max_open_inputs_per_block() -> int:
     return full * 1024 + max(n for n in range(1024) if n == 0 or weight(n) <= rest)
 
 
+def spendables_with_open_inputs() -> int:
+    """Most new `Spendable` outputs in one valid block with 0x04 open inputs: a
+    coinbase and three Spends with one open input each, of up to 1,024 outputs."""
+    room = W_MAX - 144 - 1 - (11 + 3) - 3 * (13 + 1 + 40 + 3 + 1 + UNFOLD_WITNESS)
+    return min(room // SPENDABLE, 4 * 1024)
+
+
 ATTACK_WORK = 4_320  # RFC §6.2: 3 times the usual hashrate for two days, in normal blocks
 FUNDING_DEPTH = ATTACK_WORK  # rule 3: work on top of the funding
-REFUND_BLOCKS = 6_000  # rule 4: blocks left when the secret is first shown
-SLOW = 0.4  # a swap still has to work if hashrate falls to this share of normal
+REFUND_BLOCKS = 6_000  # rule 4: blocks left when the secret is first shown, at usual difficulty
+SLOW = 0.4  # no side may lose a coin if hashrate falls to this share of normal
+SLOW_SWAP = 0.7  # a swap can still finish if hashrate falls to this share of normal
 SWAP_BLOCKS = 15_000  # rule 4: from the funding to `refund_height`
 
 
-def private_blocks(work: float) -> int:
+def private_blocks(work: float, difficulty: float = 1, hashrate: float = 1) -> int:
     """The most blocks an attacker gets on a private branch from `work` normal
     blocks of work, if the branch must still win (smooth ASERT, two-day half-life).
 
     They may stop mining and hold the branch until the public chain has done the
-    same work, `work / 1,440` half-lives after the fork. Every block carries the
-    publication time, so difficulty starts at 2^-(work / 1,440)."""
+    same work, `work / 1,440 / hashrate` half-lives after the fork. Every block
+    carries the publication time, so the branch starts at `difficulty` times
+    2^-(that number). `difficulty` at the fork and the public `hashrate` after it are
+    shares of the usual ones."""
     w = work / 1440
-    return round(1440 * math.log2(1 + math.log(2) * w * 2**w))
+    return round(1440 * math.log2(1 + math.log(2) * w * 2 ** (w / hashrate) / difficulty))
+
+
+def refund_limit(difficulty: float) -> float:
+    """Rule 4: blocks that must be left when the secret is first shown at this share
+    of the usual difficulty. It takes the next lower of the rows 100 %, 90 %, ... 40 %,
+    because difficulty follows a fall in hashrate late. Below 40 % the answer is never."""
+    share = math.floor(min(difficulty, 1) * 10 + 1e-9) / 10
+    if share < SLOW:
+        return math.inf
+    return math.ceil(private_blocks(ATTACK_WORK, share, share) / 100) * 100
 
 
 def blocks_in_days(days: float, speed: float) -> float:
@@ -435,8 +457,7 @@ def quotes() -> list[str]:
     swap_params = len(EX_SWAP.params())
     checks = max_signatures_per_block()
     slow_days = days_for_work(FUNDING_DEPTH, SLOW)
-    slow_blocks = blocks_in_days(slow_days, SLOW)
-    settled_blocks = round(FUNDING_DEPTH / SLOW)  # each holds SLOW of the usual work
+    settled_blocks = -(-FUNDING_DEPTH // SLOW_SWAP)  # each holds SLOW_SWAP of the usual work
     return [
         f"| `key_count` = `n` | 1 | `1..={MAX_KEYS}` |",
         f"| `branch_count` = `m` | 1 | `1..={MAX_BRANCHES}` |",
@@ -467,6 +488,14 @@ def quotes() -> list[str]:
         f"`policy_code = {policy_code(EX_SALT_SECRET, 1, EX_CUSTODY).hex()}`",
         f"under the work of at least **{n(FUNDING_DEPTH)} normal blocks**",
         f"At least **{n(REFUND_BLOCKS)} blocks** are left before `refund_height`",
+        *(
+            f"| {share} % | {n(private_blocks(ATTACK_WORK, share / 100, share / 100))} "
+            f"| {n(refund_limit(share / 100))} |"
+            for share in (100, 90, 80, 70, 60, 50, 40)
+        ),
+        f"falls to {SLOW * 100:.0f} % just after the secret is shown, "
+        f"such a branch can reach about "
+        f"{round(private_blocks(ATTACK_WORK, 1, SLOW), -2):,} blocks",
         f"3 times the hashrate for two days is the work of {n(3 * 1440)} normal blocks",
         *(
             f"| {speed} times, two days | {n(speed * 1440)} | {n(private_blocks(speed * 1440))} |"
@@ -476,13 +505,11 @@ def quotes() -> list[str]:
         f"limits** of {n(FUNDING_DEPTH)} blocks of work on the funding, "
         f"{n(REFUND_BLOCKS)} blocks before the refund and {n(SWAP_BLOCKS)} blocks in all",
         f"At least **{n(SWAP_BLOCKS)} blocks** lie between the funding and `refund_height`",
-        f"hashrate falls to {SLOW * 100:.0f} %, the {n(FUNDING_DEPTH)} blocks of work take "
-        f"{slow_days:.0f} days. Difficulty falls in that time, so about {round(slow_blocks, -2):,.0f} "
-        "blocks are mined",
-        f"about {round(slow_blocks, -2) + REFUND_BLOCKS:,.0f} blocks in all, "
-        f"rounded up to {n(SWAP_BLOCKS)}",
-        f"burying it then takes {n(settled_blocks)} blocks, "
-        f"and only {n(SWAP_BLOCKS - settled_blocks)} are left",
+        f"At {SLOW_SWAP * 100:.0f} % of the usual hashrate and difficulty, "
+        f"burying the funding takes "
+        f"{n(int(settled_blocks))} blocks",
+        f"With the {n(refund_limit(SLOW_SWAP))} blocks of rule 4 that makes "
+        f"{n(int(settled_blocks) + refund_limit(SLOW_SWAP))}, rounded up to {n(SWAP_BLOCKS)}",
         f"At the normal rate, {n(SWAP_BLOCKS)} blocks take about "
         f"{days_for_blocks(SWAP_BLOCKS, 1):.0f} days. At {SLOW * 100:.0f} % they take "
         f"about {days_for_blocks(SWAP_BLOCKS, SLOW):.1f} days",
@@ -496,6 +523,7 @@ def quotes() -> list[str]:
         f"`locking_digest = {EX_PAYOUT.digest().hex()}`",
         f"An open input weighs {40 + UNFOLD_WITNESS}. "
         f"A block could hold about {n(max_open_inputs_per_block())} of them",
+        f"such a block can create {n(spendables_with_open_inputs())}",
         f"A sweep weighs {n(spend_weight([SWEEP_WITNESS]))}.",
     ]
 

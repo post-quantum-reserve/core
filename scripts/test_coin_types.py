@@ -68,6 +68,16 @@ class Figures(unittest.TestCase):
         self.assertEqual(ct.spend_weight([ct.SINGLE_WITNESS]), 8458)
         self.assertEqual(ct.spend_weight([ct.SINGLE_WITNESS], 2), 8970)
 
+    def test_open_inputs_break_the_output_limit(self):
+        """A coinbase with 1,024 outputs and three Spends with one open input and
+        1,024, 1,024 and 1,023 outputs. Today's exact limit is 4,049."""
+        spends = [ct.spend_weight([43], n) for n in (1_024, 1_024, 1_023)]
+        block = 144 + 1 + (14 + 512 * 1_024) + sum(spends)
+        self.assertEqual(block, 2_097_102)
+        self.assertLess(block, 2_097_152)
+        self.assertGreater(block + 512, 2_097_152)
+        self.assertEqual(ct.spendables_with_open_inputs(), 4_095)
+
     ANCHOR = 1 << 200
 
     def asert(self, height_delta, time_delta):
@@ -80,8 +90,8 @@ class Figures(unittest.TestCase):
 
     def test_swap_length_against_integer_asert(self):
         """Block by block after hashrate changes on an on-schedule chain. The
-        funding needs an amount of work, the refund limit a number of blocks, and
-        the refund then needs the same amount of work before the other lock ends."""
+        funding needs an amount of work, and the refund needs the same amount again
+        before the other lock ends."""
         for speed in (0.4, 0.7, 1, 2):
             seconds = work = blocks = 0
             buried = None
@@ -101,7 +111,6 @@ class Figures(unittest.TestCase):
                     )
                 if blocks == ct.SWAP_BLOCKS:
                     refund = work
-                    self.assertGreaterEqual(blocks - buried, ct.REFUND_BLOCKS)
                     self.assertAlmostEqual(
                         seconds / 86_400, ct.days_for_blocks(blocks, speed), delta=0.1
                     )
@@ -110,27 +119,56 @@ class Figures(unittest.TestCase):
     def test_refund_limit_against_integer_asert(self):
         """Block by block with the exact rule of wave 2 §3.3.1. The attacker
         leaves an on-schedule chain, spends a fixed amount of work and stamps
-        every block with the time of publication. Wave 2 §3.2 allows only six blocks
-        a second, so the real branch is spread over minutes and slightly shorter."""
-        fork = 10_000
-
-        def branch(work, published):  # `published`: seconds after the fork
-            spent = blocks = 0
-            parent_time = 120 * fork
-            while True:
-                spent += self.ANCHOR / self.asert(fork + blocks, parent_time)
-                if spent > work:
-                    return blocks
-                blocks += 1
-                parent_time = 120 * fork + published
-
+        every block with the time of publication. Wave 2 allows only six blocks a
+        second (§3.2) and times 900 s ahead (§3.4), which changes the count by less
+        than 1 %."""
         self.assertEqual(self.asert(5, 600 + 3 * 172_800), 1 << 203)
         for work in (1_440, 2_880, 4_320):
             # The branch wins until the public chain has done the same work.
-            counts = [branch(work, 120 * work * k // 8) for k in range(1, 9)]
+            counts = [self.branch(work, 120 * work * k // 8) for k in range(1, 9)]
             self.assertEqual(max(counts), counts[-1])
             self.assertLess(abs(counts[-1] - ct.private_blocks(work)), 0.01 * counts[-1])
         self.assertLess(max(counts), ct.REFUND_BLOCKS)
+
+    def branch(self, work, published, fork=10_000, time=1_200_000):
+        """Blocks on a private branch from `work`, published this many seconds after
+        the fork at this height and time."""
+        spent = blocks = 0
+        parent_time = time
+        while True:
+            spent += self.ANCHOR / self.asert(fork + blocks, parent_time)
+            if spent > work:
+                return blocks
+            blocks += 1
+            parent_time = time + published
+
+    def test_whole_swap_after_a_fall_in_hashrate(self):
+        """The funding is buried at a lower hashrate, the secret is shown, and the
+        attack on the claim starts from the difficulty of that moment."""
+        for speed in (1, 0.85, 0.7, 0.55, 0.4):
+            height, seconds, work = 10_000, 1_200_000.0, 0.0
+            while work < 4_320:
+                target = self.asert(height, int(seconds))
+                work += self.ANCHOR / target
+                seconds += 120 * self.ANCHOR / target / speed
+                height += 1
+            left = ct.SWAP_BLOCKS - (height - 10_000)
+            difficulty = self.ANCHOR / self.asert(height, int(seconds))
+            limit = ct.refund_limit(difficulty)
+            # The public chain keeps this hashrate, or returns to the usual one.
+            slow, usual = (
+                self.branch(4_320, int(120 * 4_320 / after), height, int(seconds))
+                for after in (speed, 1)
+            )
+            self.assertLessEqual(usual, slow)
+            self.assertLessEqual(slow, limit)
+            if speed >= 0.7:
+                self.assertGreaterEqual(left, limit)
+            if speed == 0.4:
+                # 6,000 blocks are left, but a branch can be longer: do not show it.
+                self.assertGreater(left, 6_000)
+                self.assertGreater(usual, left)
+                self.assertLess(left, limit)
 
     def test_wallet_derivations_from_bytes_written_out(self):
         def h(text, hexa):
@@ -190,7 +228,8 @@ class CustodyRules(unittest.TestCase):
             for branch, signers in itertools.product(range(3), range(16)):
                 sigs = (S,) * signers.bit_count()
                 try:
-                    tag, keys = ct.CustodyWitness(p, branch, signers, sigs).unlock(104, 100)
+                    w = ct.CustodyWitness(p, branch, signers, sigs)
+                    tag, keys = w.unlock(p.digest(), 104, 100)
                 except ct.Invalid:
                     continue
                 accepted += 1
@@ -208,7 +247,7 @@ class CustodyRules(unittest.TestCase):
     def test_last_branch_and_signer_count(self):
         def spend(branch, signers, signatures, height=262_980):
             w = ct.CustodyWitness(ct.EX_CUSTODY, branch, signers, (S,) * signatures)
-            return w.unlock(height, 0)
+            return w.unlock(ct.EX_CUSTODY.digest(), height, 0)
 
         self.assertEqual(spend(3, 0b1000, 1), (3, [ct.key(2, 0xB2)]))
         self.assertEqual(spend(2, 0b1001, 2), (2, [ct.key(1, 0xA1), ct.key(2, 0xB2)]))
@@ -218,15 +257,28 @@ class CustodyRules(unittest.TestCase):
         with self.assertRaises(ct.Invalid):
             spend(3, 0b1000, 1, height=262_979)
 
+    def test_policy_of_another_coin(self):
+        lock = bytes.fromhex("b179a1a17323569f637a46c626b9dd2284dcee416df045d279b8fc1e4f6830a1")
+        p = ct.EX_CUSTODY
+        ct.CustodyWitness(p, 0, 0b0101, (S, S)).unlock(lock, 1, 0)
+        for changed in (
+            p._replace(salt=bytes(32)),
+            p._replace(branches=(ct.Branch(0b0101, 1, 0), *p.branches[1:])),
+        ):
+            need = changed.branches[0].threshold
+            signers, sigs = (0b0101, (S, S)) if need == 2 else (0b0001, (S,))
+            with self.assertRaises(ct.Invalid):
+                ct.CustodyWitness(changed, 0, signers, sigs).unlock(lock, 1, 0)
+
     def test_key_that_no_branch_names_is_valid(self):
         w = ct.CustodyWitness(custody((0b011, 2, 0)), 0, 0b011, (S, S))
-        self.assertEqual(w.unlock(1, 1), (0, [A, B]))
+        self.assertEqual(w.unlock(w.policy.digest(), 1, 1), (0, [A, B]))
 
     def test_wait_boundary(self):
         w = ct.CustodyWitness(custody((1, 1, 65_536)), 0, 1, (S,))
-        self.assertEqual(w.unlock(65_636, 100), (0, [A]))
+        self.assertEqual(w.unlock(w.policy.digest(), 65_636, 100), (0, [A]))
         with self.assertRaises(ct.Invalid):
-            w.unlock(65_635, 100)
+            w.unlock(w.policy.digest(), 65_635, 100)
 
     def test_useless_branches(self):
         def useless(keys, *rows):
@@ -248,7 +300,7 @@ class SwapRules(unittest.TestCase):
     T = ct.EX_SWAP
 
     def unlock(self, path, height, secret=b"", n=1):
-        return ct.SwapWitness(self.T, path, secret, (S,) * n).unlock(height)
+        return ct.SwapWitness(self.T, path, secret, (S,) * n).unlock(self.T.digest(), height)
 
     def test_paths(self):
         for height in (1, 99_999, 100_000, 100_001):  # a claim never expires
@@ -270,7 +322,17 @@ class SwapRules(unittest.TestCase):
         secret = b"\x07" * 33
         terms = self.T._replace(hash_lock=hashlib.sha256(secret).digest())
         with self.assertRaises(ct.Invalid):
-            ct.SwapWitness(terms, 0, secret, (S,)).unlock(1)
+            ct.SwapWitness(terms, 0, secret, (S,)).unlock(terms.digest(), 1)
+
+    def test_terms_of_another_coin(self):
+        lock = bytes.fromhex("3e9609297545a1710f41c7e7a0103d613705bfeaed85ca2d8fadb66afb069d62")
+        ct.SwapWitness(self.T, 1, b"", (S,)).unlock(lock, 100_000)
+        for changed in (
+            self.T._replace(refund_height=1),
+            self.T._replace(refund_key=ct.key(2, 0xD2)),
+        ):
+            with self.assertRaises(ct.Invalid):
+                ct.SwapWitness(changed, 1, b"", (S,)).unlock(lock, 100_000)
 
     def test_equal_keys(self):
         with self.assertRaises(ct.Invalid):
@@ -310,6 +372,10 @@ class SwapSearch(unittest.TestCase):
             self.assertIsNone(find_loss(honest, maker, JOINT_RULE))
             # The first draft of the rule only asked whether the secret was known.
             self.assertIsNotNone(find_loss(honest, maker, FIRST_DRAFT))
+        # Both halves of the rule are needed when the claim side made the secret.
+        self.assertIsNotNone(find_loss("C", "C", JOINT_RULE._replace(show_after_exit=True)))
+        half = JOINT_RULE._replace(may_sign=FIRST_DRAFT.may_sign)
+        self.assertIsNotNone(find_loss("C", "R", half))
 
 
 class PayoutRules(unittest.TestCase):

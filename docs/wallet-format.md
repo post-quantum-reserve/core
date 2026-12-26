@@ -85,7 +85,7 @@ A computing error during signing can produce a signature that lets others forge 
 
 ## 5. Recovery
 
-The recovery text and the genesis ID are enough to find every coin.
+The recovery text and the genesis ID are enough to find every coin of today's single-key type.
 
 A program that restores a wallet searches the chain for the keys of both schemes on both branches. It starts with the indexes 0 to 19 of each and always keeps 20 unused indexes after the last used one. "Used" means that an output with its locking digest was ever on the chain, spent or not. A wallet therefore never gives out an address with 20 or more unused ones before it.
 

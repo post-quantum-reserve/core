@@ -258,7 +258,7 @@ The digests are computed. The keys are filler bytes, not real public keys.
 1. **Use a new secret and new keys for every swap.**
 2. **Check the secret's length on the Bitcoin side** with `OP_SIZE 32 OP_EQUALVERIFY`. Otherwise a 33-byte secret could claim the bitcoins while our side rejects it, and one party could take both.
 3. **Wait until the funding is buried.** Whoever funds second first waits until the other funding is buried. Whoever made the secret waits until the second funding is buried before showing it. On our chain, "buried" means under the work of at least **4,320 normal blocks**, about six days. A normal block is one at the difficulty that fits the usual hashrate. A wallet may accept less only if it names the weaker assumption, such as "nobody will rent more hashrate than the network has for one hour to take this amount".
-4. **Require a long refund time.** At least **6,000 blocks** are left before `refund_height` when the secret is first shown. If fewer are left, do not show it. At least **15,000 blocks** lie between the funding and `refund_height`, so that both waits fit even when hashrate falls. The lock on the other chain ends only when a refund at `refund_height` is buried as in rule 3.
+4. **Require a long refund time.** At least **6,000 blocks** are left before `refund_height` when the secret is first shown. If difficulty is below its usual level at that moment, more are needed, as the table below shows. If too few are left, do not show it. At least **15,000 blocks** lie between the funding and `refund_height`, so that both waits still fit when hashrate falls to 70 %. The lock on the other chain ends only when a refund at `refund_height` is buried as in rule 3.
 5. **Claim as soon as rules 3 and 4 allow it,** and treat `refund_height` as a hard stop.
 6. **A joint signature counts as used once you hand it over.** Nothing on the chain shows that the other side holds it.
    - Give up the claim only if you made the secret, nobody else knows it and you will never show it, or after your own coin on the other chain is back and buried.
@@ -283,9 +283,21 @@ The digests are computed. The keys are filler bytes, not real public keys.
 
 The limit is rounded up to 6,000. At the normal rate that takes a little over eight days.
 
-`[estimate]`: one historical case and a smooth model of difficulty do not bound what an attacker could do. The model also assumes that the public chain keeps its usual hashrate. If that falls, a held branch wins for longer. An attacker with 10 times the hashrate, or one who lasts longer than two days, defeats both limits.
+*When difficulty has fallen.* The same work then gives more blocks, and the slower public chain takes longer to catch up. A wallet looks up the difficulty at the moment it shows the secret, and takes the next lower row, because difficulty follows a fall in hashrate late. Below 40 % it does not show the secret:
 
-**Where 15,000 comes from.** Rule 3 counts work and rule 4 counts blocks, so the two numbers cannot simply be added. If our hashrate falls to 40 %, the 4,320 blocks of work take 15 days. Difficulty falls in that time, so about 8,900 blocks are mined. With the 6,000 blocks of rule 4 that makes about 14,900 blocks in all, rounded up to 15,000. With a shorter lock the swap is not unsafe, but a fall in hashrate stops it: too few blocks are left, and rule 4 forbids showing the secret. That also happens at 40 % if difficulty has already adjusted before the funding: burying it then takes 10,800 blocks, and only 4,200 are left.
+| Difficulty, share of the usual | Most blocks on the branch | Blocks that must be left |
+| --- | --- | --- |
+| 100 % | 5,962 | 6,000 |
+| 90 % | 6,627 | 6,700 |
+| 80 % | 7,443 | 7,500 |
+| 70 % | 8,469 | 8,500 |
+| 60 % | 9,801 | 9,900 |
+| 50 % | 11,609 | 11,700 |
+| 40 % | 14,227 | 14,300 |
+
+`[estimate]`: one historical case and a smooth model of difficulty do not bound what an attacker could do. The table also assumes that hashrate stays at the level that difficulty fits. If it falls afterwards, a held branch wins for longer. If it falls to 40 % just after the secret is shown, such a branch can reach about 12,300 blocks. The side with the refund can cause part of such a fall by switching off their own miners. An attacker with 10 times the hashrate, or one who lasts longer than two days, defeats both limits.
+
+**Where 15,000 comes from.** Rule 3 counts work and rule 4 counts blocks, so the two numbers cannot simply be added. At 70 % of the usual hashrate and difficulty, burying the funding takes 6,172 blocks. With the 8,500 blocks of rule 4 that makes 14,672, rounded up to 15,000. If hashrate falls further, the swap stops: too few blocks are left, and rule 4 forbids showing the secret. Both sides then take their coins back. A longer lock would let a swap finish at a lower hashrate, but it would also hold the coins for longer when a swap fails.
 
 **The lock on the other chain must be longer still.** If it ends before `refund_height`, the side that made the secret can take back its coin there and still claim here. A claim never expires, so they can also do this later, with a private branch that replaces the refund by their claim. It wins until the work on top of the refund exceeds theirs. So the refund must be buried like the funding before that lock ends. At the normal rate, 15,000 blocks take about 21 days. At 40 % they take about 23.5 days. Burying the refund takes 6 more days, or 15 at 40 %. That makes about 27 days, or about 38.5 at 40 %. Added to that come a Bitcoin chain that runs fast, the time until our funding is mined and the time to claim there. If our hashrate falls below 40 % for long, this margin can run out. The maker of the secret can cause part of such a fall by switching off their own miners. `[estimate]`: 40 % is an assumption.
 
@@ -396,7 +408,7 @@ This RFC makes none of these changes. They come in one re-lock. The whole-block 
 | `WeightSpec.lean` | One entry in `schemes` per signature, not per input, and the new limit |
 | `ValidBlockSpec.lean` | `txMeasure` and `encodedWeight` read one scheme from each witness. They need one per signature. `BlockLimitsStmt` counts witnesses, one per input, so its 264 stays. Its comment calls them signatures, whose limit becomes 265 and needs a statement of its own |
 | `crates/core-types`, `crates/node`, wallet | Decoder, rules and signing. The stored coin entry already holds what is needed |
-| **Only if `0x04` is kept or tried** | An input without a signature breaks three stated facts: the limit of 264 inputs, "every `Spend` has at least one signed input" (wave 2 §4.2), and the limit on burn data per signature (`BurnBytesStmt`) |
+| **Only if `0x04` is kept or tried** | An input without a signature breaks four stated facts: the limit of 264 inputs, the limit of 4,049 new `Spendable` outputs (`SpendableBoundStmt`, `BlockLimitsStmt`; with three open inputs such a block can create 4,095), "every `Spend` has at least one signed input" (wave 2 §4.2), and the limit on burn data per signature (`BurnBytesStmt`) |
 
 **Trial on the testnet.** Testnet v0 admits only `0x00`. A later testnet build has to admit `0x01` and `0x03`, with `0x04` behind its own switch.
 
@@ -411,11 +423,11 @@ This RFC makes none of these changes. They come in one re-lock. The whole-block 
 ## 10. Verification Artifacts
 
 - [`scripts/coin_types.py`](../../scripts/coin_types.py) is a small reference model of the layouts and conditions, with signature checks left abstract. It computes the digests, the sizes and weights, and the limits of §6.2.
-- [`scripts/test_coin_types.py`](../../scripts/test_coin_types.py) runs in CI. It requires the table rows and sentences that hold those values to be in this text word for word. It builds the three address digests from bytes written out by hand, tests the reject cases that need no real signature, and tries every 1- and 2-branch policy over three keys. It also runs the attack of §6.2 rule 4 block by block with the exact difficulty rule, for eight publication times, and the length of a swap at four hashrates. Other numbers here, such as the branch counts in §4.2 and §5, are not checked by CI.
+- [`scripts/test_coin_types.py`](../../scripts/test_coin_types.py) runs in CI. It requires the table rows and sentences that hold those values to be in this text word for word. It builds the three address digests from bytes written out by hand, tests the reject cases that need no real signature, and tries every 1- and 2-branch policy over three keys. It also runs the attack of §6.2 rule 4 block by block with the exact difficulty rule, for eight publication times, the length of a swap at four hashrates, and that attack after a funding buried at five hashrates. Signatures in the wrong order, or moved to another branch or coin, need real signatures, so the model cannot reject them. Other numbers here, such as the branch counts in §4.2 and §5, are not checked by CI.
 - [`scripts/coin_swap_search.py`](../../scripts/coin_swap_search.py) is the search behind §6.2 rule 6. The same tests run it.
 
 **These are tests, not proofs.** The draft Lean model mentioned in §5 covered an earlier form that listed exact groups of signers and had no joint path. It does not cover this version. There is no Rust code yet.
 
 ## 11. Open Question
 
-**The three swap limits** of 4,320 blocks of work on the funding, 6,000 blocks before the refund and 15,000 blocks in all (§6.2). They are advice, so they can be changed at any time, also after launch.
+**The three swap limits** of 4,320 blocks of work on the funding, 6,000 blocks before the refund and 15,000 blocks in all (§6.2). When difficulty is low, the second one rises. They are advice, so they can be changed at any time, also after launch.

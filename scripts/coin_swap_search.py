@@ -16,6 +16,7 @@ rules 3 and 4 of §6.2 are about those.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import NamedTuple
 
 LAST = 12  # the search stops here, after both deadlines
@@ -31,19 +32,27 @@ class State(NamedTuple):
     claiming: bool = False  # C's claim waits for the next block
 
 
-def FIRST_DRAFT(who: str, maker: str, s: State) -> bool:
-    """Sign the joint path as long as the secret was not shown."""
+class Rule(NamedTuple):
+    name: str
+    may_sign: Callable[[str, str, State], bool]  # (who, maker, state): sign the joint path?
+    show_after_exit: bool  # may C still show the secret after giving up the claim?
+
+
+def _sign_until_known(who: str, maker: str, s: State) -> bool:
     return not s.known
 
 
-def JOINT_RULE(who: str, maker: str, s: State) -> bool:
-    """RFC §6.2 rule 6. `find_loss` adds "never show the secret afterwards"."""
+def _sign_when_safe(who: str, maker: str, s: State) -> bool:
     if who == "C":
         return (maker == "C" and not s.known) or s.other == "C"
     return s.other == "R"
 
 
-def find_loss(honest: str, maker: str, may_sign) -> list[str] | None:
+FIRST_DRAFT = Rule("FIRST_DRAFT", _sign_until_known, True)
+JOINT_RULE = Rule("JOINT_RULE", _sign_when_safe, False)  # RFC §6.2 rule 6
+
+
+def find_loss(honest: str, maker: str, rule: Rule) -> list[str] | None:
     """The moves of the shortest loss for the `honest` side, or None."""
     # The side that made the secret has to face the longer lock.
     ours_until, other_until = (6, 9) if maker == "C" else (9, 6)
@@ -62,9 +71,9 @@ def find_loss(honest: str, maker: str, may_sign) -> list[str] | None:
             moves.append((f"height {s.height}: {who} {text}", s._replace(**change)))
 
         if s.ours == "open":
-            if not s.exit_signed and (honest != "C" or may_sign("C", maker, s)):
+            if not s.exit_signed and (honest != "C" or rule.may_sign("C", maker, s)):
                 move("C", "signs a joint spend that pays R", exit_signed=True)
-            if not s.payout_signed and (honest != "R" or may_sign("R", maker, s)):
+            if not s.payout_signed and (honest != "R" or rule.may_sign("R", maker, s)):
                 move("R", "signs a joint spend that pays C", payout_signed=True)
             if s.payout_signed:
                 move("C", "completes the joint spend", ours="C")
@@ -75,7 +84,7 @@ def find_loss(honest: str, maker: str, may_sign) -> list[str] | None:
             can_claim = not s.claiming and (maker == "C" or s.known)
             if can_claim and honest == "C" and not s.known:
                 can_claim = s.height <= ours_until - 3
-                if may_sign is JOINT_RULE:
+                if not rule.show_after_exit:
                     can_claim &= not s.exit_signed
             if can_claim:
                 move("C", "claims", known=True, claiming=True, at_once=s.known)
@@ -104,7 +113,7 @@ if __name__ == "__main__":
         for honest in "CR":
             for maker in "CR":
                 loss = find_loss(honest, maker, rule)
-                print(f"{rule.__name__}: honest {honest}, secret made by {maker}: "
+                print(f"{rule.name}: honest {honest}, secret made by {maker}: "
                       + ("no loss" if loss is None else "LOSS"))
                 for line in loss or ():
                     print("   ", line)
