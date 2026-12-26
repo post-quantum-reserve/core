@@ -28,6 +28,12 @@ def _write_lesson(root: Path, lid: str, payload: dict) -> None:
     (entries / f"{lid}.json").write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
 
 
+def _list_in_threat_model(root: Path, *paths: str) -> None:
+    """Give more directories of a scaffolded repository their row in the threat model."""
+    with (root / "docs" / "threat-model.md").open("a", encoding="utf-8") as doc:
+        doc.writelines(f"| `{path}` | Fixture | Covered: section 4 |\n" for path in paths)
+
+
 def _scaffold_valid_repo(root: Path) -> None:
     """Create a minimal clean repository layout passing all repo_lint rules."""
     (root / "AGENTS.md").write_text("# AGENTS.md\n", encoding="utf-8")
@@ -38,6 +44,14 @@ def _scaffold_valid_repo(root: Path) -> None:
     (root / "INCENTIVES.md").write_text("# INCENTIVES.md\n", encoding="utf-8")
     (root / "LEDGER.json").write_text('{"entries": []}\n', encoding="utf-8")
     (root / "deny.toml").write_text('[licenses]\nversion = 2\nallow = ["MIT", "Apache-2.0"]\n', encoding="utf-8")
+    (root / "docs").mkdir(parents=True, exist_ok=True)
+    (root / "docs" / "threat-model.md").write_text(
+        f"# Threat model\n\n{repo_lint.THREAT_MODEL_HEADING}\n\n"
+        "| Directory | What it is | Threats |\n| --- | --- | --- |\n"
+        "| `crates/core-types` | Rules | Covered: section 4 |\n"
+        "| `docs`, `lean`, `lessons`, `rfcs` | Text and proofs | Out of scope: no program |\n",
+        encoding="utf-8",
+    )
     rfcs_dir = root / "rfcs"
     rfcs_dir.mkdir(parents=True, exist_ok=True)
     (rfcs_dir / "001-consensus-and-propagation.md").write_text("# RFC-001\n", encoding="utf-8")
@@ -1386,6 +1400,7 @@ class RepoLintTests(unittest.TestCase):
                         "coverage": "judgment",
                     },
                 )
+            _list_in_threat_model(files_root, "scripts")
             (files_root / "scripts").mkdir(parents=True)
             (files_root / "scripts" / "generate_leaderboard.py").write_text(
                 'raise RuntimeError("POISON: untrusted FILES_ROOT script must never run!")\n',
@@ -1843,6 +1858,7 @@ class RepoLintTests(unittest.TestCase):
                 "pub fn sample_degree(p: f64) -> bool { p > 0.5 }\n",
                 encoding="utf-8",
             )
+            _list_in_threat_model(root, "crates/aegis-demo", "crates/qr-helper")
             self.assertEqual(repo_lint.run_lints(root, skip_leaderboard=True, code_root=root), [])
 
             # A symlinked crates/aegis-* directory fails closed under L001 containment.

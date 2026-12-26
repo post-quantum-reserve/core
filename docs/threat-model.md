@@ -1,22 +1,37 @@
-# Threat Model — continuon-org/core
+# Threat Model — Continuon Layer 1 and this repository
 
-- **Status:** Phase 0 (pre-mainnet, no live funds at risk; Testnet v0 sprint).
-- **Purpose:** Concise, repository-grounded threat model and security review guidance for automated scanners (including Codex Security Review) and human/agent reviewers.
-- **Governance precedence:** This document is non-binding security context. Where it disagrees with [`CONSTITUTION.md`](../CONSTITUTION.md), the Constitution wins.
-- **Canonical sources:** [`CONSTITUTION.md`](../CONSTITUTION.md), [`ARCHITECTURE.md`](../ARCHITECTURE.md) (§2, §4, §7, §8), [`REVIEW.md`](../REVIEW.md) (§4), [`SECURITY.md`](../SECURITY.md), and [`.github/workflows/ci-gates.yml`](../.github/workflows/ci-gates.yml).
+- **Status:** Pre-launch: no coin exists yet, no public network runs, and no funds are at risk.
+- **Purpose:** Who might attack, what must never break, and what we do not defend against. Written for people, AI reviewers and automated scanners such as Codex Security. It is a place to start, not the edge of what to look at: attacks that it misses count as much.
+- **Aegis has its own model:** [section 8 of its specification](../aegis/phone-verifier.md#8-threat-model-and-claims) says which attackers it considers, and the [eleven promises](../aegis/promises.md) say what must always hold. Read both before you review [`aegis/`](../aegis/) or `crates/aegis-*`. [`aegis/threat-model.md`](../aegis/threat-model.md) belongs to an older design that is on hold.
+- **Precedence:** This page is not binding. [`CONSTITUTION.md`](../CONSTITUTION.md) wins over it, and so do [`ARCHITECTURE.md`](../ARCHITECTURE.md) and the specifications it links to.
+- **How it stays current:** [section 8](#8-keeping-this-page-current).
 
 ---
 
 ## 1. System Overview & Critical Assets
 
-### Repository Layout
+### Every program, and where it is covered
 
-- [`crates/core-types/`](../crates/core-types/) — Consensus-candidate Rust primitives: emission schedule ([`emission.rs`](../crates/core-types/src/emission.rs)), Merkle verification ([`merkle.rs`](../crates/core-types/src/merkle.rs)), Mersenne31 prime-field arithmetic ([`mersenne31.rs`](../crates/core-types/src/mersenne31.rs)), and value-conservation helper ([`lib.rs`](../crates/core-types/src/lib.rs) `verify_value_conservation`).
-- `crates/node/` *(upcoming Testnet v0)* — Consensus block and transaction validation, UTXO state transition, heaviest-work fork choice, and peer networking.
-- [`crates/pq-bench/`](../crates/pq-bench/) & [`crates/adversary-sim/`](../crates/adversary-sim/) — Offline, non-consensus cryptographic benchmarks and adversary simulation harnesses (`A1` rental, `A2` partition DAA, `A3` constrained-link relay).
-- [`lean/`](../lean/) — Isolated Lean 4 formal verification packages (`*Spec.lean`, `*Proofs.lean`, [`lean/CoreLemmas/`](../lean/CoreLemmas/), `AxiomCheck.lean`, `ExportVectors.lean`, plus statement-only [`lean/open-challenges/`](../lean/open-challenges/)).
-- [`vectors/`](../vectors/) — Deterministic Lean ↔ Rust differential test vectors ([`verified_vectors.json`](../vectors/verified_vectors.json), [`emission_vectors.json`](../vectors/emission_vectors.json), [`mersenne31_vectors.json`](../vectors/mersenne31_vectors.json)).
-- [`.github/workflows/`](../.github/workflows/) & [`scripts/`](../scripts/) — CI verification gates (`G0`–`G3`) and deterministic [`LEDGER.json`](../LEDGER.json) validation/leaderboard generation ([`scripts/generate_leaderboard.py`](../scripts/generate_leaderboard.py)).
+`scripts/repo_lint.py` fails if a directory of the repository is missing from this table, or if a row names one that is gone. It cannot tell whether the text is good.
+
+| Directory | What it is | Threats |
+| --- | --- | --- |
+| `crates/core-types` | Candidate consensus rules: emission, encodings, Merkle trees, difficulty, chain work, block weight | Covered: §2 to §5 (A1, A2, A4, A5) |
+| `crates/node` | Block storage, block and spending rules, waiting transactions, peer-to-peer network | Covered: §2 to §5 (A1 to A5, P1, P2) |
+| `crates/node-cli`, `crates/devnet` | `pqr-node`, which runs a node and connects to others, and a local test network | Covered: §4 (P1, P2, P3, P8) |
+| `crates/node-rpc` | Interface for miners, wallets and shops on the same computer | Covered: §4 (P3, P4) |
+| `crates/wallet`, `crates/wallet-online` | Keys and the offline signer, and the wallet commands that ask a node | Covered: §4 (P3, P4, P5, P7) |
+| `crates/mining-pool` | Pool, its public log, its audit and a test miner | Covered: §4 (P3, P6) |
+| `crates/aegis-check`, `crates/aegis-chain`, `crates/aegis-qr`, `crates/aegis-report`, `crates/aegis-trezor`, `crates/aegis-jni`, `crates/aegis-cli`, `aegis/android` | The Aegis phone app, the Rust code in it and its command line | Covered: the Aegis model linked at the top |
+| `tools/genesis-beacon` | Computes and checks the values of the first block | Covered: §4 (P8) |
+| `.github`, `scripts` | CI gates, review counting, release builds and the credit ledger | Covered: §2 to §5 (A6, P7) |
+| `lean`, `verification`, `vectors` | Locked rules, their proofs, proofs about the Rust code, and the test vectors that tie both together | Covered: §3 and §5 (A6) |
+| `crates/crypto-diff`, `crates/decoder-fuzz`, `crates/work-harness`, `crates/aegis-trezor-emulator` | Tests of other code. A test that cannot fail hides a flaw | Covered: §4 (A6) |
+| `crates/adversary-sim`, `crates/pq-bench`, `crates/slh-verify` | Simulations, benchmarks and a trial verifier | Out of scope: offline, and used at most by tests. That changes once something people run depends on them |
+| `hardware/gpu`, `hardware/fpga` | Open mining designs | Out of scope: they decide nothing about validity, and a wrong result fails the node's check. Who gets fast hardware first is in §4 |
+| `tools/archive-check`, `tools/block-space`, `tools/codec-check`, `tools/hash-margins`, `tools/launch-numbers`, `tools/node-costs`, `tools/research`, `tools/self-verify`, `tools/timestamp-sim`, `tools/wallet-latency` | Calculators and second readers of our formats, run by hand | Out of scope: no program that people run depends on their output |
+| `aegis/payments`, `aegis/trezor` | Aegis test bed, an early proof trial and notes on the Trezor protocol | Out of scope: none of it is in the app |
+| `docs`, `rfcs`, `lessons`, `benchmarks` | Text and measurements | Out of scope: no program runs from them. A misleading text is an ordinary finding |
 
 ### Critical Assets
 
@@ -24,12 +39,14 @@
 2. **Cryptographic & Merkle binding soundness:** Post-quantum, hash-only Layer 1 (zero elliptic curves, discrete-log assumptions, lattices, or trusted setups), canonical wire encodings, and strict domain separation across Merkle leaves, internal nodes, padding sentinels, sighashes, and `scheme_id` dispatch.
 3. **Consensus determinism & availability:** Identical consensus behavior across debug and `--release` builds, platform-independent decoding and arithmetic, and bounded CPU/memory verification work against DoS.
 4. **Verification-gate & governance integrity:** Integrity of CI gates (`G0` license audit, `G1` Spec-Lock, `G2` Lean 4 standard-axiom proofs and byte-for-byte vector parity, `G3` Rust debug + release tests), [`LEDGER.json`](../LEDGER.json) accounting, and GitHub Actions workflow/token isolation.
+5. **Keys and payments:** a wallet's seed, and a signer that signs only what its owner saw.
+6. **A node's view of the network:** it finds the chain with the most work, although others may want to hide it.
 
 ---
 
 ## 2. Entry Points & Untrusted Inputs
 
-### Consensus & Decoding Boundaries (`crates/core-types/`, future `crates/node/`)
+### Consensus & Decoding Boundaries (`crates/core-types/`, `crates/node/`)
 
 Treat every caller, network peer, block, and transaction payload as untrusted and adversarially crafted:
 
@@ -37,6 +54,14 @@ Treat every caller, network peer, block, and transaction payload as untrusted an
 - **Transactions, UTXOs & witnesses:** Input/output lists, atomic `Amount` (`u64`) values, coinbase/subsidy/fee claims, spend templates, `scheme_id` tags, `SLH-DSA` public keys and 7,856-byte signatures, and serialized byte slices.
 - **Merkle proofs & field elements:** Arbitrary `leaf_bytes`, `leaf_index`, untrusted prover-supplied `leaf_count` (must come from committed header/transaction data instead), sibling digests, and 32-bit Mersenne31 wire values.
 - **Expected input hazards:** Arbitrarily large lengths, zero-length/empty inputs, trailing bytes, non-canonical representations, out-of-range indices, integer overflow inputs, and malformed cryptographic encodings.
+
+### Programs people run
+
+- **Peers:** every byte on a peer-to-peer connection, and the addresses that peers pass on ([`p2p-wire.md`](./p2p-wire.md)).
+- **The local interface:** requests to the node's RPC server and to the pool, also from a web page in a browser on the same computer ([`node-rpc.md`](./node-rpc.md)).
+- **What a wallet reads:** signing requests, wallet and scan files, typed addresses and recovery text, and every answer of its node ([`wallet-format.md`](./wallet-format.md)).
+- **The pool:** shares from miners, and the log and jobs that a miner or auditor reads from a pool ([`mining-pool.md`](./mining-pool.md)).
+- **Files of a node** after a crash, a full disk or damage ([`running-a-node.md`](./running-a-node.md#2-stopping-and-restarting)), and the launch values it is started with.
 
 ### Public Fork PRs & Supply Chain (`.github/workflows/`, `scripts/`, `Cargo.toml`, `lean/*/lakefile.*`)
 
@@ -55,23 +80,11 @@ External contributors and autonomous agent swarms submit PRs from public forks:
 - **Mersenne31 boundary rule ([`mersenne31.rs`](../crates/core-types/src/mersenne31.rs)):** Internal field arithmetic helpers accept any `u32` and call `canonicalize` to prevent release-mode state corruption, **only** as internal arithmetic hygiene. Every wire, serialization, or consensus decoding boundary **must** call `from_canonical` (`a < P`) and reject `a >= P` so no field element has multiple valid encodings.
 - **Merkle `leaf_count` commitment boundary ([`merkle.rs`](../crates/core-types/src/merkle.rs)):** `verify_domain_merkle_proof` does **not** authenticate `leaf_count` — distinct counts sharing a tree depth (such as `5` and `8`) accept identical proofs. Every consensus caller **must** derive `leaf_count` from committed header or transaction data covered by PoW or signature, never from the prover.
 
-### Boundary 2: Prototype vs. Admitted Consensus Code (`ARCHITECTURE.md` §8)
+### Boundary 2: Prototype vs. Admitted Consensus Code
 
-Consensus code (anything in `crates/node/` or workspace dependencies deciding block/tx validity or heaviest-work chain selection) admits components strictly through one of two paths:
+[`ARCHITECTURE.md`](../ARCHITECTURE.md#consensus-admission-rule) §8 says how a rule or a cryptographic primitive is admitted to consensus. **No protocol rule is admitted today:** the list in [`consensus-registry.yaml`](../lean/consensus-registry.yaml) is empty. So all rule code in `crates/core-types` and `crates/node` is a prototype, whatever its proofs and tests show, and no public network may use it yet.
 
-- **(a) Protocol-specific consensus logic** (emission, coinbase maturity, fee accounting, Merkle binding, 256-bit ASERT DAA, `n_bits` expansion/canonicity and PoW comparison, `MTP-11`/locktime bounds, `B_max`, canonical header/tx encodings, sighash construction and domain tags, spend-template and `scheme_id` dispatch, UTXO state transition, fork choice) may be admitted **only when**:
-  1. A `*Spec.lean` statement is merged and spec-locked (`G1`).
-  2. Its proofs pass `G2` with standard axioms only.
-  3. Rust ↔ Lean differential vectors for it are checked in CI.
-  - **In-tree prototype & test-only boundaries today:**
-    - `merkle::verify_merkle_proof` and `merkle::test_mix_hash` in [`merkle.rs`](../crates/core-types/src/merkle.rs) are **abstract differential-vector-test helpers only** (non-cryptographic, no domain separation, no tree-depth validation) and **must never** be called from consensus code.
-    - `merkle::verify_domain_merkle_proof` has a locked Lean spec, proofs and CI differential vectors with a toy hash ([`lean/domain-merkle`](../lean/domain-merkle/DomainMerkle/DomainMerkleSpec.lean)) but remains a **prototype** until an admission PR registers it in [`consensus-registry.yaml`](../lean/consensus-registry.yaml).
-    - [`lib.rs`](../crates/core-types/src/lib.rs) `verify_value_conservation` remains a **Rust-only prototype**: it has no CI differential vectors and no admission under §8(a) (the full rule is planned for `SpendSpec`).
-- **(b) Standardized cryptographic primitives** (`SHA3-256`, `SLH-DSA-SHA2-128s` / `SLH-DSA-SHAKE-128s`, and any `RFC-002` second hash family) require:
-  1. Pinned, [`deny.toml`](../deny.toml)-compliant (`G0`) implementations.
-  2. Official known-answer tests in CI (NIST CAVP/ACVP or designer vectors).
-  3. CI differential testing on **both valid and malformed inputs** against an independent reference implementation (only this independent differential-testing requirement is waivable, strictly for a **newly standardized** primitive with only one implementation, requiring an external audit and maintainer `spec-lock-approved` sign-off; official KATs and `G0`/pinning are never waivable).
-  - Wrappers, mode/parameter selection, `scheme_id` dispatch, message encoding, and domain tags around primitives are protocol logic under **(a)**.
+Two helpers must never be called from consensus code, also after admission: `merkle::verify_merkle_proof` and `merkle::test_mix_hash` in [`merkle.rs`](../crates/core-types/src/merkle.rs) use a toy hash and exist for test vectors only.
 
 ### Boundary 3: Formal Specs vs. Proofs & Vector Parity
 
@@ -87,8 +100,7 @@ Consensus code (anything in `crates/node/` or workspace dependencies deciding bl
 
 ### Phase 0 Scope Limits
 
-- No live Mainnet or Testnet funds and no deployed node exist today. [`crates/node`](../crates/node/), [`crates/node-rpc`](../crates/node-rpc/), [`crates/devnet`](../crates/devnet/) and the wallet crates are prototypes for local tests. The RPC server accepts connections from the same computer only, and wallet files are not encrypted.
-- [`crates/pq-bench/`](../crates/pq-bench/) and [`crates/adversary-sim/`](../crates/adversary-sim/) are offline benchmarking and simulation tools, not consensus or network services.
+- No public network and no coin exists. The node, wallet and pool are prototypes for tests between machines that the tester controls.
 - Public PR review findings are publicly visible on GitHub.
 
 ---
@@ -97,33 +109,38 @@ Consensus code (anything in `crates/node/` or workspace dependencies deciding bl
 
 | ID | Adversary Capability | Threat & Target Component | Mitigations & Verification Anchor |
 | --- | --- | --- | --- |
-| **A1** | **Rented general-purpose compute** (cloud GPUs/FPGAs, off-peak hyperscaler capacity) | Cold-start or sustained 51% reorgs with zero sunk cost (`RFC-002`, `crates/adversary-sim/`, future `crates/node/`) | Nonce-first 144 B header (removes midstate shortcut), candidate single/dual-family hash PoW, cost-model evaluation (`a1_rental.rs`). |
-| **A2** | **Network partition (40–60% hashrate)** | Difficulty stalls, arithmetic overflow/inversion, or split divergence on rejoin (`RFC-001`, future `crates/node/`) | 256-bit integer fixed-point ASERT DAA with checked signed drift, `MTP-11` timestamps, `a2_partition.rs` simulation. |
+| **A1** | **Rented general-purpose compute** (cloud GPUs/FPGAs, off-peak hyperscaler capacity) | Cold-start or sustained 51% reorgs with zero sunk cost (`RFC-002`, `crates/adversary-sim/`, `crates/node/`) | Two-stage proof of work with `BLAKE3` inside `SHA3-256`, so that chips for other coins do not fit; nonce-first 144 B header; cost model in `a1_rental.rs`. |
+| **A2** | **Network partition (40–60% hashrate)** | Difficulty stalls, arithmetic overflow/inversion, or split divergence on rejoin (`RFC-001`, `crates/node/`) | 256-bit integer fixed-point ASERT DAA with checked signed drift, `MTP-11` timestamps, `a2_partition.rs` simulation. |
 | **A3** | **Constrained-link / high-latency network** | Structural miner centralization via high orphan rates or large witness propagation (`RFC-001`, `RFC-003`) | `T = 120 s` / `B_max = 2 MiB` baseline, bounded block/witness budgets, `a3_starlink.rs` relay simulation. |
 | **A4** | **Quantum & AI-assisted cryptanalysis** | Shor break of signatures, single-hash-family break, trusted-setup compromise (`CONSTITUTION.md` §2, `RFC-003`) | Zero elliptic curves/lattices/trusted setups; stateless hash-only signatures with dual-family `scheme_id` agility (`0x01` `SLH-DSA-SHA2-128s`, `0x02` `SLH-DSA-SHAKE-128s`). |
 | **A5** | **Consensus implementation & encoding bugs** | Panics/DoS, integer overflow, debug/release divergence, non-canonical encodings, Merkle forgery (`crates/core-types/`, `crates/node/`) | Release-checked arithmetic and canonical decoders (`from_canonical`), domain-separated depth-checked Merkle, Lean specs/proofs (`G2`), debug + release tests (`G3`). |
 | **A6** | **Verification-gate, Lean-soundness & CI supply-chain attacker** | `G0`–`G3` bypass, `*Spec.lean` weakening/vacuity, GitHub Actions script injection / `pull_request_target` abuse, malicious `build.rs`/proc-macro/`lakefile`, candidate-controlled policy scripts, PR prompt injection | `G1` locked-path enforcement and `G2` Lake discovery/`lake exe axioms` (fail-closed against malicious PRs only when the enforcing workflow and checker execute from a trusted base ref treating the candidate tree strictly as data), `cargo deny` (`G0`), read-only `pull_request` permissions, `scripts/generate_leaderboard.py --check`. |
 
+### Attackers of the programs people run
+
+A flaw here can cost one person coins or cut one node off, without breaking a consensus rule.
+
+| ID | Attacker | What must hold | Known limits today |
+| --- | --- | --- | --- |
+| **P1** | **Hostile peers,** with many addresses and perhaps some hashrate. They hide the chain from a node, use up its memory, disk, processor or bandwidth, or send damaged copies of good blocks | No peer can make a block valid or invalid. Every cost has a limit for the peer and for the whole node, not only for each message. A damaged copy never blocks the good one. A node looks for blocks that its peers hide ([`p2p-wire.md`](./p2p-wire.md) §§8, 10, 11) | Peers that hold each block back for less than about 2 minutes are not noticed. If every seed is hostile, only warnings are left |
+| **P2** | **Someone on the network path,** who reads, delays, blocks or changes traffic, or pretends to be any peer or seed | Validity never depends on who sent the data | The first testnet uses plain TCP without authentication. Encryption and authenticated seeds for Mainnet are undecided (OPEN-1, OPEN-11) |
+| **P3** | **Another program or user on the same computer,** or a web page in its browser | The interface listens on this computer only and refuses requests from web pages. No method reveals a key or spends a coin | There is no password. Any local program can call it, or answer in its place while the node is off |
+| **P4** | **A lying node or a false signing request** that tries to change who is paid or how much, or to hide the fee | The signer trusts nothing in the request. It works out change and fee itself, shows every payment and refuses another network. A false input amount makes the signature invalid ([`wallet-format.md`](./wallet-format.md) §4) | The wallet believes its node about balances and about which payments arrived, so a payee who controls the node can get an owner to pay twice (§7 there) |
+| **P5** | **A thief of the wallet file or the seed** | The seed never leaves the wallet's own commands and file, and the signer contains no network code | The file is not encrypted, because test coins have no value. Mainnet wallets need encryption |
+| **P6** | **A dishonest pool operator, or a dishonest miner in a pool** | The pool never holds a coin. The log and its audit show missing or false payments ([`mining-pool.md`](./mining-pool.md) §§1, 7) | A miner without a node has to trust the operator. No program shows that miners are given different logs. A miner can throw away the blocks it finds (§8 there) |
+| **P7** | **Someone who changes a dependency, a compiler or a release** | Pinned dependencies and licences (`G0`). Anyone can rebuild a release and get the same bytes ([`reproducible-builds.md`](./reproducible-builds.md)) | No node or wallet release exists. CI compares builds of `pqr-wallet` and the Aegis APK, but not yet of `pqr-node` |
+| **P8** | **Someone who gives a node false launch values,** to start it on another chain | The node derives the first block itself and refuses any ID but the expected one | The node does not check the Bitcoin and drand values. That takes [`launch.py`](../tools/genesis-beacon/LAUNCH.md) and several independent sources |
+
 ### Named threat: one farm gets the first chips (exclusive first-batch chip capture)
 
-**What happens.** The first dedicated chips for `pow_hash` (`BLAKE3` of the header inside `0x07`-tagged `SHA3-256`) go to a single operator, because it designed them privately or bought the whole first batch. Everyone else still mines on GPUs and FPGAs. If the operator's hashrate exceeds everyone else's combined, it finds most blocks, collects most of the new coins, and can censor or reorganise the chain until enough competing hashrate arrives.
-
-**Why A1 does not cover it.** A1 is rented, general-purpose hardware with no sunk cost, used for hours. This operator owns single-purpose hardware and can hold its lead for months. Its sunk cost is a reason not to destroy the coin's value. It is no protection against concentrated issuance or censorship.
+**What happens.** The first dedicated chips for our `pow_hash` go to a single operator, because it designed them privately or bought the whole first batch. Everyone else still mines on GPUs and FPGAs. If the operator's hashrate exceeds everyone else's combined, it can find most blocks, collect most of the new coins, and censor or reorganise the chain until enough competing hashrate arrives. Unlike the renter of A1, it owns its hardware and can keep its lead for months.
 
 **Why it is plausible.**
 
-- With the current inputs of [`a1_rental.rs`](../crates/adversary-sim/src/a1_rental.rs), a dedicated chip does about 315 times the hashes per watt of an RTX 4090 GPU and about 56 times those of a tuned FPGA miner `[estimate]`. Published FPGA figures range widely and give a lead of roughly 30 to 180 times over an FPGA `[estimate]`. None of these rates is measured on our proof of work yet: the GPU row has no source, and the chip and FPGA rows are derived from miners for other coins. Measuring the GPU rate is part of #95. An operator with `M` times the hashrate of all other miners finds about `M / (M + 1)` of the blocks if it mines honestly `[computed]`. Once `M > 1` it can ignore rival blocks and take all of them.
-- The proof-of-work rule is public, so chip design can start as soon as the rule is final. It need not wait for the launch.
-- Tari is a recent parallel. Its mainnet [went live on 6 May 2025](https://github.com/tari-project/universe/blob/main/CHANGELOG.md), and one maker [announced the first dedicated chip](https://www.goldshell.com/goldshell-to-launch-the-first-asic-miner-for-tari-xtm) for its SHA3-based mining lane in September 2025. That machine cannot mine PQR, whose proof of work has a BLAKE3 step. The example shows how soon chips can follow a launch. It does not show that one farm captured them.
+- With the current inputs of [`a1_rental.rs`](../crates/adversary-sim/src/a1_rental.rs), a dedicated chip does about 315 times the hashes per watt of an RTX 4090 GPU and about 56 times those of a tuned FPGA miner `[estimate]`. None of these rates is measured on our proof of work yet (#95). An operator with `M` times the hashrate of all other miners finds about `M / (M + 1)` of the blocks if it mines honestly `[computed]`. Once `M > 1` it can ignore rival blocks and take all of them.
+- The rule is public, so chip design can start as soon as it is final. Tari's mainnet [went live on 6 May 2025](https://github.com/tari-project/universe/blob/main/CHANGELOG.md), and one maker [announced a dedicated chip](https://www.goldshell.com/goldshell-to-launch-the-first-asic-miner-for-tari-xtm) for its SHA3-based lane that September.
 
-**What limits it, and what does not.**
-
-| Measure | Effect on this threat |
-| --- | --- |
-| ASERT difficulty (`T = 120 s`, half-life 172,800 s) | Keeps total issuance near schedule: when an operator with `M` times everyone else's hashrate joins and stays, about `1,440 · log2(M + 1)` blocks are brought forward in total `[computed]`. It does not change the operator's share of blocks. |
-| Conservative `GENESIS_NBITS` (`F_safety ≥ 10`) | Limits early blocks at launch. No effect on share. |
-| `BLAKE3` step in the proof of work | Stops chips built for plain SHA3-256 coins from mining PQR. It does not stop a chip built for PQR. |
-| Open RTL, FPGA and GPU kernels before launch (#95) | The main mitigation, not yet built. It lowers the design cost for a second supplier and narrows the gap between private and public miners. It does not give anyone foundry capacity or an equal place in the queue. |
+**What limits it.** The main mitigation is open chip, FPGA and GPU designs before launch (#95). They lower the cost for a second supplier, but give nobody foundry capacity or a place in the queue. The `BLAKE3` step keeps out chips built for plain SHA3-256 coins, not chips built for ours. The difficulty rule and a hard first difficulty keep issuance near schedule and do not change anyone's share.
 
 **Residual risk.** Consensus cannot prevent this or reliably detect it, because an operator can spread its blocks over many `miner_tag` values and addresses. How many coins are exposed depends on how long the lead lasts and on the emission schedule (#126).
 
@@ -131,13 +148,19 @@ Consensus code (anything in `crates/node/` or workspace dependencies deciding bl
 
 ## 5. High-Priority Review Areas (What to Flag)
 
-### `crates/core-types/` and future `crates/node/`
+### `crates/core-types/` and `crates/node/`
 
 - **Panics & DoS on untrusted bytes:** Any `unwrap()`, `expect()`, unchecked indexing (`slice[i]`), panicking `split_at`, unbounded allocations (`Vec::with_capacity` from wire lengths), unbounded recursion/loops, or un-metered signature/Merkle verification work.
 - **Arithmetic & debug/release divergence:** Unchecked `+`, `-`, `*`, `/` on supply/fees/weights/heights/targets, shift counts `>= bitwidth`, truncating or sign-changing `as` casts, `debug_assert!`-only invariant enforcement, or nondeterminism (floats, `HashMap`/`HashSet` iteration order, platform-dependent `usize` serialization).
 - **Non-canonical encodings & malleability:** Calling `mersenne31::canonicalize` instead of `from_canonical` at decoding boundaries, failing to enforce `compress(expand(n_bits)) == n_bits`, accepting non-minimal varints, or ignoring trailing bytes in decoders.
-- **Merkle, sighash & domain-separation flaws:** Missing `0x00` leaf / `0x01` node / `0x02` padding sentinel separation, last-leaf duplication (CVE-2012-2459), **accepting `leaf_count` from the prover instead of committed header/transaction data** (counts sharing a depth such as `5` and `8` accept identical proofs), missing proof-length check (`proof.len() == expected_merkle_depth(leaf_count)` derived from that committed count), missing `genesis_hash` replay protection or `scheme_id` binding in sighashes, or calling `verify_merkle_proof` / `test_mix_hash` from consensus paths.
+- **Merkle, sighash & domain-separation flaws:** Missing `0x00` leaf / `0x01` node / `0x02` padding sentinel separation, last-leaf duplication (CVE-2012-2459), accepting `leaf_count` from the prover (Boundary 1), missing proof-length check (`proof.len() == expected_merkle_depth(leaf_count)`), missing `genesis_hash` replay protection or `scheme_id` binding in sighashes, or calling `verify_merkle_proof` / `test_mix_hash` from consensus paths.
 - **Consensus admission & constitutional violations:** Importing unverified consensus logic into `crates/node/` without satisfying [`ARCHITECTURE.md`](../ARCHITECTURE.md) §8, introducing elliptic-curve/lattice/trusted-setup primitives on L1, or secret-dependent branching/timing in signing/key-handling code.
+
+### Node network, wallet and pool
+
+- **Limits that count one item but not the total:** repeated or slow messages, many connections, or a shared limit that hostile peers use up so that honest ones wait.
+- **State that one bad message spoils:** a good block, transaction or address that is refused later because a damaged copy came first.
+- **Crashes and full disks:** a write that stops halfway and leaves a store that accepts a wrong chain, or a signer that forgets what it signed.
 
 ### `.github/workflows/` and `scripts/`
 
@@ -157,13 +180,7 @@ Consensus code (anything in `crates/node/` or workspace dependencies deciding bl
 
 ## 6. Historical Vulnerability Classes (Regression Checklist)
 
-All documented historical breaks from [`ARCHITECTURE.md`](../ARCHITECTURE.md) §7 must remain regression-protected:
-
-1. **Merkle second-preimage & odd-tree last-leaf forgery (`#46`):** Require `0x00` leaf / `0x01` node / `0x02` sentinel padding tags, proof length strictly equal to `expected_merkle_depth(leaf_count)` **derived from a committed `leaf_count` (never prover-supplied)** (with single-leaf depth `0`), and never duplicate the last leaf (CVE-2012-2459).
-2. **Debug-only consensus bounds (`#46`):** `mersenne31.rs` previously relied on 7 `debug_assert!` sites that vanished in release builds; every consensus check must execute in `--release` (`G3`).
-3. **PoW midstate shortcut & non-canonical `n_bits` (`#43`):** Keep the nonce in the first 32 bytes of the 144 B header (inside SHA3-256's 136 B rate block) and enforce `compress(expand(n_bits)) == n_bits`.
-4. **DAA `u128` overflow causing monotonicity inversion (`#41`):** Perform ASERT target arithmetic in full 256-bit precision with checked signed drift.
-5. **Rich spend-template exploits (`#50`):** HTLC/richer script drafts exhibited fee-siphoning, supply-minting, sighash, and timelock breaks; keep Testnet v0 restricted to the single P2PKH-equivalent spend template until richer templates are formally specified.
+[`ARCHITECTURE.md`](../ARCHITECTURE.md) §7 lists the flaws that were found, who found them and what fixed them. Tests must keep each one fixed: Merkle forgery and duplicated last leaves (#46), checks that vanish in release builds (#46), proof-of-work shortcuts and non-canonical `n_bits` (#43), overflow in the difficulty rule (#41), and unspecified spend templates (#50). [`lessons/entries/`](../lessons/entries/) holds the mistakes that reviews and CI found since.
 
 ---
 
@@ -175,3 +192,13 @@ Do **not** clutter PRs with findings in these categories unless they introduce a
 - Non-consensus modeling simplifications inside [`crates/adversary-sim/`](../crates/adversary-sim/) or offline timing/allocation helpers in [`crates/pq-bench/`](../crates/pq-bench/) (unless they introduce `unsafe`, supply-chain risks, or are imported into consensus code).
 - `merkle::test_mix_hash` and `merkle::verify_merkle_proof` being non-cryptographic or undomained **when strictly confined to Lean ↔ Rust differential vector tests** (flag immediately as high/critical if ever called by consensus or node validation code).
 - Generic prose-only hardening advice on [`rfcs/`](../rfcs/) without a concrete attack vector, failure input, or spec contradiction (see [`REVIEW.md`](../REVIEW.md) §2.5 and [`SECURITY.md`](../SECURITY.md)).
+
+---
+
+## 8. Keeping This Page Current
+
+1. **A new program needs a row** in the table of §1, or CI fails.
+2. **When a review finds a kind of attack that this page or the Aegis model does not cover,** the pull request that fixes it adds the attack here or there.
+3. **Someone rereads both models in full** before the public testnet, before the rule freeze and before each Aegis release. At least one other reviewer attacks the code first, without having read them, and compares afterwards ([`REVIEW.md`](../REVIEW.md) §4).
+
+Keep it short, and link to a specification instead of repeating it. Do not describe an unfixed flaw here that [`SECURITY.md`](../SECURITY.md#where-to-report) asks to report privately.

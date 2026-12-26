@@ -3536,6 +3536,105 @@ def check_discovery_manifests(files_root: Path) -> list[LintFinding]:
     return findings
 
 
+THREAT_MODEL_PATH = "docs/threat-model.md"
+THREAT_MODEL_HEADING = "### Every program, and where it is covered"
+# Each directory inside these needs a row of its own. Every other top-level directory needs one row.
+THREAT_MODEL_SPLIT_DIRS = ("aegis", "crates", "hardware", "tools")
+THREAT_MODEL_IGNORED_DIRS = frozenset({"__pycache__", "node_modules", "target"})
+THREAT_MODEL_STATUS_RE = re.compile(r"^(?:Covered|Out of scope): \S")
+
+
+def _threat_model_dirs(root_resolved: Path) -> list[str]:
+    """Directories that need a row in the threat model.
+
+    Hidden directories hold tool settings and need none, except `.github`, whose workflows run
+    code. A directory without any file is ignored: git does not track it, so it is only left over
+    from another branch.
+    """
+
+    def children(rel: str) -> list[str]:
+        found = []
+        for name in sorted(os.listdir(root_resolved / rel)):
+            path = root_resolved / rel / name
+            if name in THREAT_MODEL_IGNORED_DIRS or (name.startswith(".") and name != ".github"):
+                continue
+            if path.is_dir() and not path.is_symlink() and holds_a_file(path):
+                found.append(f"{rel}/{name}" if rel else name)
+        return found
+
+    def holds_a_file(path: Path) -> bool:
+        for _, dirnames, filenames in os.walk(path):
+            if filenames:
+                return True
+            dirnames[:] = [d for d in dirnames if d not in THREAT_MODEL_IGNORED_DIRS]
+        return False
+
+    needed: list[str] = []
+    for top in children(""):
+        needed.extend(children(top) if top in THREAT_MODEL_SPLIT_DIRS else [top])
+    return needed
+
+
+def check_threat_model(files_root: Path) -> list[LintFinding]:
+    """Every program has a row in the threat model, and every row names a directory that exists.
+
+    This shows that a program is listed, not that what the page says about it is right.
+    """
+    root_resolved = files_root.resolve()
+    doc = root_resolved / THREAT_MODEL_PATH
+
+    def finding(line: int, message: str) -> LintFinding:
+        return LintFinding("THREATS", THREAT_MODEL_PATH, line, message)
+
+    text, read_finding = _read_contained_regular_text(root_resolved, doc, "THREATS")
+    if read_finding is not None:
+        return [read_finding]
+    if text is None:
+        return [finding(0, "Missing required threat model.")]
+    lines = text.split("\n")
+    if lines.count(THREAT_MODEL_HEADING) != 1:
+        return [finding(0, f"Expected the heading '{THREAT_MODEL_HEADING}' exactly once.")]
+
+    findings = _validate_markdown_links(root_resolved, doc, "THREATS", preloaded_text=text)
+    needed = _threat_model_dirs(root_resolved)
+    listed: dict[str, int] = {}
+    start = lines.index(THREAT_MODEL_HEADING) + 1
+    rows = 0
+    for number, line in enumerate(lines[start:], start + 1):
+        if line.startswith("#"):
+            break
+        if not line.startswith("|"):
+            continue
+        rows += 1
+        if rows <= 2:  # The table's head and the line under it.
+            continue
+        cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+        paths = re.findall(r"`([^`]+)`", cells[0])
+        if len(cells) != 3 or not paths:
+            findings.append(finding(number, "A row needs three cells, with directories in backticks in the first."))
+            continue
+        if not THREAT_MODEL_STATUS_RE.match(cells[2]):
+            findings.append(
+                finding(number, "The last cell must say 'Covered: <where>' or 'Out of scope: <why>'.")
+            )
+        for path in paths:
+            if path in listed:
+                findings.append(finding(number, f"'{path}' is already listed in line {listed[path]}."))
+            elif path not in needed:
+                findings.append(finding(number, f"'{path}' is not a directory that needs a row. Remove it."))
+            listed.setdefault(path, number)
+    for path in needed:
+        if path not in listed:
+            findings.append(
+                finding(
+                    0,
+                    f"'{path}' has no row under '{THREAT_MODEL_HEADING}'. Say who might attack it and "
+                    "where that is covered, or why it is out of scope.",
+                )
+            )
+    return findings
+
+
 def run_lints(
     files_root: Path,
     skip_leaderboard: bool = False,
@@ -3548,6 +3647,7 @@ def run_lints(
     findings.extend(check_leaderboard_parity(files_root, code_root=code_root, skip_leaderboard=skip_leaderboard))
     findings.extend(check_lessons_register(files_root, code_root=code_root))
     findings.extend(check_discovery_manifests(files_root))
+    findings.extend(check_threat_model(files_root))
     return findings
 
 
@@ -3638,6 +3738,7 @@ def main(argv: list[str] | None = None) -> int:
         ),
         ("L011 (LESSONS.md, entries schema & lessons-kept)", check_lessons_register(files_root, code_root=CODE_ROOT)),
         ("DISCOVERY (Honest discovery manifests & cross-file parity)", check_discovery_manifests(files_root)),
+        ("THREATS (every program is in docs/threat-model.md)", check_threat_model(files_root)),
     ]
 
     all_findings: list[LintFinding] = []

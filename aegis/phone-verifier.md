@@ -365,6 +365,8 @@ The addresses in a report still link the owner's coins, and a P2TR address conta
 
 ### 8.1 Attackers considered
 
+This is the only current threat model of Aegis. The [promises](promises.md) say what must hold against these attackers, and which promises are broken today. Layer 1 and the repository have [a model of their own](../docs/threat-model.md).
+
 | Attacker | In scope? |
 | --- | --- |
 | Malware with full control of the computer, including the wallet app and the USB link | Yes. The main case. |
@@ -379,6 +381,9 @@ The addresses in a report still link the owner's coins, and a P2TR address conta
 | Someone who can derive private keys from public keys | No. The app shows which keys are exposed and helps the owner reduce that (§4.6). It makes no claim to stop such an attacker. |
 | An owner who decides to bypass the phone, or who plugs the Trezor into a computer | No. The signer can be fed directly (§3.1, §3.4). |
 | Theft of the seed backup | No. The backup check (§4.5) shows that a backup works, not that it is secret. |
+| A chain source that lies or does not answer | Yes. It can make Aegis wait or refuse, but must not get a payment approved (promise 8). |
+| An older copy of the app's own files, or a save that fails | Yes (promise 7). Restoring the whole phone to an earlier state is not detected. |
+| A false or altered copy of the app | Partly. Anyone can rebuild the published APK and compare it (promise 11). Aegis cannot protect an owner who installs another app that looks like it. |
 
 ### 8.2 Claims, against a fully compromised computer
 
