@@ -75,13 +75,13 @@ Consensus code (anything in `crates/node/` or workspace dependencies deciding bl
 
 ### Boundary 3: Formal Specs vs. Proofs & Vector Parity
 
-- `*Spec.lean` files are G1-locked; proofs belong in `*Proofs.lean` or [`lean/CoreLemmas/`](../lean/CoreLemmas/).
+- `*Spec.lean` files and everything of ours they import are G1-locked; proofs belong in `*Proofs.lean` or [`lean/CoreLemmas/`](../lean/CoreLemmas/).
 - All non-exempt Lake packages under [`lean/`](../lean/) must build with **zero `sorry` / `sorryAx`**, **zero custom `axiom` declarations**, and transitive axioms strictly within `{propext, Classical.choice, Quot.sound}` verified by `lake exe axioms` (`G2`).
 - Rust implementations must remain semantically faithful to the Lean models they mirror and match CI-checked [`vectors/verified_vectors.json`](../vectors/verified_vectors.json), [`vectors/emission_vectors.json`](../vectors/emission_vectors.json) and [`vectors/mersenne31_vectors.json`](../vectors/mersenne31_vectors.json) byte-for-byte.
 
 ### Boundary 4: Untrusted PRs vs. Governance & CI
 
-- **G1-locked files:** [`CONSTITUTION.md`](../CONSTITUTION.md), [`deny.toml`](../deny.toml), [`LEDGER.json`](../LEDGER.json), [`INCENTIVES.md`](../INCENTIVES.md), `.github/workflows/*`, `lean/monetary-invariants/MonetaryInvariants/*Spec.lean`, and `lean/mersenne31/Mersenne31/*Spec.lean` may not be modified without maintainer `spec-lock-approved` authorization.
+- **G1-locked files:** [`CONSTITUTION.md`](../CONSTITUTION.md), [`deny.toml`](../deny.toml), [`LEDGER.json`](../LEDGER.json), [`INCENTIVES.md`](../INCENTIVES.md), `.github/workflows/*`, the consensus registry and specification manifest, every Lean package's `*Spec.lean`, `Axioms.lean` and Lake configuration, and the scripts G2 judges them with (full list: `G1_GLOBS` in [`scripts/check_review_passes.py`](../scripts/check_review_passes.py)) may not be modified without maintainer `spec-lock-approved` authorization.
 - **Trusted-ref enforcement boundary:** Required lock, policy, and Spec-Lock gates are **only** fail-closed against malicious PRs when the enforcing workflow and checker execute from a **trusted base ref** (treating the candidate PR commit/tree strictly as data) and never execute candidate-controlled policy scripts.
 - **Zero secrets:** No API keys, private keys, seed phrases, RPC tokens, or credentials may be committed to the repository.
 
@@ -112,7 +112,8 @@ Consensus code (anything in `crates/node/` or workspace dependencies deciding bl
 
 **Why it is plausible.**
 
-- With the current inputs of [`a1_rental.rs`](../crates/adversary-sim/src/a1_rental.rs), a dedicated chip does about 315 times the hashes per watt of an RTX 4090 GPU and about 28 times those of an FPGA `[estimate]`. None of these rates is measured on our proof of work yet: the GPU and FPGA rows have no source, and the chip row is derived from miners for other coins. Measuring the GPU rate is part of #95. An operator with `M` times the hashrate of all other miners finds about `M / (M + 1)` of the blocks if it mines honestly `[computed]`. Once `M > 1` it can ignore rival blocks and take all of them.
+- With the current inputs of [`a1_rental.rs`](../crates/adversary-sim/src/a1_rental.rs), a dedicated chip does about 315 times the hashes per watt of an RTX 4090 GPU and about 56 times those of a tuned FPGA miner `[estimate]`. Published FPGA figures range widely and give a lead of roughly 30 to 180 times over an FPGA `[estimate]`. None of these rates is measured on our proof of work yet: the GPU row has no source, and the chip and FPGA rows are derived from miners for other coins. Measuring the GPU rate is part of #95. An operator with `M` times the hashrate of all other miners finds about `M / (M + 1)` of the blocks if it mines honestly `[computed]`. Once `M > 1` it can ignore rival blocks and take all of them.
+- The proof-of-work rule is public, so chip design can start as soon as the rule is final. It need not wait for the launch.
 - Tari is a recent parallel. Its mainnet [went live on 6 May 2025](https://github.com/tari-project/universe/blob/main/CHANGELOG.md), and one maker [announced the first dedicated chip](https://www.goldshell.com/goldshell-to-launch-the-first-asic-miner-for-tari-xtm) for its SHA3-based mining lane in September 2025. That machine cannot mine PQR, whose proof of work has a BLAKE3 step. The example shows how soon chips can follow a launch. It does not show that one farm captured them.
 
 **What limits it, and what does not.**

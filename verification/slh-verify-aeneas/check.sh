@@ -24,6 +24,8 @@ echo "=== Translating slh-verify ==="
   cd "$here/../../crates/slh-verify"
   CARGO_TARGET_DIR="$tmp/target" charon cargo --preset=aeneas \
     --start-from slh_verify::verify \
+    --start-from slh_verify::hashes::verify_sha2_128s \
+    --start-from slh_verify::hashes::verify_shake_128s \
     --dest-file "$tmp/generated.llbc" -- --locked
 )
 aeneas -backend lean "$tmp/generated.llbc" -dest "$tmp/out"
@@ -43,3 +45,10 @@ export MATHLIB_NO_CACHE_ON_UPDATE=1
 export CI=true
 lake build --no-cache
 lake exe axioms
+
+echo "=== Checking every module with the kernel ==="
+# lake build accepts a theorem that was added without the kernel's check. leanchecker does not. It
+# fails on more than one module at a time.
+for file in SlhVerifyAeneas/*.lean; do
+  lake env leanchecker "SlhVerifyAeneas.$(basename "$file" .lean)"
+done

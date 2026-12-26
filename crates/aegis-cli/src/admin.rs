@@ -170,6 +170,16 @@ fn account_covering_window(
     Ok(acct)
 }
 
+/// §4.2: whether a new payee script is the owner's own. A context with explicit
+/// `keys` has no xpub, so there only the listed keys within `account` are known.
+fn is_own_script(loaded: &LoadedContext, account: &Account, script: &[u8]) -> bool {
+    rules::locate(account, script).is_some()
+        || loaded
+            .enrollment
+            .as_ref()
+            .is_some_and(|e| e.owns(script, account.highest_used))
+}
+
 /// Build an [`Account`] covering `0..bound(H, win)` on `chain` alone (with the
 /// opposite chain omitted from the check) for checking whether widening `chain`
 /// collides with an already-enrolled payee.
@@ -458,7 +468,7 @@ pub(crate) fn run_add_payee(args: &[String]) -> Result<RunOutput, CliError> {
             &chain_res.warning,
         );
     }
-    if rules::locate(&check_acct, &script).is_some() {
+    if is_own_script(&loaded, &check_acct, &script) {
         return map_state_error(state::Error::OwnScript, as_json, &chain_res.warning);
     }
     if st.payees.iter().any(|e| e.name == name) {
@@ -606,7 +616,7 @@ pub(crate) fn run_add_payee_address(args: &[String]) -> Result<RunOutput, CliErr
             &chain_res.warning,
         );
     }
-    if rules::locate(&check_acct, &script).is_some() {
+    if is_own_script(&loaded, &check_acct, &script) {
         return map_state_error(state::Error::OwnScript, as_json, &chain_res.warning);
     }
     if st

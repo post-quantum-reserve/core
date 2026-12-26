@@ -7,7 +7,7 @@ use crate::chain::BlockLink;
 use crate::error::StoreError;
 use core_types::chainwork::ChainWork;
 use core_types::Hash32;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 /// Names one transaction output.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -20,7 +20,8 @@ pub struct OutPoint {
 /// chose to store for an unspent output.
 pub type CoinChanges = BTreeMap<OutPoint, Option<Vec<u8>>>;
 
-/// An archived block.
+/// An archived block. Blocks are numbered from 0 in archive order, which puts parents before
+/// children.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BlockEntry {
     pub id: Hash32,
@@ -30,20 +31,12 @@ pub struct BlockEntry {
     /// Work of the chain that ends in this block.
     pub work: ChainWork,
     pub at: Position,
+    /// The parent's number, or its own for genesis.
+    pub parent_number: u64,
+    pub height: u64,
 }
 
 impl BlockEntry {
-    pub fn new(link: BlockLink, work: ChainWork, at: Position) -> BlockEntry {
-        BlockEntry {
-            id: link.id,
-            parent: link.parent,
-            timestamp: link.timestamp,
-            n_bits: link.n_bits,
-            work,
-            at,
-        }
-    }
-
     pub fn link(&self) -> BlockLink {
         BlockLink {
             id: self.id,
@@ -69,7 +62,12 @@ pub struct IndexState {
 #[derive(Debug, Clone, Copy)]
 pub struct IndexChange<'a> {
     pub state: IndexState,
+    /// Their numbers follow those of the blocks that the index knows.
     pub new_blocks: &'a [BlockEntry],
+    /// How many blocks of the old active chain stay, from genesis on.
+    pub shared: u64,
+    /// The numbers of the blocks that follow these in the new active chain.
+    pub connected: &'a [u64],
     pub coins: &'a CoinChanges,
     /// By block position: the coin changes that take a newly active block back, or `None` for a
     /// block that is no longer active.
@@ -81,6 +79,8 @@ pub struct IndexChange<'a> {
 pub struct IndexContents {
     pub state: Option<IndexState>,
     pub blocks: Vec<BlockEntry>,
+    /// Block numbers by height.
+    pub active: Vec<u64>,
     pub coins: BTreeMap<OutPoint, Vec<u8>>,
     pub undo: BTreeMap<Position, CoinChanges>,
 }
@@ -89,8 +89,14 @@ pub struct IndexContents {
 pub trait UtxoIndex {
     /// The state of the last commit, or `None` for a new index.
     fn state(&self) -> Result<Option<IndexState>, StoreError>;
-    /// All known blocks, in archive order.
-    fn blocks(&self) -> Result<Vec<BlockEntry>, StoreError>;
+    /// Up to `count` known blocks from number `from` on. There are fewer only at the end.
+    fn blocks(&self, from: u64, count: usize) -> Result<Vec<BlockEntry>, StoreError>;
+    /// The block with this number.
+    fn block(&self, number: u64) -> Result<Option<BlockEntry>, StoreError>;
+    /// The number of the block with this ID.
+    fn number(&self, id: &Hash32) -> Result<Option<u64>, StoreError>;
+    /// The number of the active block at `height`.
+    fn active(&self, height: u64) -> Result<Option<u64>, StoreError>;
     fn coin(&self, outpoint: &OutPoint) -> Result<Option<Vec<u8>>, StoreError>;
     /// The changes that take back the active block at `at`.
     fn undo(&self, at: Position) -> Result<Option<CoinChanges>, StoreError>;
@@ -107,8 +113,15 @@ pub trait UtxoIndex {
 pub struct MemoryIndex {
     state: Option<IndexState>,
     blocks: Vec<BlockEntry>,
+    numbers: HashMap<Hash32, u64>,
+    active: Vec<u64>,
     coins: BTreeMap<OutPoint, Vec<u8>>,
     undo: BTreeMap<Position, CoinChanges>,
+}
+
+/// The item at `place`, which is not there if it is beyond what memory can hold.
+fn item<T: Clone>(items: &[T], place: u64) -> Option<T> {
+    items.get(usize::try_from(place).ok()?).cloned()
 }
 
 impl UtxoIndex for MemoryIndex {
@@ -116,8 +129,21 @@ impl UtxoIndex for MemoryIndex {
         Ok(self.state)
     }
 
-    fn blocks(&self) -> Result<Vec<BlockEntry>, StoreError> {
-        Ok(self.blocks.clone())
+    fn blocks(&self, from: u64, count: usize) -> Result<Vec<BlockEntry>, StoreError> {
+        let from = usize::try_from(from).unwrap_or(usize::MAX);
+        Ok(self.blocks.iter().skip(from).take(count).cloned().collect())
+    }
+
+    fn block(&self, number: u64) -> Result<Option<BlockEntry>, StoreError> {
+        Ok(item(&self.blocks, number))
+    }
+
+    fn number(&self, id: &Hash32) -> Result<Option<u64>, StoreError> {
+        Ok(self.numbers.get(id).copied())
+    }
+
+    fn active(&self, height: u64) -> Result<Option<u64>, StoreError> {
+        Ok(item(&self.active, height))
     }
 
     fn coin(&self, outpoint: &OutPoint) -> Result<Option<Vec<u8>>, StoreError> {
@@ -130,7 +156,12 @@ impl UtxoIndex for MemoryIndex {
 
     fn commit(&mut self, change: IndexChange<'_>) -> Result<(), StoreError> {
         self.state = Some(change.state);
-        self.blocks.extend_from_slice(change.new_blocks);
+        for block in change.new_blocks {
+            self.numbers.insert(block.id, self.blocks.len() as u64);
+            self.blocks.push(block.clone());
+        }
+        self.active.truncate(change.shared as usize);
+        self.active.extend_from_slice(change.connected);
         for (outpoint, coin) in change.coins {
             match coin {
                 Some(coin) => self.coins.insert(*outpoint, coin.clone()),
@@ -150,6 +181,7 @@ impl UtxoIndex for MemoryIndex {
         Ok(IndexContents {
             state: self.state,
             blocks: self.blocks.clone(),
+            active: self.active.clone(),
             coins: self.coins.clone(),
             undo: self.undo.clone(),
         })

@@ -769,16 +769,20 @@ pub fn ledger_backup(b: &[u8]) -> R<Option<BackupRecord>> {
 
 /// The ledger's list of addresses whose public key is known to be public
 /// (§4.6), oldest first. A ledger written before the list existed has no such
-/// field and reads as empty; the next sync fills it again.
+/// field and reads as empty; the next sync fills it again. The same goes for
+/// the older field `public_keys`, which is ignored and no longer written: a
+/// server could fill it with addresses that were never spent from, which took
+/// them out of use for good, and nothing in it tells the false ones from the
+/// true ones.
 pub fn ledger_public_keys(b: &[u8]) -> R<Vec<Bytes>> {
     let v: Value = serde_json::from_slice(b).map_err(|e| format!("ledger: {e}"))?;
     let o = obj(&v, "ledger")?;
-    if !o.contains_key("public_keys") {
+    if !o.contains_key("proven_keys") {
         return Ok(Vec::new());
     }
-    let keys = scripts_of(o, "public_keys")?;
+    let keys = scripts_of(o, "proven_keys")?;
     if keys.iter().collect::<std::collections::BTreeSet<_>>().len() != keys.len() {
-        return Err("duplicate public_keys script".into());
+        return Err("duplicate proven_keys script".into());
     }
     Ok(keys)
 }
@@ -808,6 +812,19 @@ pub fn ledger_signed_nonces(b: &[u8]) -> R<Vec<SignedNonce>> {
     Ok(list)
 }
 
+/// The latest time a chain snapshot proved to this phone (§3.1). A ledger
+/// written before it was kept has no such field and reads as 0; the next sync
+/// fills it.
+pub fn ledger_latest_seen(b: &[u8]) -> R<u64> {
+    let v: Value = serde_json::from_slice(b).map_err(|e| format!("ledger: {e}"))?;
+    let o = obj(&v, "ledger")?;
+    if !o.contains_key("latest_seen") {
+        return Ok(0);
+    }
+    u64_of(o, "latest_seen")
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn ledger_encode(
     approvals: &[ApprovalRecord],
     spent: &[Txid],
@@ -816,6 +833,7 @@ pub fn ledger_encode(
     backup: Option<&BackupRecord>,
     public_keys: &[Bytes],
     signed_nonces: &[SignedNonce],
+    latest_seen: u64,
 ) -> Vec<u8> {
     json!({
         "v": LEDGER_VERSION,
@@ -827,8 +845,9 @@ pub fn ledger_encode(
         "given_out": given_out.iter().map(|s| hex(s)).collect::<Vec<_>>(),
         "extras": extras.iter().map(extra_json).collect::<Vec<_>>(),
         "backup": backup.map(backup_json),
-        "public_keys": public_keys.iter().map(|s| hex(s)).collect::<Vec<_>>(),
+        "proven_keys": public_keys.iter().map(|s| hex(s)).collect::<Vec<_>>(),
         "signed_nonces": signed_nonces.iter().map(|n| hex(&[n.nonce, n.digest].concat())).collect::<Vec<_>>(),
+        "latest_seen": latest_seen,
     })
     .to_string()
     .into_bytes()
@@ -918,6 +937,10 @@ pub fn ledger_decode(b: &[u8]) -> R<Ledger> {
 #[derive(Clone, Debug)]
 pub struct ChainInput {
     pub chain: ChainState,
+    /// The phone clock at the sync, as stored. `chain.synced_at` reads as 0 in
+    /// a snapshot no check may use; this still says when it was made, for the
+    /// time it proves (§3.1).
+    pub clock: u64,
     /// Spends of the owner's coins the chain source saw: (outpoint, spending
     /// txid, confirmations). They void or settle approvals (§5.2, §5.3).
     pub spends: Vec<(OutPoint, Txid, u64)>,
@@ -1171,6 +1194,7 @@ fn chain_value(v: &Value) -> R<ChainInput> {
     let o = obj(v, "chain")?;
     let hu = obj(field(o, "highest_used")?, "highest_used")?;
     let c = ChainInput {
+        clock: u64_of(o, "synced_at")?,
         chain: ChainState {
             tip: u64_of(o, "tip")?,
             synced_at: u64_of(o, "synced_at")?,

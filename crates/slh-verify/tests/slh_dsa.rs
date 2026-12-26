@@ -2,11 +2,16 @@
 //! the node uses.
 
 use crypto_diff::slh_dsa::{sha2_128s, shake_128s};
-use slh_verify::{verify, verify_internal, Hashes};
+use slh_verify::hashes::{verify_sha2_128s, verify_shake_128s};
+use slh_verify::{verify, verify_internal, Hashes, Node, FORS_TREES, WOTS_CHAINS};
 
 #[path = "support/hashes.rs"]
 mod hashes;
-use hashes::{Sha2, Shake};
+use hashes::{Sha256Crate, Shake256Crate};
+
+type Sha2 = slh_verify::hashes::Sha2<Sha256Crate>;
+type Shake = slh_verify::hashes::Shake<Shake256Crate>;
+type Verify = fn(&[u8; 32], &[u8; 32], &[u8; 7856]) -> bool;
 
 #[allow(dead_code)]
 #[path = "../../crypto-diff/tests/fixtures/slh_dsa_acvp.rs"]
@@ -78,23 +83,23 @@ fn one_check_vectors() {
 }
 
 /// One flipped bit in every node of a valid signature is refused, and so is a wrong key or message.
-fn every_node_counts<H: Hashes>(pk: &[u8], msg: &[u8; 32], sig: &[u8]) {
+fn every_node_counts(verify: Verify, pk: &[u8], msg: &[u8; 32], sig: &[u8]) {
     let mut pk: [u8; 32] = pk.try_into().unwrap();
     let mut sig: [u8; 7856] = sig.try_into().unwrap();
-    assert!(verify::<H>(&pk, msg, &sig));
+    assert!(verify(&pk, msg, &sig));
     for node in 0..491 {
         let at = 16 * node + node % 16;
         sig[at] ^= 1 << (node % 8);
-        assert!(!verify::<H>(&pk, msg, &sig), "node {node}");
+        assert!(!verify(&pk, msg, &sig), "node {node}");
         sig[at] ^= 1 << (node % 8);
     }
     for i in 0..32 {
         pk[i] ^= 1;
-        assert!(!verify::<H>(&pk, msg, &sig), "key byte {i}");
+        assert!(!verify(&pk, msg, &sig), "key byte {i}");
         pk[i] ^= 1;
         let mut msg = *msg;
         msg[i] ^= 1;
-        assert!(!verify::<H>(&pk, &msg, &sig), "message byte {i}");
+        assert!(!verify(&pk, &msg, &sig), "message byte {i}");
     }
 }
 
@@ -102,9 +107,47 @@ fn every_node_counts<H: Hashes>(pk: &[u8], msg: &[u8; 32], sig: &[u8]) {
 fn signatures_of_the_slh_dsa_crate() {
     let msg = [7; 32];
     let (pk, sk) = sha2_128s::keygen(&[1; 16], &[2; 16], &[3; 16]);
-    every_node_counts::<Sha2>(&pk, &msg, &sha2_128s::sign_slh(&sk, &msg, b"", None));
+    let sig = sha2_128s::sign_slh(&sk, &msg, b"", None);
+    every_node_counts(verify_sha2_128s::<Sha256Crate>, &pk, &msg, &sig);
     let (pk, sk) = shake_128s::keygen(&[1; 16], &[2; 16], &[3; 16]);
-    every_node_counts::<Shake>(&pk, &msg, &shake_128s::sign_slh(&sk, &msg, b"", None));
+    let sig = shake_128s::sign_slh(&sk, &msg, b"", None);
+    every_node_counts(verify_shake_128s::<Shake256Crate>, &pk, &msg, &sig);
+}
+
+/// Hash functions that always give zeros, so `PK.root` changes nothing but the last comparison. With
+/// the real ones it also changes the digest, and then every byte of the computed root.
+struct Zeros;
+
+impl Hashes for Zeros {
+    fn new(_: &Node) -> Self {
+        Zeros
+    }
+    fn h_msg(&self, _: &Node, _: &Node, _: &[u8]) -> [u8; 30] {
+        [0; 30]
+    }
+    fn f(&self, _: &[u8; 32], _: &Node) -> Node {
+        [0; 16]
+    }
+    fn h(&self, _: &[u8; 32], _: &Node, _: &Node) -> Node {
+        [0; 16]
+    }
+    fn t_len(&self, _: &[u8; 32], _: &[Node; WOTS_CHAINS]) -> Node {
+        [0; 16]
+    }
+    fn t_k(&self, _: &[u8; 32], _: &[Node; FORS_TREES]) -> Node {
+        [0; 16]
+    }
+}
+
+#[test]
+fn every_bit_of_the_root_is_compared() {
+    let (mut pk, msg, sig) = ([0; 32], [0; 32], [0; 7856]);
+    assert!(verify::<Zeros>(&pk, &msg, &sig));
+    for bit in 128..256 {
+        pk[bit / 8] ^= 1 << (bit % 8);
+        assert!(!verify::<Zeros>(&pk, &msg, &sig), "bit {bit} of the key");
+        pk[bit / 8] ^= 1 << (bit % 8);
+    }
 }
 
 /// Prints the time of one verification beside the `slh-dsa` crate's. Run with

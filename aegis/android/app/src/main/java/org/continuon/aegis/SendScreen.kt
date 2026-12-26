@@ -1,6 +1,5 @@
 package org.continuon.aegis
 
-import android.widget.Toast
 import org.json.JSONObject
 
 // Send a signed payment that this phone built through the owner's own server
@@ -58,7 +57,7 @@ private fun MainActivity.sending(s: Sending): Unit = page {
     val at = epoch
     s.page = {
         if (!isDestroyed && epoch == at) replace { sending(s) }
-        else Toast.makeText(applicationContext, outcome(s.answer!!).first, Toast.LENGTH_LONG).show()
+        else toast(outcome(s.answer!!).first)
     }
     val r = s.answer
     if (r == null) {

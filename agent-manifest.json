@@ -52,6 +52,7 @@
     "spare_subscription_tokens_welcome": false,
     "external_implementation_recruitment": "closed-until-launch",
     "planned_security_program": "pre-mainnet-red-team-window-then-bug-bounty-draft-not-in-effect",
+    "security_rules_of_engagement": "SECURITY.md#rules-of-engagement-for-testers-and-their-ai-agents",
     "new_external_implementation_claims": false,
     "existing_commitments_honored": true,
     "open_contribution_channels": ["independent-review", "research", "design-discussion", "security-reporting"],

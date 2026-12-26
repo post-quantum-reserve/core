@@ -117,6 +117,7 @@ pub aegis_check::bip32::Enrollment::xpub: aegis_check::bip32::Xpub
 impl aegis_check::bip32::Enrollment
 pub fn aegis_check::bip32::Enrollment::account(&self, aegis_check::rules::PerChain<core::option::Option<u32>>, aegis_check::rules::PerChain<u32>) -> aegis_check::rules::Account
 pub fn aegis_check::bip32::Enrollment::derive(&self, aegis_check::rules::Chain, u32) -> core::result::Result<aegis_check::rules::DerivedKey, aegis_check::bip32::Bip32Error>
+pub fn aegis_check::bip32::Enrollment::owns(&self, &[u8], aegis_check::rules::PerChain<core::option::Option<u32>>) -> bool
 impl core::clone::Clone for aegis_check::bip32::Enrollment
 pub fn aegis_check::bip32::Enrollment::clone(&self) -> Self
 impl core::cmp::Eq for aegis_check::bip32::Enrollment
@@ -923,6 +924,7 @@ pub fn aegis_check::signed::check_signed(&aegis_check::signed::Approved, &[u8]) 
 pub fn aegis_check::signed::check_signed_with_history(&aegis_check::signed::Approved, &[u8], &[aegis_check::signed::SignedNonce], core::option::Option<&[aegis_check::signed::EarlierTx<'_>]>) -> aegis_check::signed::SignedCheck
 pub fn aegis_check::signed::ecdsa_verify(&[u8], &[u8; 32], &[u8]) -> bool
 pub fn aegis_check::signed::schnorr_verify(&[u8], &[u8], &[u8]) -> bool
+pub fn aegis_check::signed::signed_p2wpkh_spend(&aegis_check::tx::Tx, usize, &aegis_check::rules::TxOut) -> bool
 pub fn aegis_check::signed::strict_der(&[u8]) -> core::option::Option<(&[u8], &[u8])>
 pub fn aegis_check::signed::unsigned_tx(&aegis_check::rules::Psbt) -> aegis_check::tx::Tx
 pub mod aegis_check::state
@@ -1122,6 +1124,7 @@ pub fn aegis_check::state::State::confirm<S: aegis_check::state::Store>(&mut sel
 pub fn aegis_check::state::State::context(&self, aegis_check::state::External, &aegis_check::rules::Psbt) -> aegis_check::rules::Context
 pub fn aegis_check::state::State::new(aegis_check::rules::Rules) -> aegis_check::state::State
 pub fn aegis_check::state::State::observe_spends<S: aegis_check::state::Store>(&mut self, &mut S, &[(aegis_check::rules::OutPoint, aegis_check::rules::Txid, u64)], aegis_check::time::Clocks) -> core::result::Result<(), aegis_check::state::Error<<S as aegis_check::state::Store>::Error>>
+pub fn aegis_check::state::State::own_payee(&self, &aegis_check::rules::Account) -> core::option::Option<&str>
 pub fn aegis_check::state::State::release<S: aegis_check::state::Store>(&mut self, &mut S, aegis_check::state::External, &aegis_check::rules::Psbt) -> core::result::Result<aegis_check::state::ShowQr, aegis_check::state::Error<<S as aegis_check::state::Store>::Error>>
 pub fn aegis_check::state::State::remove_payee<S: aegis_check::state::Store>(&mut self, &mut S, &str) -> core::result::Result<alloc::vec::Vec<aegis_check::rules::Txid>, aegis_check::state::Error<<S as aegis_check::state::Store>::Error>>
 pub fn aegis_check::state::State::set<S: aegis_check::state::Store>(&mut self, &mut S, aegis_check::state::Setting, aegis_check::time::Clocks) -> core::result::Result<u64, aegis_check::state::Error<<S as aegis_check::state::Store>::Error>>

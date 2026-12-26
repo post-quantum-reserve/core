@@ -7,12 +7,17 @@ use common::{open_index, Fault, SimDisk};
 use core_types::block::{pow_hash, pow_valid};
 use core_types::chainwork::ChainWork;
 use core_types::codec::{self, *};
+use core_types::spend::UtxoEntry;
 use core_types::Hash32;
 use crypto_diff::slh_dsa::{sha2_128s, shake_128s};
 use node::chain::{Added, ChainStore, Coins};
 use node::error::StoreError;
+use node::header_rules::RealHeaders;
 use node::index::{MemoryIndex, OutPoint, UtxoIndex};
+use node::p2p::header_store::HeaderStore;
+use node::p2p::headers::{HeaderRules, HeaderTree};
 use node::rules::{blake3, sha3, signature_valid, Rules, SpendRules};
+use node::spending::{encode_coin, Spending};
 use std::cell::RefCell;
 
 const CHAIN: &str = include_str!("fixtures/rule_chain.txt");
@@ -74,8 +79,8 @@ fn fixture() -> (Hash32, Vec<u8>, Vec<Offer>) {
     (name, block, offers)
 }
 
-/// Stands in for the spending rules: makes a coin of each transaction that says at which height it
-/// was, and accepts everything. It is not a rule of the network.
+/// The real rules, but every signature is valid and every output that a block spends exists: it holds
+/// exactly the atoms that the transaction creates. The blocks of the fixture spend made-up outputs.
 #[derive(Debug, Clone, Copy)]
 struct AnySpend;
 
@@ -92,19 +97,38 @@ impl SpendRules for AnySpend {
 
     fn connect(
         &self,
-        _: &Hash32,
+        genesis_id: &Hash32,
         height: u64,
-        txs: &[Transaction],
+        block: &[u8],
         coins: &mut Coins<'_>,
     ) -> Result<bool, StoreError> {
-        for tx in txs {
-            let outpoint = OutPoint {
-                txid: txid(&sha3, tx.base()),
-                vout: 0,
+        for tx in Block::decode(block).unwrap().txs.as_slice() {
+            let BaseTx::Spend(spend) = tx.base() else {
+                continue;
             };
-            coins.set(outpoint, Some(height.to_le_bytes().to_vec()))?;
+            let atoms = spend.outputs.as_slice().iter().map(|output| match output {
+                TxOut::Spendable(output) => output.amount.get(),
+                TxOut::BurnData(_) => panic!("the fixture has no burns"),
+            });
+            let [input] = spend.inputs.as_slice() else {
+                panic!("every spend of the fixture has one input");
+            };
+            let key = &tx.witness().as_slice()[0];
+            let coin = UtxoEntry {
+                output: Spendable {
+                    amount: Amount::new(atoms.sum()).unwrap(),
+                    locking_digest: single_sig_locking_digest(&sha3, key.scheme, &key.pubkey),
+                },
+                create_height: 0,
+                is_coinbase: false,
+            };
+            let outpoint = OutPoint {
+                txid: input.prevout.txid,
+                vout: input.prevout.vout,
+            };
+            coins.set(outpoint, Some(encode_coin(&coin)))?;
         }
-        Ok(true)
+        Spending::with_test_signatures(|_, _, _, _| true).connect(genesis_id, height, block, coins)
     }
 }
 
@@ -128,17 +152,17 @@ fn open<I: UtxoIndex, S: SpendRules>(
 fn check_active_chain<I: UtxoIndex>(store: &Store<I, AnySpend>) {
     let mut parent = [0; 32];
     for height in 0..=store.height() {
-        let block = store.active_block(height).unwrap();
+        let block = store.active_block(height).unwrap().unwrap();
         assert_eq!(block.parent, parent);
-        assert_eq!(store.active_height(&block.id), Some(height));
+        assert_eq!(store.active_height(&block.id).unwrap(), Some(height));
         parent = block.id;
     }
     assert_eq!(parent, store.tip());
     for height in [store.height() + 1, 1 << 32, u64::MAX] {
-        assert_eq!(store.active_block(height), None);
+        assert_eq!(store.active_block(height).unwrap(), None);
     }
     let next = store.tip_ancestors();
-    let tip = store.active_block(store.height()).unwrap();
+    let tip = store.active_block(store.height()).unwrap().unwrap();
     assert_eq!(next.height(), store.height() + 1);
     assert_eq!(next.recent().last(), Some(&tip.link()));
     assert_eq!(next.parent_work(), &tip.work);
@@ -167,15 +191,15 @@ fn check<I: UtxoIndex>(store: &mut Store<I, AnySpend>, offer: &Offer) {
     assert_eq!(store.tip(), offer.tip, "{what}");
     check_active_chain(store);
     assert_eq!(
-        store.active_height(&offer.id).is_some(),
+        store.active_height(&offer.id).unwrap().is_some(),
         answer == Added::Active,
         "{what}"
     );
     let block = store.block(&offer.id).unwrap();
     assert_eq!(block, stored.then(|| offer.block.clone()), "{what}");
     if let Some(work) = offer.work {
-        let blocks = store.index().blocks().unwrap();
-        let entry = blocks.iter().find(|entry| entry.id == offer.id).unwrap();
+        let number = store.index().number(&offer.id).unwrap().unwrap();
+        let entry = store.index().block(number).unwrap().unwrap();
         assert_eq!(entry.work, work, "{what}");
     }
 }
@@ -199,9 +223,9 @@ fn every_block_gets_the_answer_of_the_separate_program() {
             check(&mut store, offer);
         }
     }
-    // `AnySpend` made one coin of each transaction it saw: 32 coinbases and the two spends of "the
-    // real body".
-    assert_eq!(store.index().contents().unwrap().coins.len(), 34);
+    // One coin from each of 32 coinbases and of the two spends of "the real body", whose coinbase
+    // makes a second one.
+    assert_eq!(store.index().contents().unwrap().coins.len(), 35);
 
     // Built from the archive alone, the index is the same.
     let index = MemoryIndex::default();
@@ -231,7 +255,7 @@ fn a_network_starts_only_with_its_own_valid_genesis_block() {
     let start = |rules_id, store_id, genesis: &[u8]| {
         let rules = Rules {
             genesis_id: rules_id,
-            spending: AnySpend,
+            spending: Spending::REAL,
         };
         let disk = SimDisk::new(Fault::Never);
         ChainStore::open(
@@ -334,7 +358,7 @@ fn a_block_longer_than_the_weight_limit_is_refused() {
 /// Spending rules that give the next of a list of answers, and note what they were asked.
 struct Scripted {
     answers: RefCell<Vec<Result<bool, StoreError>>>,
-    asked: RefCell<Vec<(Hash32, u64, usize)>>,
+    asked: RefCell<Vec<(Hash32, u64, Vec<u8>)>>,
 }
 
 impl SpendRules for &Scripted {
@@ -352,13 +376,13 @@ impl SpendRules for &Scripted {
         &self,
         genesis_id: &Hash32,
         height: u64,
-        txs: &[Transaction],
+        block: &[u8],
         coins: &mut Coins<'_>,
     ) -> Result<bool, StoreError> {
-        AnySpend.connect(genesis_id, height, txs, coins)?;
+        assert!(AnySpend.connect(genesis_id, height, block, coins)?);
         self.asked
             .borrow_mut()
-            .push((*genesis_id, height, txs.len()));
+            .push((*genesis_id, height, block.to_vec()));
         self.answers.borrow_mut().pop().unwrap()
     }
 }
@@ -369,7 +393,7 @@ fn the_spending_rules_have_the_last_word() {
     let blocks: Vec<_> = offers.iter().filter(|o| o.answer == "active").collect();
     let failure = || Err(StoreError::Io(std::io::Error::other("the disk failed")));
     let spending = Scripted {
-        answers: RefCell::new(vec![Ok(false), Ok(true), failure()]),
+        answers: RefCell::new(vec![Ok(false), Ok(true), failure(), Ok(true)]),
         asked: RefCell::default(),
     };
     let disk = SimDisk::new(Fault::Never);
@@ -387,8 +411,8 @@ fn the_spending_rules_have_the_last_word() {
     assert_eq!(store.tip(), blocks[0].id);
     assert_eq!(store.index().contents().unwrap().coins, before.coins);
 
-    // They saw every transaction, and were not asked about genesis.
-    let asked = [(genesis_id, 1, 1), (genesis_id, 1, 1), (genesis_id, 2, 1)];
+    let asked = [(0, &genesis), (1, first), (1, first), (2, second)];
+    let asked = asked.map(|(height, block)| (genesis_id, height, block.clone()));
     assert_eq!(*spending.asked.borrow(), asked);
 }
 
@@ -472,4 +496,49 @@ fn a_signature_is_valid_for_one_scheme_key_and_message() {
         // The rules sign with an empty context.
         assert!(!signature_valid(scheme, &public, &message, &sign(b"PQR")));
     }
+}
+
+/// Header sync applies the rules to headers alone, so it must agree with the block store. The fixture
+/// says what work each block with a good header adds up to.
+#[test]
+fn headers_get_the_same_answers() {
+    let (_, genesis, offers) = fixture();
+    let header = |block: &[u8]| BlockHeader::read(&mut Reader::new(block)).ok();
+    let store = HeaderStore::in_memory().unwrap();
+    let mut tree = HeaderTree::open(store, header(&genesis).unwrap(), sha3).unwrap();
+    let (mut good, mut bad, mut only_the_body_is_bad) = (0, 0, Vec::new());
+    for offer in &offers {
+        let Some(header) = header(&offer.block) else {
+            continue;
+        };
+        let Some(parent) = tree.end(&header.prev_hash) else {
+            continue;
+        };
+        let work = RealHeaders.chain_work(&parent, &header);
+        match (offer.work, work) {
+            (Some(expected), _) => {
+                assert_eq!(work, Some(expected), "{}", offer.what);
+                tree.insert((offer.id, expected, header), &RealHeaders);
+                good += 1;
+            }
+            (None, Some(_)) => only_the_body_is_bad.push(offer.what),
+            (None, None) => bad += 1,
+        }
+    }
+    assert_eq!((good, bad), (35, 14));
+    assert_eq!(
+        only_the_body_is_bad,
+        [
+            "transactions-swapped",
+            "last-transaction-missing",
+            "last-transaction-twice",
+            "another-miner-tag",
+            "another-scheme",
+            "another-signature",
+            "a-byte-too-many",
+            "a-byte-too-few",
+            "too-heavy",
+            "heavy-block-on-a-branch",
+        ]
+    );
 }

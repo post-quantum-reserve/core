@@ -9,8 +9,8 @@ use core_types::codec::{
 };
 use core_types::Hash32;
 use node::pool::{
-    fee_at, Chunk, Left, Payment, Pool, Refusal, FLOOR_HALF_LIFE, MAX_CHILD_WEIGHT, MAX_CLUSTER,
-    MAX_WEIGHT, MEMORY, MIN_OUTPUT, MIN_RATE, RESERVED_WEIGHT,
+    fee_at, step_from, Chunk, Left, Payment, Pool, Refusal, FLOOR_HALF_LIFE, MAX_CHILD_WEIGHT,
+    MAX_CLUSTER, MAX_WEIGHT, MEMORY, MIN_OUTPUT, MIN_RATE, RESERVED_WEIGHT,
 };
 use node::rules::sha3;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -567,7 +567,7 @@ fn a_restart_keeps_the_floor_and_the_ages() {
     for (payment, since) in old {
         new.add_back(payment, since, 20).unwrap();
     }
-    assert_eq!(new.len(), 3, "the limit is the same");
+    assert_eq!(new.make_room(20), [id(6)], "the limit is the same");
     assert_eq!(new.expire(8), [id(3)]);
     assert_eq!(new.expire(9), [id(4)]);
     // 3,000 less in 14,400 s is 2.3 less in the 11 s since the eviction.
@@ -1159,4 +1159,134 @@ fn fees_round_up() {
     assert_eq!(fee_at(1_001, 1_000), 1_001);
     assert_eq!(fee_at(1_001, 8_970), 8_979);
     assert_eq!(fee_at(u64::MAX, u64::MAX), u64::MAX);
+}
+
+/// Section 6: what comes back pays for what it replaces, like any other. Between leaving and coming
+/// back, its sender may have paid somebody else with the same coin.
+#[test]
+fn what_comes_back_does_not_replace_for_nothing() {
+    let mut pool = pool();
+    put(&mut pool, light(1, &[coin(1)], 9_000, 45_000));
+    let back = |fee| light(2, &[coin(1)], 9_000, fee);
+    let low = Refusal::FeeTooLow { needed: 54_000 };
+    assert_eq!(pool.add_back(back(53_999), 0, 0), Err(low));
+    // Enough in total, and less for its weight.
+    let heavy = light(2, &[coin(1)], 20_000, 65_000);
+    assert_eq!(pool.add_back(heavy, 0, 0), Err(Refusal::WorseForMiners));
+    assert_eq!(pool.add_back(back(54_000), 0, 0).unwrap().replaced, [id(1)]);
+}
+
+/// The rate to ask for falls with the floor.
+#[test]
+fn the_wanted_rate_falls_with_the_floor() {
+    let mut pool = Pool::new(2 * 1_700);
+    put(&mut pool, light(1, &[coin(1)], 9_000, 90_000));
+    put(&mut pool, light(2, &[coin(2)], 9_000, 108_000));
+    put(&mut pool, light(3, &[coin(3)], 9_000, 126_000));
+    // 10,000 given up. The worst that is left pays 12,000.
+    assert_eq!((pool.floor(0), pool.wanted(0)), (11_000, 12_001));
+    pool.confirm([(id(2), &[][..]), (id(3), &[][..])]);
+    assert_eq!(pool.wanted(0), 11_000);
+    assert_eq!(pool.wanted(FLOOR_HALF_LIFE), 5_500);
+}
+
+/// Section 6: in a full pool a cheap parent waits for the child that pays for it, and only then
+/// the worst chunks go.
+#[test]
+fn a_pair_comes_back_into_a_full_pool() {
+    let mut pool = Pool::new(6 * 1_700);
+    put(&mut pool, light(1, &[coin(1)], 9_000, 9_000));
+    for n in 2..=5 {
+        put(&mut pool, light(n, &[coin(n)], 9_000, 9_000 * n));
+    }
+    put(&mut pool, light(6, &[out(1, 0)], 9_000, 171_000));
+    let (mut pool, old) = pool.restart();
+    for n in 7..=8 {
+        let lost = light(n, &[coin(n)], 9_000, 54_000);
+        pool.add_back(lost, 0, 0).unwrap();
+    }
+    for (payment, since) in old {
+        let left = pool.add_back(payment, since, 0).unwrap();
+        assert_eq!(left, Left::default());
+    }
+    assert_eq!((pool.len(), pool.memory()), (8, 8 * 1_700));
+    // The pair pays 10, the two from the lost block 6, and the others 2 to 5.
+    assert_eq!(pool.make_room(0), [id(2), id(3)]);
+    assert_eq!((pool.len(), pool.memory()), (6, 6 * 1_700));
+    // The best of the two paid 3.
+    assert_eq!(pool.floor(0), 4_000);
+    assert!(pool.make_room(9).is_empty());
+    assert_eq!(pool.floor(0), 4_000);
+}
+
+/// What a wallet pays to be mined soon: more than the first one that would leave it no room.
+#[test]
+fn the_rate_to_be_mined_within_some_blocks() {
+    // A block has room for 2,096,152, and the payment takes 8,970 of the last one.
+    let filled = |last| {
+        let mut pool = pool();
+        for n in 2..=21 {
+            put(&mut pool, light(n, &[coin(n)], 100_000, 200_000 * n));
+        }
+        put(&mut pool, light(1, &[coin(1)], last, 3 * last));
+        pool
+    };
+    let within = |pool: &Pool| [0, 1, 2].map(|blocks| pool.rate_within(blocks, 0));
+    assert_eq!(within(&filled(87_182)), [42_001, 1_000, 1_000]);
+    assert_eq!(within(&filled(87_183)), [42_001, 3_001, 1_000]);
+    let mut pool = filled(87_183);
+    // One more that pays 100 pushes the one that pays 4 into the way.
+    put(&mut pool, light(30, &[coin(30)], 100_000, 10_000_000));
+    assert_eq!(within(&pool), [100_001, 4_001, 1_000]);
+    assert_eq!(pool.rate_within(u64::MAX, 0), 1_000);
+    // A full pool asks for more than its worst, however many blocks there are.
+    let mut full = Pool::new(1_700);
+    put(&mut full, light(1, &[coin(1)], 9_000, 45_000));
+    assert_eq!(full.wanted(0), 5_001);
+    // Peers hear the next step: 1,000, 1,250, 1,563, 1,954, 2,443, 3,054, 3,818, 4,773, 5,967. They
+    // would not hear of a payment below it.
+    assert_eq!(within(&full), [5_967, 5_967, 5_967]);
+    assert_eq!(
+        [0, 1_000, 1_001, 1_563, 1_564].map(step_from),
+        [1_000, 1_000, 1_250, 1_563, 1_954]
+    );
+}
+
+/// Payments with one input and two outputs, of which a block holds 233.
+#[test]
+fn the_rate_is_enough_in_an_ordinary_queue() {
+    for blocks in 1..=4 {
+        let mut pool = pool();
+        for n in 1..=1_000 {
+            put(&mut pool, light(n, &[coin(n)], TWO_OUT, 20_000 + 100 * n));
+        }
+        let fee = fee_at(pool.rate_within(blocks, 0), TWO_OUT);
+        put(&mut pool, light(2_000, &[coin(2_000)], TWO_OUT, fee));
+        let mut mined = 0;
+        while pool.get(&id(2_000)).is_some() {
+            let room = core_types::weight::W_MAX - RESERVED_WEIGHT;
+            pool.remove(pool.select(room, 4_095));
+            mined += 1;
+        }
+        assert!(mined <= blocks, "wanted within {blocks}, mined in {mined}");
+    }
+}
+
+#[test]
+fn a_transaction_is_judged_without_its_children() {
+    let mut pool = pool();
+    // A grandparent pays 1,000, its child 4,000, and a grandchild 9,000. Another child pays 1,500.
+    put(&mut pool, light(1, &[coin(1)], 1_000, 1_000));
+    put(&mut pool, light(2, &[out(1, 0)], 1_000, 4_000));
+    put(&mut pool, light(3, &[out(2, 0)], 1_000, 9_000));
+    put(&mut pool, light(4, &[out(1, 1)], 1_000, 1_500));
+    let highest = |n| (0..20_000).rev().find(|rate| pool.reaches(&id(n), *rate));
+    assert_eq!(highest(1), Some(1_000));
+    // With what it needs: (1,000 + 4,000) / 2 and (1,000 + 4,000 + 9,000) / 3.
+    assert_eq!(highest(2), Some(2_500));
+    assert_eq!(highest(3), Some(4_666));
+    // Together with the first alone it would pay 1,250. The others pay for the first, and then it
+    // has its own 1,500.
+    assert_eq!(highest(4), Some(1_500));
+    assert_eq!(highest(5), None);
 }

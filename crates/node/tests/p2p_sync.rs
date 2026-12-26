@@ -8,7 +8,7 @@ use core_types::codec::BlockHeader;
 use core_types::Hash32;
 use header_chain::*;
 use node::p2p::finder::Now;
-use node::p2p::headers::{HeaderTree, Missing, MAX_SIDE_HEADERS, SIDE_HEADERS_KEPT};
+use node::p2p::headers::{Missing, MAX_SIDE_HEADERS, SIDE_HEADERS_KEPT};
 use node::p2p::message::{GetHeaders, Headers, Message};
 use node::p2p::network::Verdict;
 use node::p2p::peers::{Check, Outbound, PeerId};
@@ -46,7 +46,7 @@ fn ip(n: u64) -> IpAddr {
 impl Node {
     fn new(min_work: u64) -> Self {
         Node {
-            sync: HeaderSync::new(genesis(), TestRules { min_work }, quick, at(0)),
+            sync: HeaderSync::new(tree(quick), TestRules { min_work }, quick, at(0)),
             time: 0,
             asked: BTreeMap::new(),
             announced: Vec::new(),
@@ -63,13 +63,12 @@ impl Node {
         node.answer(999, &[]);
         assert!(node.sync.is_ready());
         node.close(999);
+        node.announced.clear();
         node
     }
 
     fn own(&mut self, chain: &Chain) {
-        for header in &chain.headers {
-            assert!(self.sync.add_own(header.clone()));
-        }
+        assert!(self.sync.add_own_chain(chain.headers.clone()));
         self.sync.activate(chain.tip()).unwrap();
     }
 
@@ -211,9 +210,7 @@ fn locators() {
     // From a branch of any length into the best chain.
     for branch in [1, 5, 10, 11, 12, 40] {
         let side = main.clone().cut(100 - branch - 1).grow(branch, EASY, 2);
-        for header in &side.headers {
-            assert!(node.sync.add_own(header.clone()));
-        }
+        assert!(node.sync.add_own_chain(side.headers.clone()));
         assert_eq!(node.best(), main.tip());
         let ids = node.sync.tree().locator(&side.tip());
         let expected: Vec<_> = expected
@@ -258,9 +255,7 @@ fn best_and_active_chain() {
     let mut node = Node::new(0);
     node.own(&short);
     let mut add = |chain: &Chain| {
-        for header in &chain.headers {
-            assert!(node.sync.add_own(header.clone()));
-        }
+        assert!(node.sync.add_own_chain(chain.headers.clone()));
         node.best()
     };
     // 1,000 × 15 is less than one more block of 16,383.
@@ -346,6 +341,68 @@ fn the_end_of_the_first_sync_announces_the_tip() {
     // Only once.
     node.sync.first_sync_done();
     assert_eq!(node.sync.take_out().len(), 0);
+}
+
+/// So does a node that has had no outbound peer for 10 minutes. The first node of a network makes
+/// blocks before it has anyone to sync with.
+#[test]
+fn a_lone_node_announces_the_tip() {
+    let main = chain().grow(4, EASY, 1);
+    let mut node = Node::new(0);
+    node.own(&main);
+    node.connect(1, false, ip(1));
+    node.connect(2, false, ip(2));
+    node.receive(2, 0, &main.headers[1..=4]);
+    node.until(599);
+    assert_eq!(node.announced, []);
+    node.until(600);
+    let news = Headers {
+        request_id: 0,
+        headers: vec![main.headers[4].clone()],
+    };
+    assert_eq!(node.announced, [(PeerId(1), news)]);
+    // Only once.
+    node.until(700);
+    node.sync.first_sync_done();
+    let out = node.sync.take_out();
+    node.out(out);
+    assert_eq!(node.announced.len(), 1);
+
+    // Everybody has genesis.
+    let mut node = Node::new(0);
+    node.connect(1, false, ip(1));
+    node.until(600);
+    assert_eq!(node.announced, []);
+}
+
+/// A peer that this node dials does not ask it for headers. So a node that serves says what it has,
+/// also if it has got nothing new since. It tells no temporary peer (`docs/p2p-wire.md` §10.1).
+#[test]
+fn a_new_outbound_peer_hears_of_the_tip() {
+    let main = chain().grow(4, EASY, 1);
+    let mut node = Node::new(0);
+    node.own(&main);
+    // As `pqr-node` does at a start with a recent chain, before it has any peer.
+    node.sync.first_sync_done();
+    assert_eq!(node.sync.take_out().len(), 0);
+    node.connect(1, true, ip(1));
+    node.connect(2, false, ip(2));
+    node.connect_as(3, Some(Outbound::Temporary), ip(3));
+    let news = Headers {
+        request_id: 0,
+        headers: vec![main.headers[4].clone()],
+    };
+    assert_eq!(node.announced, [(PeerId(1), news)]);
+
+    // During the first sync nothing is announced, and everybody has genesis.
+    let mut node = Node::new(0);
+    node.own(&main);
+    node.connect(1, true, ip(1));
+    assert_eq!(node.announced, []);
+    let mut node = Node::new(0);
+    node.sync.first_sync_done();
+    node.connect(1, true, ip(1));
+    assert_eq!(node.announced, []);
 }
 
 /// A peer that does not answer delays the choice of a chain by 60 s at most.
@@ -580,10 +637,8 @@ fn height_bound() {
         long.add(START, EASY, 1);
     }
     let rules = TestRules { min_work: 0 };
-    let mut sync = HeaderSync::new(genesis(), rules, quick, now);
-    for header in &long.headers[1..BOUND] {
-        sync.add_own(header.clone());
-    }
+    let mut sync = HeaderSync::new(tree(quick), rules, quick, now);
+    assert!(sync.add_own_chain(long.headers[1..BOUND].to_vec()));
     assert_eq!(sync.tree().best_height(), BOUND as u64 - 1);
     sync.connected(PeerId(1), None, ip(1), now);
     let mut announce = |n: usize| {
@@ -1232,9 +1287,7 @@ fn answers() {
     let main = chain().grow(3_000, EASY, 1);
     let side = main.clone().cut(2_990).grow(2, EASY, 2);
     let mut node = Node::with(&main);
-    for header in &side.headers {
-        node.sync.add_own(header.clone());
-    }
+    assert!(node.sync.add_own_chain(side.headers.clone()));
     node.connect(1, false, ip(1));
     let mut ask = |locator: &[Hash32], stop| node.sync.answer(PeerId(1), &request(locator, stop));
     let zero = [0; 32];
@@ -1348,9 +1401,7 @@ fn announcements() {
     // After a reorganization, all headers from the fork on.
     let fork = long.clone().cut(65).grow(6, EASY, 4);
     node.sync.first_sync_done();
-    for header in &fork.headers {
-        assert!(node.sync.add_own(header.clone()));
-    }
+    assert!(node.sync.add_own_chain(fork.headers.clone()));
     let (height, out) = node.sync.activate(fork.tip()).unwrap();
     node.out(out);
     assert_eq!((height, node.announced.len()), (71, 5));
@@ -1516,9 +1567,7 @@ fn headers_beside_the_best_chain() {
     let main = chain().grow(1_000, HARD, 1);
     let mut node = Node::with(&main);
     let add = |node: &mut Node, chain: &Chain| {
-        for header in &chain.headers {
-            assert!(node.sync.add_own(header.clone()));
-        }
+        assert!(node.sync.add_own_chain(chain.headers.clone()));
     };
     // The best chain is longer than the validated one. Neither counts.
     let best = main.clone().grow(300, EASY, 1);
@@ -1554,9 +1603,7 @@ fn headers_beside_the_best_chain() {
 #[test]
 fn headers_that_change_sides() {
     let add = |node: &mut Node, chain: &Chain| {
-        for header in &chain.headers {
-            assert!(node.sync.add_own(header.clone()));
-        }
+        assert!(node.sync.add_own_chain(chain.headers.clone()));
     };
     let main = chain().grow(1_000, HARD, 1);
     let a = main.clone().grow(50_000, EASY, 2);
@@ -1612,9 +1659,9 @@ fn a_sync_that_becomes_the_best_chain() {
     node.connect(1, true, ip(1));
     (0..20).for_each(|_| assert_eq!(node.serve(1, &better), 2_000));
     let add = |node: &mut Node, length, salt| {
-        for header in &chain().grow(length, EASY, salt).headers {
-            assert!(node.sync.add_own(header.clone()));
-        }
+        assert!(node
+            .sync
+            .add_own_chain(chain().grow(length, EASY, salt).headers));
     };
     add(&mut node, 30_000, 3);
     add(&mut node, 30_000, 4);
@@ -1657,9 +1704,9 @@ fn a_trim_during_two_syncs() {
     node.serve(1, &weak);
     for n in 0..3 {
         let side = main.clone().cut(900 + 20 * n);
-        for header in &side.grow(35_000, EASY, 3 + n as u8).headers {
-            assert!(node.sync.add_own(header.clone()));
-        }
+        assert!(node
+            .sync
+            .add_own_chain(side.grow(35_000, EASY, 3 + n as u8).headers));
     }
     // The locator has the block at 481, so the sync has stored 3,981 headers after 500. With 96,019
     // others, 6,019 had to go, and 8,981 more came after that.
@@ -1688,9 +1735,9 @@ fn a_sync_that_leaves_an_old_branch() {
     node.serve(1, &chain().grow(2_500, HARD, 4));
     assert_eq!(node.asked[&PeerId(2)].locator[0], side.ids[50_000]);
     let add = |node: &mut Node, length, salt| {
-        for header in &main.clone().cut(900).grow(length, EASY, salt).headers {
-            assert!(node.sync.add_own(header.clone()));
-        }
+        assert!(node
+            .sync
+            .add_own_chain(main.clone().cut(900).grow(length, EASY, salt).headers));
     };
     // More than 100,000 in all, so the 50,000 of that sync are left out of the count.
     add(&mut node, 50_001, 5);
@@ -2051,7 +2098,7 @@ fn which_blocks_are_missing() {
     let start = chain().tip();
     let mut removed = 0;
     for _ in 0..60 {
-        let mut tree = HeaderTree::new(genesis(), quick);
+        let mut tree = tree(quick);
         let mut plain = Plain::default();
         plain.known.insert(start, ([0; 32], 0, true));
         let mut order = vec![start];
@@ -2101,7 +2148,9 @@ fn which_blocks_are_missing() {
                 7 if !tree.is_active(&id) => {
                     let ends_in = |other: &Hash32| plain.path(other).contains(&id);
                     let gone: HashSet<_> = order.iter().filter(|o| ends_in(o)).copied().collect();
-                    assert_eq!(tree.remove_branch(&id, &rules), gone);
+                    assert_eq!(tree.remove_branch(&id, &rules), gone.len());
+                    let missing = order.iter().filter(|id| !tree.contains(id)).copied();
+                    assert_eq!(missing.collect::<HashSet<_>>(), gone);
                     plain.known.retain(|id, _| !gone.contains(id));
                     order.retain(|id| !gone.contains(id));
                     removed += gone.len();
@@ -2139,7 +2188,7 @@ fn the_active_chain_cannot_be_invalid() {
     let main = chain().grow(5, EASY, 1);
     let mut node = Node::with(&main);
     assert_eq!(
-        node.sync.mark_invalid(main.ids[3]),
+        node.sync.mark_invalid(main.ids[3], []),
         HashSet::from([main.ids[3]])
     );
     assert_eq!(node.sync.tree().best(), main.tip());
@@ -2160,13 +2209,13 @@ fn how_many_invalid_blocks_are_remembered() {
         .collect();
     let send = |node: &mut Node, n: usize| node.receive(1, 0, &bad[n].headers[1..]);
     bad[..MAX_INVALID].iter().for_each(|b| {
-        node.sync.mark_invalid(b.tip());
+        node.sync.mark_invalid(b.tip(), []);
     });
     // Twice does not count twice.
-    node.sync.mark_invalid(bad[1].tip());
+    node.sync.mark_invalid(bad[1].tip(), []);
     assert!(is_disconnect(send(&mut node, 0)));
     assert!(is_disconnect(send(&mut node, MAX_INVALID - 1)));
-    node.sync.mark_invalid(bad[MAX_INVALID].tip());
+    node.sync.mark_invalid(bad[MAX_INVALID].tip(), []);
     assert!(is_disconnect(send(&mut node, MAX_INVALID)));
     assert!(is_disconnect(send(&mut node, 1)));
     assert!(is_keep(send(&mut node, 0)));
@@ -2182,8 +2231,11 @@ fn an_invalid_block_ends_a_sync() {
     assert_eq!(node.serve(1, &long), 2_000);
     assert_eq!(node.sync.syncs(), 1);
     assert_eq!(node.sync.suppliers()[0].has, long.ids[2_010]);
-    let gone = node.sync.mark_invalid(long.ids[500]);
-    assert_eq!(gone.len(), 2_010 - 499);
+    // Only what was asked for comes back, and the last header, which the sync and the peer name.
+    let asked = [499, 501, 2_010, 2_011].map(|n| long.ids[n]);
+    let gone = node.sync.mark_invalid(long.ids[500], asked);
+    assert_eq!(gone, [500, 501, 2_010].map(|n| long.ids[n]).into());
+    assert_eq!(node.sync.tree().count(), 500);
     assert_eq!(node.sync.syncs(), 0);
     assert_eq!(node.sync.tree().best(), long.ids[499]);
     assert_eq!(node.sync.suppliers(), []);
@@ -2247,7 +2299,7 @@ fn received_and_invalid_blocks_are_not_hidden() {
     assert!(!node.sync.lacks(&shown));
     assert_eq!(node.sync.compare(PeerId(1)), Check::Nothing);
     // The first of them turns out to be invalid.
-    node.sync.mark_invalid(more.ids[6]);
+    node.sync.mark_invalid(more.ids[6], []);
     assert!(!node.sync.lacks(&shown));
     assert_eq!(node.sync.compare(PeerId(1)), Check::Nothing);
     // That is over with the next temporary peer.

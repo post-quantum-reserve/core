@@ -1,0 +1,25 @@
+[package]
+name = "node-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+description = "The program that runs a Testnet v0 node prototype, for tests only (#86)"
+
+[[bin]]
+name = "pqr-node"
+path = "src/main.rs"
+
+[dependencies]
+core-types = { path = "../core-types" }
+devnet = { path = "../devnet" }
+getrandom = "=0.4.4"
+node = { path = "../node" }
+node-rpc = { path = "../node-rpc" }
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = { version = "=1.0.157", features = ["raw_value"] }
+signal-hook = { version = "=0.4.6", default-features = false }
+
+[dev-dependencies]
+wallet = { path = "../wallet" }

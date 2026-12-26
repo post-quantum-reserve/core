@@ -42,6 +42,7 @@ If you tap **Send it through** your server, the app sends it that signed payment
 | Biometrics or screen lock | Approving changes. Android does the check; the app never receives your fingerprint, face or PIN. |
 | Notifications | Reminders for held payments. They show the payee name, address and amount; Android hides the content on a locked screen according to your settings. Android can also copy them to a paired watch, and apps you have given notification access can read them. |
 | Run at startup | Restoring reminders after a restart |
+| Hide overlay windows | Hiding what other apps draw on top of Aegis (Android 12 and later). It gives Aegis no access to those apps. |
 
 Files you open (a payment file, or a test-network chain file) are read only when you pick them.
 

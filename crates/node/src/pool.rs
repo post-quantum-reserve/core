@@ -9,8 +9,7 @@
 //! approximation. The order is a list of *chunks*: transactions that a miner takes together, such as
 //! a cheap parent and the child that pays for it.
 //!
-//! Status: policy, not consensus. Nothing uses it yet: joining it to the chain waits for the
-//! spending rules (#114).
+//! Status: policy, not consensus. [`crate::mempool`] joins it to the chain.
 
 use core_types::codec::{txid, wtxid, BaseTx, OutPoint, SchemeId, Transaction, TxOut, Wire};
 use core_types::weight::{self, tx_weight, ExtraSigWeight, TxMeasure, W_MAX};
@@ -54,6 +53,8 @@ const ENTRY_BYTES: usize = 1_300;
 const SPEND_BYTES: usize = 300;
 /// What a payment with one input and two outputs counts for. A pool with less room is full.
 const PAYMENT_BYTES: usize = 8_028 + SPEND_BYTES + ENTRY_BYTES;
+/// The weight of such a payment.
+const PAYMENT_WEIGHT: u64 = 8_970;
 
 /// A transaction whose fee is known.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -100,7 +101,8 @@ impl Payment {
         })
     }
 
-    fn memory(&self) -> usize {
+    /// What it counts for in a pool, in bytes.
+    pub fn memory(&self) -> usize {
         self.bytes.len() + self.spends.len() * SPEND_BYTES + ENTRY_BYTES
     }
 }
@@ -109,6 +111,29 @@ impl Payment {
 pub fn fee_at(rate: u64, weight: u64) -> u64 {
     let fee = (u128::from(rate) * u128::from(weight)).div_ceil(1_000);
     u64::try_from(fee).unwrap_or(u64::MAX)
+}
+
+/// The chunk of a waiting transaction in its cluster without what depends on the transaction.
+#[derive(Debug, Clone, Copy)]
+pub struct OwnChunk {
+    fee: u64,
+    weight: u64,
+}
+
+impl OwnChunk {
+    pub fn reaches(&self, rate: u64) -> bool {
+        self.fee >= fee_at(rate, self.weight)
+    }
+}
+
+/// The next of 1,000, 1,250, 1,563, 1,954 and so on that is not below `rate`. Nodes tell each other
+/// their lowest rate in these steps, so that it does not identify them.
+pub fn step_from(rate: u64) -> u64 {
+    let mut step = MIN_RATE;
+    while step < rate {
+        step = step.saturating_add(step.div_ceil(4));
+    }
+    step
 }
 
 /// Why a transaction is not kept. None of these makes it invalid, and it can still be mined.
@@ -180,6 +205,14 @@ pub struct Left {
 struct Rate {
     fee: u64,
     weight: u64,
+}
+
+impl Rate {
+    /// The next rate above this one, in atoms for 1,000 units.
+    fn beaten_by(self) -> u64 {
+        let rate = u128::from(self.fee) * 1_000 / u128::from(self.weight);
+        u64::try_from(rate).unwrap_or(u64::MAX).saturating_add(1)
+    }
 }
 
 impl Ord for Rate {
@@ -306,6 +339,10 @@ impl Pool {
         self.entries.is_empty()
     }
 
+    pub fn limit(&self) -> usize {
+        self.limit
+    }
+
     /// Bytes of memory that the transactions count for.
     pub fn memory(&self) -> usize {
         self.memory
@@ -322,6 +359,25 @@ impl Pool {
     /// All `wtxid`s, in no order.
     pub fn wtxids(&self) -> impl Iterator<Item = &Hash32> {
         self.by_wtxid.keys()
+    }
+
+    /// The transactions after the arrival with the number `after`, or all, in the order in which they
+    /// came, each with its number. Parents come before their children.
+    pub fn arrivals(&self, after: Option<u64>) -> Vec<(u64, &Payment)> {
+        let entries = self.entries.values().map(|e| (e.arrival, &e.payment));
+        let mut entries: Vec<_> = entries
+            .filter(|(arrival, _)| after.is_none_or(|after| *arrival > after))
+            .collect();
+        entries.sort_by_key(|(arrival, _)| *arrival);
+        entries
+    }
+
+    /// All transactions with the times at which they came, parents first.
+    pub fn with_times(&self) -> Vec<(&Payment, u64)> {
+        let mut entries: Vec<_> = self.entries.values().collect();
+        entries.sort_by_key(|entry| entry.arrival);
+        let entries = entries.into_iter();
+        entries.map(|e| (&e.payment, e.since)).collect()
     }
 
     /// The waiting transaction that spends `coin`.
@@ -357,11 +413,44 @@ impl Pool {
         let floor = self.floor(now);
         let full = self.memory + PAYMENT_BYTES > self.limit;
         let worst = self.order.first().filter(|_| full);
-        worst.map_or(floor, |slot| {
-            let rate = u128::from(slot.rate.fee) * 1_000 / u128::from(slot.rate.weight);
-            let above = u64::try_from(rate).unwrap_or(u64::MAX).saturating_add(1);
-            floor.max(above)
+        worst.map_or(floor, |slot| floor.max(slot.rate.beaten_by()))
+    }
+
+    /// Whether a waiting transaction reaches `rate` without what depends on it. This is how another
+    /// node judges it, because the children arrive after it.
+    pub fn reaches(&self, txid: &Hash32, rate: u64) -> bool {
+        self.own_chunk(txid)
+            .is_some_and(|chunk| chunk.reaches(rate))
+    }
+
+    /// What [`Pool::reaches`] compares with a rate. It says nothing any more once the mempool changes.
+    pub fn own_chunk(&self, txid: &Hash32) -> Option<OwnChunk> {
+        let entry = self.entries.get(txid)?;
+        let after = self.with_descendants(HashSet::from([*txid]));
+        let mut members = self.members(&BTreeSet::from([entry.cluster]));
+        members.retain(|member| member.txid == *txid || !after.contains(&member.txid));
+        let chunks = best_chunks(&members);
+        let chunk = chunks.iter().find(|chunk| chunk.txids.contains(txid))?;
+        Some(OwnChunk {
+            fee: chunk.fee,
+            weight: chunk.weight,
         })
+    }
+
+    /// The lowest rate at which a payment is mined within `blocks` blocks, if nothing better comes
+    /// and all miners have the same transactions. It is not below the rate that nodes tell each other
+    /// ([`step_from`]), or no peer would hear of the payment.
+    pub fn rate_within(&self, blocks: u64, now: u64) -> u64 {
+        // A block without the payment has no room left for it, so this much is better.
+        let mut room = blocks.saturating_mul(W_MAX - RESERVED_WEIGHT - PAYMENT_WEIGHT);
+        // The best that would leave no room for the payment has to come after it.
+        let in_the_way = self.chunks().find(|chunk| {
+            let fits = chunk.weight <= room;
+            room = room.saturating_sub(chunk.weight);
+            !fits
+        });
+        let wanted = step_from(self.wanted(now));
+        in_the_way.map_or(wanted, |chunk| wanted.max(chunk.rate().beaten_by()))
     }
 
     /// Whether [`Pool::add`] would keep `payment`. Signatures cost the most to check, so ask this
@@ -381,10 +470,42 @@ impl Pool {
     /// waited before this change ([`Pool::restart`]). The rates and the smallest output do not
     /// apply, because a miner or this node has already accepted it. `since` is when it came.
     ///
+    /// This can go over the limit on memory. A parent comes back before the child that pays for it,
+    /// so call [`Pool::make_room`] only when all are back.
+    ///
     /// [`Refusal::ChildTooHeavy`] and [`Refusal::ClusterFull`] can pass with the next block.
     pub fn add_back(&mut self, payment: Payment, since: u64, now: u64) -> Result<Left, Refusal> {
         let plan = self.plan(&payment, now, true)?;
         Ok(self.apply(payment, plan, since, now))
+    }
+
+    /// Gives up the worst chunks until the rest fits into memory, and returns them.
+    pub fn make_room(&mut self, now: u64) -> Vec<Hash32> {
+        let mut memory = self.memory;
+        let mut evicted = Vec::new();
+        let mut worst = None;
+        for slot in &self.order {
+            if memory <= self.limit {
+                break;
+            }
+            let txids = self.chunk(slot).map_or(&[][..], |chunk| &chunk.txids);
+            let payments = txids.iter().filter_map(|txid| self.get(txid));
+            memory -= payments.map(Payment::memory).sum::<usize>();
+            evicted.extend(txids);
+            worst = Some(slot.rate);
+        }
+        if let Some(worst) = worst {
+            self.raised = (self.above(worst, now), now);
+            self.take_out(&evicted.iter().copied().collect());
+        }
+        evicted
+    }
+
+    /// The floor after a chunk with this rate was given up.
+    fn above(&self, given_up: Rate, now: u64) -> u64 {
+        let rate = (u128::from(given_up.fee) * 1_000).div_ceil(u128::from(given_up.weight));
+        let rate = u64::try_from(rate).unwrap_or(u64::MAX);
+        rate.saturating_add(MIN_RATE).max(self.floor(now))
     }
 
     /// An empty pool with the same limit and floor, and all transactions with the times at which
@@ -469,7 +590,9 @@ impl Pool {
             evicted: Vec::new(),
             raised: None,
         };
-        self.plan_eviction(new, now, &mut plan)?;
+        if !was_kept {
+            self.plan_eviction(new, now, &mut plan)?;
+        }
         Ok(plan)
     }
 
@@ -515,9 +638,7 @@ impl Pool {
             plan.evicted.extend(&chunk.txids);
             worst = slot.rate;
         }
-        let rate = (u128::from(worst.fee) * 1_000).div_ceil(u128::from(worst.weight));
-        let rate = u64::try_from(rate).unwrap_or(u64::MAX);
-        plan.raised = Some(rate.saturating_add(MIN_RATE).max(self.floor(now)));
+        plan.raised = Some(self.above(worst, now));
         Ok(())
     }
 

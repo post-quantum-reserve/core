@@ -1,52 +1,70 @@
-//! The node behind the interface: the chain, the transactions for its next block, and the methods.
+//! The node behind the interface: the chain, the transactions that wait for a block, and the
+//! methods. [`Mempool`] decides which transactions to keep and which to mine first
+//! (`docs/mempool.md`).
 //!
-//! Pending transactions are kept as the body of the next block: each is valid on top of the
-//! active chain and the ones before it, by the rules that check a block. A new tip checks them
-//! again and drops those that are not valid any more. There is no fee market yet: the first come
-//! are served, and one block's worth is kept (item T3 of the testnet work list).
+//! Both are shared with the peer-to-peer side of the node, if it has one. New blocks and
+//! transactions then go through that side ([`Peers`]), so that the peers hear of them.
+//!
+//! Locks: the store before the mempool, and neither while [`Peers`] is called. The mempool is not
+//! locked while a template is checked, because the peers' threads look into it.
 
 use crate::chain_spec::ChainSpec;
 use crate::hex::Hex;
 use crate::jsonrpc::{result, Params, RpcError, Service};
-use crate::template::{build, fits};
+use crate::template::build;
 use core_types::asert::expand;
 use core_types::chainwork::{block_work, ChainWork};
-use core_types::codec::{txid, BlockHeader, Reader, Transaction, Wire};
+use core_types::codec::{txid, BlockHeader, CodecError, Reader, Transaction, Wire, MAX_BLOCK_TXS};
 use core_types::emission::subsidy_at_height;
 use core_types::u256::U256;
+use core_types::weight::W_MAX;
 use core_types::Hash32;
 use node::chain::{Added, ChainStore};
 use node::error::StoreError;
 use node::fs::ArchiveFs;
-use node::index::{BlockEntry, CoinChanges, UtxoIndex};
+use node::index::{BlockEntry, UtxoIndex};
+use node::mempool::{Mempool, Refused};
+use node::p2p::storage::StoreAndPool;
 use node::p2p::sync::MAX_FUTURE;
+use node::pool::{Refusal, RESERVED_WEIGHT};
 use node::rules::sha3;
 use node::template::TemplateRules;
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
-use std::sync::{Mutex, MutexGuard};
+use std::borrow::Cow;
+use std::io::{self, Write};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+/// The part of a node that talks to other nodes.
+pub trait Peers: Send + Sync {
+    /// Checks a block, stores it, and tells the peers if it is the new tip.
+    fn add_block(&self, block: &[u8]) -> Result<Added, StoreError>;
+
+    /// Checks a transaction, keeps it in the mempool that the [`Node`] has too, and tells the peers.
+    /// One that waits already counts as refused with [`Refusal::Known`].
+    fn add_payment(&self, tx: &Transaction) -> Result<Result<(), Refused>, StoreError>;
+}
 
 pub struct Node<F, I, R> {
     network: &'static str,
     genesis_id: Hash32,
     /// Seconds since 1970.
     clock: fn() -> u64,
-    state: Mutex<State<F, I, R>>,
+    chain: Arc<StoreAndPool<ChainStore<F, I, R>>>,
+    peers: Option<Box<dyn Peers>>,
+    /// Whether the full check has refused the last block with transactions.
+    fault: AtomicBool,
+    /// What the operator was last told about the file of waiting transactions.
+    told: Mutex<Option<String>>,
 }
 
-struct State<F, I, R> {
-    store: ChainStore<F, I, R>,
-    pending: Vec<Pending>,
-    /// What `pending` changes in the coins, so that a new transaction is checked alone.
-    changes: CoinChanges,
-    /// The tip on which `pending` was checked.
-    checked_on: Hash32,
-}
-
-struct Pending {
-    txid: Hash32,
-    tx: Transaction,
-    fee: u64,
+/// The node during one call, with the store locked.
+struct State<'a, F, I, R> {
+    store: MutexGuard<'a, ChainStore<F, I, R>>,
+    mempool: &'a Mutex<Mempool>,
+    fault: &'a AtomicBool,
 }
 
 impl From<StoreError> for RpcError {
@@ -112,9 +130,35 @@ struct Sent {
     fee_atoms: u64,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PendingParams {
+    after: Option<u64>,
+}
+
+/// Bytes of transactions in one answer of `getpending`. The last one can go over it by its own
+/// size.
+const PENDING_BYTES: usize = 2_000_000;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WithinParams {
+    blocks: u32,
+}
+
+#[derive(Serialize)]
+struct FeeRate {
+    /// Atoms for 1,000 units of weight.
+    rate: u64,
+}
+
 #[derive(Serialize)]
 struct Waiting {
+    /// If it changes from one page to the next, the pages do not fit together.
+    tip: Hex<Hash32>,
     transactions: Vec<Hex<Vec<u8>>>,
+    /// What to pass as `after` for the rest.
+    next: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -152,122 +196,197 @@ impl<F: ArchiveFs, I: UtxoIndex, R: TemplateRules> Node<F, I, R> {
         store: ChainStore<F, I, R>,
         clock: fn() -> u64,
     ) -> Self {
-        let checked_on = store.tip();
+        let mempool = Mutex::new(Mempool::new(store.tip()));
+        let store = Arc::new(Mutex::new(store));
+        Node::sharing(
+            network,
+            genesis_id,
+            Arc::new(StoreAndPool { store, mempool }),
+            clock,
+            None,
+        )
+    }
+
+    /// Like [`Node::new`], with a store and a mempool that `peers` use too.
+    pub fn sharing(
+        network: &'static str,
+        genesis_id: Hash32,
+        chain: Arc<StoreAndPool<ChainStore<F, I, R>>>,
+        clock: fn() -> u64,
+        peers: Option<Box<dyn Peers>>,
+    ) -> Self {
         Node {
             network,
             genesis_id,
             clock,
-            state: Mutex::new(State {
-                store,
-                pending: Vec::new(),
-                changes: CoinChanges::new(),
-                checked_on,
-            }),
+            chain,
+            peers,
+            fault: AtomicBool::new(false),
+            told: Mutex::default(),
         }
     }
 
-    fn state(&self) -> Result<MutexGuard<'_, State<F, I, R>>, RpcError> {
-        self.state.lock().map_err(|_| {
-            RpcError::new(
-                RpcError::INTERNAL,
-                "the node failed earlier and must be restarted",
-            )
+    /// Keeps the waiting transactions in this file, so that a restart does not lose them.
+    pub fn keep_waiting_in(self, path: impl Into<PathBuf>) -> io::Result<Self> {
+        let mempool = self.chain.mempool.lock();
+        mempool
+            .unwrap_or_else(PoisonError::into_inner)
+            .keep_in(path)?;
+        Ok(self)
+    }
+
+    fn state(&self) -> Result<State<'_, F, I, R>, RpcError> {
+        if self.peers.is_none() {
+            self.tell()?;
+        }
+        Ok(State {
+            store: lock(&self.chain.store)?,
+            mempool: &self.chain.mempool,
+            fault: &self.fault,
         })
+    }
+
+    /// Tells the operator once if the file of waiting transactions could not be written during an
+    /// earlier call. A node with peers changes the mempool between the calls too, so there the
+    /// program that owns it has to look.
+    fn tell(&self) -> Result<(), RpcError> {
+        let failure = lock(&self.chain.mempool)?.save_failure().map(str::to_owned);
+        let mut told = lock(&self.told)?;
+        if *told != failure {
+            if let Some(reason) = &failure {
+                // `eprintln!` panics if the output goes to the same full disk.
+                let text = "Waiting payments cannot be saved for a restart";
+                let _ = writeln!(io::stderr(), "{text}: {reason}");
+            }
+            *told = failure;
+        }
+        Ok(())
     }
 }
 
-impl<F: ArchiveFs, I: UtxoIndex, R: TemplateRules> State<F, I, R> {
-    /// Checks the pending transactions again if the tip has changed.
-    fn refresh(&mut self) -> Result<(), StoreError> {
-        let tip = self.store.tip();
-        if self.checked_on == tip {
-            return Ok(());
-        }
-        let mut next = self.store.next_block()?;
-        let mut valid = Vec::with_capacity(self.pending.len());
-        for (i, pending) in self.pending.iter().enumerate() {
-            if let Some(fee) = next.add(&pending.tx)? {
-                valid.push((i, fee));
-            }
-        }
-        self.changes = next.into_changes();
-        let mut valid = valid.into_iter().peekable();
-        let mut i = 0;
-        self.pending.retain_mut(|pending| {
-            let keep = valid.next_if(|&(at, _)| at == i);
-            i += 1;
-            keep.map(|(_, fee)| pending.fee = fee).is_some()
-        });
-        self.checked_on = tip;
-        Ok(())
-    }
+fn lock<T>(mutex: &Mutex<T>) -> Result<MutexGuard<'_, T>, RpcError> {
+    let message = "the node failed earlier and must be restarted";
+    mutex
+        .lock()
+        .map_err(|_| RpcError::new(RpcError::INTERNAL, message))
+}
 
-    /// Adds a transaction to the next block and returns its fee.
-    fn send(&mut self, id: Hash32, tx: Transaction) -> Result<u64, RpcError> {
-        self.refresh()?;
-        if let Some(known) = self.pending.iter().find(|pending| pending.txid == id) {
-            return Ok(known.fee);
-        }
-        let mut body: Vec<_> = self.pending.iter().map(|p| p.tx.clone()).collect();
-        body.push(tx.clone());
-        if !fits(&body) {
-            return Err(refused("the next block is full"));
-        }
-        let mut next = self.store.resume_block(self.changes.clone())?;
-        let fee = next.add(&tx)?;
-        let fee = fee.ok_or_else(|| refused("it is not valid in the next block"))?;
-        self.changes = next.into_changes();
-        self.pending.push(Pending { txid: id, tx, fee });
-        Ok(fee)
+impl<F: ArchiveFs, I: UtxoIndex, R: TemplateRules> State<'_, F, I, R> {
+    /// The mempool, in step with the chain. While this is held, only short work may follow.
+    fn mempool(&self, clock: u64) -> Result<MutexGuard<'_, Mempool>, RpcError> {
+        let mut mempool = lock(self.mempool)?;
+        mempool.follow(&self.store, clock)?;
+        Ok(mempool)
     }
 
     /// The next block, which has passed every rule except proof of work.
     ///
     /// If the rules for blocks refuse what the rules for single transactions accepted, one of them
-    /// is wrong. The miner then gets a block without transactions, because mining must go on.
-    fn template(&mut self, payee: &Hash32, clock: u64) -> Result<Template, RpcError> {
-        self.refresh()?;
-        for with_transactions in [true, false] {
-            if !with_transactions {
-                self.pending.clear();
-                self.changes.clear();
-            }
-            let txs: Vec<_> = self.pending.iter().map(|p| p.tx.clone()).collect();
-            // The inputs of valid transactions hold at most all coins, so the sum fits.
-            let fees = self.pending.iter().map(|p| p.fee).sum();
-            let ancestors = self.store.tip_ancestors();
-            let Some(block) = build(&ancestors, &txs, fees, payee, clock) else {
-                continue;
-            };
-            let bytes = block.encode();
-            if !self.store.check_template(&bytes)? {
-                continue;
-            }
-            let height = ancestors.height();
-            let target = expand(block.header.n_bits.get()).unwrap_or(U256::ZERO);
-            return Ok(Template {
-                height,
-                parent: Hex(block.header.prev_hash),
-                target: Hex(target.to_be_bytes()),
-                reward_atoms: subsidy_at_height(height) + fees,
-                fee_atoms: fees,
-                block: Hex(bytes),
-            });
+    /// is wrong. The miner then gets a block without transactions at once, because mining must go
+    /// on. The next call looks for the transaction that is to blame, and takes it out.
+    fn template(&self, payee: &Hash32, clock: u64) -> Result<Template, RpcError> {
+        let mempool = self.mempool(clock)?;
+        let room = W_MAX - RESERVED_WEIGHT;
+        let chosen = mempool.pool().select(room, MAX_BLOCK_TXS - 1);
+        let chosen = chosen.iter().filter_map(|id| mempool.pool().get(id));
+        let chosen: Result<Vec<_>, _> = chosen
+            .map(|payment| {
+                Ok((
+                    Transaction::decode(&payment.bytes)?,
+                    payment.fee,
+                    payment.txid,
+                ))
+            })
+            .collect();
+        drop(mempool);
+        let chosen = chosen.map_err(|_: CodecError| {
+            RpcError::new(RpcError::INTERNAL, "a waiting transaction is damaged")
+        })?;
+        if let Some(template) = self.block_of(&chosen, payee, clock)? {
+            self.fault.store(false, Ordering::SeqCst);
+            return Ok(template);
         }
-        let message = "this node's rules refuse even an empty block";
-        Err(RpcError::new(RpcError::INTERNAL, message))
+        let mut good = self.block_of(&[], payee, clock)?.ok_or_else(|| {
+            let message = "this node's rules refuse even an empty block";
+            RpcError::new(RpcError::INTERNAL, message)
+        })?;
+        if !self.fault.swap(true, Ordering::SeqCst) {
+            return Ok(good);
+        }
+        // The first `low` transactions are fine, and the first `high` are not.
+        let (mut low, mut high) = (0, chosen.len());
+        while high - low > 1 {
+            let middle = low + (high - low) / 2;
+            match self.block_of(&chosen[..middle], payee, clock)? {
+                Some(template) => (low, good) = (middle, template),
+                None => high = middle,
+            }
+        }
+        if let Some((_, _, txid)) = chosen.get(low) {
+            lock(self.mempool)?.remove(*txid);
+        }
+        self.fault.store(false, Ordering::SeqCst);
+        Ok(good)
     }
 
-    fn waiting(&mut self) -> Result<Waiting, RpcError> {
-        self.refresh()?;
-        let transactions = self.pending.iter().map(|p| Hex(p.tx.encode()));
+    /// The next block with these transactions, or `None` if the rules refuse it.
+    fn block_of(
+        &self,
+        chosen: &[(Transaction, u64, Hash32)],
+        payee: &Hash32,
+        clock: u64,
+    ) -> Result<Option<Template>, RpcError> {
+        let txs: Vec<_> = chosen.iter().map(|(tx, ..)| tx.clone()).collect();
+        // The inputs of valid transactions hold at most all coins, so the sum fits.
+        let fees = chosen.iter().map(|(_, fee, _)| fee).sum();
+        let ancestors = self.store.tip_ancestors();
+        let Some(block) = build(&ancestors, &txs, fees, payee, clock) else {
+            return Ok(None);
+        };
+        let bytes = block.encode();
+        if !self.store.check_template(&bytes)? {
+            return Ok(None);
+        }
+        let height = ancestors.height();
+        let target = expand(block.header.n_bits.get()).unwrap_or(U256::ZERO);
+        Ok(Some(Template {
+            height,
+            parent: Hex(block.header.prev_hash),
+            target: Hex(target.to_be_bytes()),
+            reward_atoms: subsidy_at_height(height) + fees,
+            fee_atoms: fees,
+            block: Hex(bytes),
+        }))
+    }
+
+    fn waiting(&self, after: Option<u64>, clock: u64) -> Result<Waiting, RpcError> {
+        let mempool = self.mempool(clock)?;
+        let arrivals = mempool.arrivals(after);
+        let mut bytes = 0;
+        let fits = arrivals.iter().take_while(|(_, payment)| {
+            let more = bytes < PENDING_BYTES;
+            bytes += payment.bytes.len();
+            more
+        });
+        let count = fits.count();
+        let (page, rest) = arrivals.split_at(count);
+        let transactions = page.iter().map(|(_, p)| Hex(p.bytes.to_vec()));
         Ok(Waiting {
+            tip: Hex(self.store.tip()),
             transactions: transactions.collect(),
+            next: page.last().map(|(at, _)| *at).filter(|_| !rest.is_empty()),
         })
     }
 
-    fn info(&mut self, genesis_id: Hash32) -> Result<ChainInfo, RpcError> {
-        self.refresh()?;
+    fn fee_rate(&self, blocks: u32, clock: u64) -> Result<u64, RpcError> {
+        Ok(self
+            .mempool(clock)?
+            .pool()
+            .rate_within(blocks.into(), clock))
+    }
+
+    fn info(&self, genesis_id: Hash32, clock: u64) -> Result<ChainInfo, RpcError> {
+        let pending_transactions = self.mempool(clock)?.waiting();
         let tip = self.tip()?;
         Ok(ChainInfo {
             genesis_id: Hex(genesis_id),
@@ -282,17 +401,17 @@ impl<F: ArchiveFs, I: UtxoIndex, R: TemplateRules> State<F, I, R> {
                 .rev()
                 .flat_map(|l| l.to_be_bytes())
                 .collect()),
-            pending_transactions: self.pending.len(),
+            pending_transactions,
         })
     }
 
-    fn tip(&self) -> Result<&BlockEntry, RpcError> {
-        let tip = self.store.active_block(self.store.height());
+    fn tip(&self) -> Result<BlockEntry, RpcError> {
+        let tip = self.store.active_block(self.store.height())?;
         tip.ok_or_else(|| RpcError::new(RpcError::INTERNAL, "the active chain is empty"))
     }
 
     fn block_at(&self, height: u64) -> Result<Option<BlockAt>, RpcError> {
-        let Some(id) = self.store.active_block(height).map(|entry| entry.id) else {
+        let Some(id) = self.store.active_block(height)?.map(|entry| entry.id) else {
             return Ok(None);
         };
         let block = self.store.block(&id)?;
@@ -303,15 +422,16 @@ impl<F: ArchiveFs, I: UtxoIndex, R: TemplateRules> State<F, I, R> {
     }
 
     fn work_above(&self, id: &Hash32) -> Result<Option<WorkAbove>, RpcError> {
-        let Some(height) = self.store.active_height(id) else {
+        let Some(height) = self.store.active_height(id)? else {
             return Ok(None);
         };
         let tip = self.tip()?;
         // Genesis has no work, so nothing is missing if there is no block below.
         let below = height
             .checked_sub(1)
-            .and_then(|h| self.store.active_block(h));
-        let below = below.map_or(ChainWork::ZERO, |entry| entry.work);
+            .map(|h| self.store.active_block(h))
+            .transpose()?;
+        let below = below.flatten().map_or(ChainWork::ZERO, |entry| entry.work);
         let too_much = || RpcError::new(RpcError::INTERNAL, "the work is out of range");
         let work = work_between(&below, &tip.work).ok_or_else(too_much)?;
         let one = expand(tip.n_bits).and_then(|target| block_work(&target));
@@ -345,7 +465,7 @@ fn work_between(from: &ChainWork, to: &ChainWork) -> Option<U256> {
     }
 }
 
-fn refused(reason: &'static str) -> RpcError {
+fn refuse(reason: impl Into<Cow<'static, str>>) -> RpcError {
     RpcError::new(RpcError::TRANSACTION_REFUSED, reason)
 }
 
@@ -363,7 +483,7 @@ where
             }
             "getchaininfo" => {
                 let NoParams {} = params.read()?;
-                result(&self.state()?.info(self.genesis_id)?)
+                result(&self.state()?.info(self.genesis_id, (self.clock)())?)
             }
             "getblocktemplate" => {
                 let params: TemplateParams = params.read()?;
@@ -378,18 +498,23 @@ where
             "sendtransaction" => {
                 let params: SendParams = params.read()?;
                 let tx = Transaction::decode(&params.transaction.0)
-                    .map_err(|_| refused("these bytes are not a transaction"))?;
+                    .map_err(|_| refuse("these bytes are not a transaction"))?;
                 let id = txid(&sha3, tx.base());
-                let fee_atoms = self.state()?.send(id, tx)?;
+                let fee_atoms = self.send(&tx, &id)?;
                 result(&Sent {
                     txid: Hex(id),
                     fee_atoms,
                 })
             }
             "getpending" => {
-                let NoParams {} = params.read()?;
-                let waiting = self.state()?.waiting()?;
+                let params: PendingParams = params.read()?;
+                let waiting = self.state()?.waiting(params.after, (self.clock)())?;
                 result(&waiting)
+            }
+            "getfeerate" => {
+                let params: WithinParams = params.read()?;
+                let rate = self.state()?.fee_rate(params.blocks, (self.clock)())?;
+                result(&FeeRate { rate })
             }
             "getblock" => {
                 let params: HeightParams = params.read()?;
@@ -407,7 +532,36 @@ where
     }
 }
 
-impl<F: ArchiveFs, I: UtxoIndex, R: TemplateRules> Node<F, I, R> {
+impl<F, I, R> Node<F, I, R>
+where
+    F: ArchiveFs + Send,
+    I: UtxoIndex + Send,
+    R: TemplateRules + Send,
+{
+    /// Adds a transaction to the waiting ones and returns its fee. One that waits already is fine.
+    fn send(&self, tx: &Transaction, id: &Hash32) -> Result<u64, RpcError> {
+        let clock = (self.clock)();
+        let added = match &self.peers {
+            Some(peers) => peers.add_payment(tx)?,
+            None => {
+                let state = self.state()?;
+                let added = lock(state.mempool)?.add(&state.store, tx, clock)?;
+                added.map(drop)
+            }
+        };
+        match added {
+            Ok(()) | Err(Refused::Unwanted(Refusal::Known)) => {}
+            Err(refused) => return Err(refuse(refused.to_string())),
+        }
+        let mempool = lock(&self.chain.mempool)?;
+        let payment = mempool.pool().get(id);
+        let missing = || {
+            let message = "the transaction was accepted, and has left the waiting ones already";
+            RpcError::new(RpcError::INTERNAL, message)
+        };
+        payment.map(|payment| payment.fee).ok_or_else(missing)
+    }
+
     fn submit(&self, block: &[u8]) -> Result<&'static str, RpcError> {
         // Such a block is not invalid, only early, so it is neither stored nor judged
         // (`rfcs/specs/wave2-tier1-consensus.md` §3.4 item 2).
@@ -415,8 +569,17 @@ impl<F: ArchiveFs, I: UtxoIndex, R: TemplateRules> Node<F, I, R> {
         if header.is_ok_and(|h| h.timestamp.get() > (self.clock)().saturating_add(MAX_FUTURE)) {
             return Ok("too_early");
         }
-        Ok(match self.state()?.store.add_block(block)? {
-            Added::Active => "active",
+        let added = match &self.peers {
+            Some(peers) => peers.add_block(block)?,
+            None => self.state()?.store.add_block(block)?,
+        };
+        Ok(match added {
+            Added::Active => {
+                // Its payments wait again if it leaves the chain, so the list has to see it. The
+                // block is stored either way, and after an error the next call goes on.
+                drop(self.state()?.mempool((self.clock)()));
+                "active"
+            }
             Added::SideBranch => "side_branch",
             Added::Invalid => "invalid",
             Added::UnknownParent => "unknown_parent",

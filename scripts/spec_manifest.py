@@ -6,8 +6,11 @@ any failure exits 1 with one reason on stderr and writes nothing to stdout.
 
     python3 scripts/spec_manifest.py generate --commit <rev> > SPEC-MANIFEST.sha256
     python3 scripts/spec_manifest.py verify --commit <rev> [--manifest <file>]
+    python3 scripts/spec_manifest.py check --commit <rev>
 
-`verify` without --manifest checks the SPEC-MANIFEST.sha256 blob committed at <rev>.
+`verify` without --manifest checks the SPEC-MANIFEST.sha256 blob committed at <rev>. CI runs `check`:
+it is `verify` once that file is committed and `generate` before, except that it passes, with a
+message, while no consensus component has been admitted.
 
 Everything is read from Git objects, never the working tree. The Lean import closure needs `lake` on
 PATH and is computed twice on a clean export of the commit: from source headers by the pinned `lean`
@@ -68,6 +71,10 @@ Module = tuple[str, str]
 
 class ManifestError(Exception):
     """One reason the manifest cannot be produced or does not verify."""
+
+
+class NothingAdmitted(ManifestError):
+    """The registry is well formed and lists no spec."""
 
 
 def show(path: str) -> str:
@@ -192,9 +199,8 @@ def parse_registry(text: str) -> dict[str, list[str]]:
     for key in keys:
         if key not in found:
             raise ManifestError(f"{key} is missing from {REGISTRY}")
-    if not found["consensus_spec_files"]:
-        raise ManifestError(f"consensus_spec_files is empty in {REGISTRY}: "
-                            "no consensus component has been admitted yet")
+    if found["consensus_vector_files"] and not found["consensus_spec_files"]:
+        raise ManifestError(f"{REGISTRY} lists vector files but no spec")
     return found
 
 
@@ -540,6 +546,10 @@ def build_manifest(commit: Commit) -> bytes:
 
     locked = parse_locked_specs(commit.text(FORMALIZATION))
     patterns = parse_g1_patterns(commit.text(CI_GATES))
+    anchors = parse_emission_anchors(commit.text(WAVE2))
+    if not specs:  # After the parsers, so that `check` reports a file they cannot read already now.
+        raise NothingAdmitted(f"consensus_spec_files is empty in {REGISTRY}: "
+                              "no consensus component has been admitted yet")
     for spec in specs:
         if not spec.endswith("Spec.lean"):
             raise ManifestError(f"{show(spec)} in consensus_spec_files is not a *Spec.lean file")
@@ -548,7 +558,6 @@ def build_manifest(commit: Commit) -> bytes:
         if not shell_match(spec, patterns):
             raise ManifestError(f"{spec} matches no G1 lock pattern in {CI_GATES}")
     if any(spec.rpartition("/")[2] == "EmissionSpec.lean" for spec in specs):
-        anchors = parse_emission_anchors(commit.text(WAVE2))
         if not any(holds_anchors(commit.blob(path), anchors) for path in vectors):
             raise ManifestError("consensus_spec_files lists EmissionSpec.lean, but no file in "
                                 "consensus_vector_files holds the wave2 §5 emission anchors")
@@ -587,21 +596,27 @@ def main(argv: list[str] | None = None) -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     generate = commands.add_parser("generate", help="print the manifest to stdout")
     verify = commands.add_parser("verify", help="regenerate and compare byte for byte")
-    for command in (generate, verify):
+    check = commands.add_parser("check", help=f"verify {MANIFEST} if it is committed, else generate")
+    for command in (generate, verify, check):
         command.add_argument("--commit", required=True, help="launch commit")
     verify.add_argument("--manifest", type=Path,
                         help=f"file to check (default: {MANIFEST} as committed at --commit)")
     args = parser.parse_args(argv)
+    given = None
     try:
         commit = Commit(args.repo, args.commit)
-        given = None
-        if args.command == "verify":
-            given = args.manifest.read_bytes() if args.manifest else commit.blob(MANIFEST)
+        if args.command == "verify" and args.manifest:
+            given = args.manifest.read_bytes()
+        elif args.command == "verify" or (args.command == "check" and MANIFEST in commit.tree):
+            given = commit.blob(MANIFEST)
         manifest = build_manifest(commit)
         if given is not None and given != manifest:
             raise ManifestError(f"manifest does not match commit {commit.sha}: "
                                 + describe_difference(manifest, given))
     except (ManifestError, OSError) as exc:
+        if args.command == "check" and given is None and isinstance(exc, NothingAdmitted):
+            print(f"spec_manifest: nothing to generate: {exc}", file=sys.stderr)
+            return 0
         print(f"spec_manifest: error: {exc}", file=sys.stderr)
         return 1
     if given is None:
