@@ -75,7 +75,7 @@ Aegis v1 is the phone verifier in Relay mode with QR signers and with Trezor dev
 | 3 | User trial | Find at least five people | v1 release |
 | 4 | Store | Developer account, release signing key, privacy policy | v1 release |
 
-Open follow-ups on GitHub include #392 (apply limits on server data before memory is used), #400 and #405 (mutation tests, fmt and clippy in CI), and #252 and #268 (the phase 5 proof track, not a v1 gate). #262, #270 and #284 are still open and may only need closing.
+Open follow-ups on GitHub include #400 (mutation tests), #405 (`cargo fmt` for three crates), and #252 and #268 (the phase 5 proof track, not a v1 gate).
 
 ## 5. Earlier Aegis issues and PRs
 
@@ -85,6 +85,6 @@ These predate the phone-verifier direction; the treasury continuity plan is on h
 | --- | --- | --- |
 | #217 | Umbrella: can Aegis prevent more payment mistakes than Suite and Sparrow? | Keep; the v1 PRs cite it |
 | #219, #223, #225 | Compiled recipient-check and AArch64 guard proofs | Keep as the phase 5 proof track |
-| #218, #231, #232 | Suite / Sparrow / Aegis comparison | Keep #218 and #231 for the phase 2 trial; rebase or close #232 |
-| #222, #226, #227, #228 | Intent and report architecture, Trezor handoff binding | Close or park; the phone verifier and `aegis-trezor` replace this desktop handoff |
-| #200–#214 (AEGIS-01 to AEGIS-15) | Earlier multi-chain sprint plan | Close or mark archived; none is in the v1 or later-phase plan |
+| #218, #231 | Suite / Sparrow / Aegis comparison | Keep for the phase 2 trial. The draft #232 is closed |
+| #222, #227 | Intent and report architecture, Trezor handoff binding | Closed on 2026-12-25; the phone verifier and `aegis-trezor` replace this desktop handoff. The drafts #226, #228 and #276 are closed; the ideas of #276 are kept in #218 |
+| #200–#214 (AEGIS-01 to AEGIS-15) | Earlier multi-chain sprint plan | Closed on 2026-12-25; none is in the v1 or later-phase plan |

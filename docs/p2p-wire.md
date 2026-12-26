@@ -21,7 +21,7 @@ These are used here and not repeated:
 | When a block is rejected, deferred or cached as invalid | Wave 2 §3.4 |
 | Block weight and `B_MAX = 2,097,152` bytes | Wave 2 §4.5 |
 
-Below, `Header`, `Transaction` and `Block` mean exactly those encodings. A header is 144 bytes. If [#72](https://github.com/post-quantum-reserve/core/issues/72) changes that before the freeze, the sizes derived from it here change too.
+Below, `Header`, `Transaction` and `Block` mean exactly those encodings. A header is 144 bytes.
 
 ## 2. Conventions
 
@@ -689,10 +689,10 @@ At step 4 the node checks everything itself. No step trusts a peer's height, ser
 | OPEN-11 | How first peers are authenticated on Mainnet (section 10) | No signing keys, decided for the first testnet | A maintainer decision before Mainnet: signed seed lists, or operators who promise to keep their addresses |
 | OPEN-12 | Address groups by operator | /16 and /32 | Whether a map can be maintained without a trusted publisher |
 | OPEN-13 | Limits in section 11 | As listed | Measurements in slice N4 |
-| OPEN-14 | Messages for light clients: Merkle proofs, filters, history proofs | None. A light client can already sync headers | [#96](https://github.com/post-quantum-reserve/core/issues/96) and #72 |
+| OPEN-14 | Messages for light clients: Merkle proofs, filters, history proofs | None. A light client can already sync headers | [#96](https://github.com/post-quantum-reserve/core/issues/96) |
 | OPEN-15 | Serving old blocks without signatures | None. A node serves a block whole or not at all | A decision on pruning witnesses in #86 |
 
-[RFC-006](https://github.com/post-quantum-reserve/core/pull/88) is an open draft on the node's internal design: storage, threads and dependencies. This file covers only what crosses the connection, and takes from that draft headers-first sync, address groups, compact blocks and the bounded deferral queue.
+[RFC-006](https://github.com/post-quantum-reserve/core/pull/88) was a draft on the node's internal design: storage, threads and dependencies. It was closed on 2026-12-25. This file covers only what crosses the connection, and took from that draft headers-first sync, address groups, compact blocks and the bounded deferral queue.
 
 ## 14. Example bytes
 
