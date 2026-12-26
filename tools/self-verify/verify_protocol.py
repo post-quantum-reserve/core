@@ -395,7 +395,7 @@ def verify_g2_lean(
                 "stderr_tail": exp.stderr[-500:],
             }
             all_ok = False
-        elif exp.stdout == vec_file.read_text(encoding="utf-8"):
+        elif exp.stdout.encode("utf-8") == vec_file.read_bytes():
             vector_results[rel_vec] = {"status": "pass"}
         else:
             vector_results[rel_vec] = {

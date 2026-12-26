@@ -146,18 +146,18 @@ class TestSelfVerifyProtocol(unittest.TestCase):
         self.assertIn("lean/mersenne31", pkgs)
         self.assertIn("lean/domain-merkle", pkgs)
 
-    def run_g2_with_exports(self, root: Path, table: str) -> dict:
-        """G2 on a small tree, with a `lake` whose programs print "{}"."""
+    def run_g2_with_exports(self, root: Path, table: str, committed: bytes = b"{}\n") -> dict:
+        """G2 on a small tree, with a `lake` whose programs print "{}" and a line feed."""
         (root / "scripts").mkdir()
         (root / "scripts" / "lean_check.py").write_text(table, encoding="utf-8")
         (root / "lean" / "demo").mkdir(parents=True)
         (root / "lean" / "demo" / "lakefile.lean").write_text("lean_exe axioms\n", encoding="utf-8")
         (root / "vectors").mkdir()
         for name in ("listed.json", "other.json"):
-            (root / "vectors" / name).write_text("{}", encoding="utf-8")
+            (root / "vectors" / name).write_bytes(committed)
 
         def run(cmd, cwd):
-            return subprocess.CompletedProcess(cmd, 0, "{}", "")
+            return subprocess.CompletedProcess(cmd, 0, "{}\n", "")
 
         with mock.patch("shutil.which", return_value="lake"), mock.patch.object(
             vp, "_run_cmd", side_effect=run
@@ -190,6 +190,13 @@ class TestSelfVerifyProtocol(unittest.TestCase):
         self.assertEqual(result["status"], "fail")
         self.assertEqual(result["vectors"]["vectors/listed.json"]["status"], "pass")
         self.assertEqual(result["vectors"]["vectors/other.json"]["status"], "fail")
+
+    def test_g2_compares_line_endings_too(self) -> None:
+        table = 'VECTORS = {"demo": {"a": "listed.json", "b": "other.json"}}\n'
+        for committed in (b"{}\r\n", b"{}\r"):
+            with self.subTest(committed=committed), tempfile.TemporaryDirectory() as tmp:
+                result = self.run_g2_with_exports(Path(tmp), table, committed)
+                self.assertEqual({v["status"] for v in result["vectors"].values()}, {"fail"})
 
     def test_g2_fails_when_the_list_of_programs_cannot_be_read(self) -> None:
         for table in ("", "VECTORS = {}\n", "VECTORS = load()\n", "VECTORS = {\n", "VECTORS = [1]\n",
