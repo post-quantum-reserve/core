@@ -1174,8 +1174,10 @@ fn every_pre_sign_finding_variant_reports_hand_worked_position_expected_and_actu
         ("intended_amount_mismatch", json!(40_000), json!(45_000)),
         ("intended_output_count", json!(1), json!(2)),
         (
+            // The payment does not pay it, so the default report leaves out
+            // where the owner meant to pay (#686, F-38).
             "intended_script_mismatch",
-            json!("bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu"),
+            Value::Null,
             json!(["bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4", harbor_addr]),
         ),
     ] {
@@ -1187,6 +1189,11 @@ fn every_pre_sign_finding_variant_reports_hand_worked_position_expected_and_actu
         assert_eq!(f["expected"], exp, "{rule}");
         assert_eq!(f["actual"], act, "{rule}");
     }
+
+    assert_eq!(
+        find_rule(&vc_acc, "intended_script_mismatch")["expected"],
+        "bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu"
+    );
 
     let f_unint_def = find_rule(&vc_def, "unintended_payee");
     assert_eq!(f_unint_def["severity"], "REJECT");

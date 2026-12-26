@@ -446,7 +446,7 @@ fn explain_shared_change(mut v: Value, ctx: &aegis_check::rules::Context, p: &Ps
     unused.chain.used.retain(|s| !taken(s));
     let own = summarize(&unused, p, n);
     v["shared_change"] = json!(true);
-    v["tampering"] = json!(own.findings.iter().any(Finding::is_tampering));
+    v["tampering"] = json!(fs.iter().any(|f| f.is_tampering() && !is_shared_change(ctx, p, f)));
     v["findings"] = core::iter::once(describe::CHANGE_USED_BY_ANOTHER.to_string())
         .chain(own.findings.iter().map(|f| describe::finding(f, n)))
         .collect();

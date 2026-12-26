@@ -356,7 +356,7 @@ The report lets someone else, such as a wallet maker, an exchange or an investig
 - each output's amount, address and class (payee, change, self or unknown);
 - the height, hash and time of the chain tip used.
 
-**Left out by default:** extended public keys, public keys, derivation paths, fingerprints, payee names and labels. The owner sees the exact contents before sharing. A separate choice, with a warning, adds those values and the account details that a full recheck with the command-line checker needs.
+**Left out by default:** extended public keys, public keys, derivation paths, fingerprints, payee names and labels, and a payee address that the payment does not pay. The owner sees the exact contents before sharing. A separate choice, with a warning, adds those values and the account details that a full recheck with the command-line checker needs.
 
 **Always left out:** signatures, witnesses and any signed transaction. A valid signed transaction in a report could be broadcast by whoever reads it. The phone's local record follows the same rule for anything it exports.
 

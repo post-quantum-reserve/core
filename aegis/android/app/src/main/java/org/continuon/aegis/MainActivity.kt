@@ -747,7 +747,7 @@ class MainActivity : Activity() {
     /** Built on this phone (§3.5): the instruction came with the payment from
      * Rust, or says it is a move (§4.6), and no computer took part. Another
      * amount is another payment. */
-    private fun built(intended: String) = intended.isNotEmpty() && JSONObject(intended).let { it.optBoolean("built") || it.has("move") }
+    private fun built(intended: String) = intended.isNotEmpty() && JSONObject(intended).let { it.optBoolean("built") || it.opt("move").let { m -> m == true || m is String } }
 
     private fun intendedField(intended: String, k: String): String =
         if (intended.isEmpty()) "" else JSONObject(intended).opt(k)?.toString() ?: ""

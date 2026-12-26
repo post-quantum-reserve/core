@@ -3592,6 +3592,10 @@ fn a_payment_whose_change_address_another_approved_payment_used_blames_no_comput
         let altered = unhex(&format!("{}{wrong}{}", &h[..at], &h[at + right.len()..])).unwrap();
         let s = app.check(&altered, &c, t, None);
         assert_eq!((&s["decision"], s["findings"].to_string().contains("does not match your account")), (&json!("REJECT"), shared), "{s}");
+        // The shared address does not explain wrong key data (#686, F-09).
+        assert_eq!(s["tampering"], true, "{s}");
+        let report: Value = serde_json::from_str(s["report"]["default"].as_str().unwrap()).unwrap();
+        assert!(report["findings"].as_array().unwrap().iter().any(|f| f["tampering"] == true), "{report}");
         // A cap between the two is not reported as exceeded, one below both is.
         // The second payment, 31,500 with its fee, counts for the day and the month.
         for (kind, text, between, below) in [
