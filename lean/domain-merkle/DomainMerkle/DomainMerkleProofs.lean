@@ -639,6 +639,15 @@ theorem verify_reject_of_ge (bytes : List UInt8) {i n : Nat} (h : n ≤ i)
   rw [decide_eq_false_iff_not]
   exact hnot
 
+/-- **Sibling length.** No input verifies with a sibling that is not 32 bytes long.
+The locked statements do not need this check, so it is stated here. -/
+theorem verify_rejects_sibling_length (bytes : List UInt8) (i n : Nat) {π : List Digest}
+    (r : Digest) {s : Digest} (hs : s ∈ π) (hl : s.length ≠ 32) :
+    verify H bytes i n π r = false := by
+  unfold verify
+  rw [decide_eq_false_iff_not]
+  exact fun h => hl (h.2.2.1 s hs)
+
 /-- **Padding (extraction, same-depth counts).** Even if `leaf_count` is
 overstated to any claimed count `n'` of the *same depth* as the true
 count `n = leaves.length` (e.g. `n = 5` with `n' = 6` or `7`, the case
