@@ -1734,6 +1734,22 @@ class RepoLintTests(unittest.TestCase):
             self.assertIn("NOPE.md", msgs)
             self.assertIn(".agents/nope", msgs)
 
+        with self.subTest("accepts_the_organization_name_from_before_the_rename"), tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _scaffold_valid_repo(root)
+            card_path = root / ".well-known" / "agent-card.json"
+            old_card = card_path.read_text(encoding="utf-8").replace("continuon-org/core/", "post-quantum-reserve/core/")
+            card_path.write_text(old_card, encoding="utf-8")
+            self.assertEqual(repo_lint.check_discovery_manifests(root), [])
+
+            card = json.loads(old_card)
+            card["endpoints"]["missingBlob"] = "https://github.com/post-quantum-reserve/core/blob/main/NOPE.md"
+            card["endpoints"]["otherRepo"] = "https://github.com/post-quantum-reserve/core-copy/issues"
+            card_path.write_text(json.dumps(card, indent=2) + "\n", encoding="utf-8")
+            msgs = "\n".join(f.format() for f in repo_lint.check_discovery_manifests(root))
+            self.assertIn("NOPE.md", msgs)
+            self.assertIn("endpoints.otherRepo", msgs)
+
         with self.subTest("rejects_spoofed_origins_and_allows_fragment_deep_links"), tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             _scaffold_valid_repo(root)
