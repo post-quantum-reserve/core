@@ -9,6 +9,7 @@ tests (G3), and computes a deterministic SHA-256 fingerprint over specs and vect
 from __future__ import annotations
 
 import argparse
+import ast
 import hashlib
 import json
 import os
@@ -37,12 +38,8 @@ ALLOWED_PERMISSIVE_SPDX = {
 
 AXIOMS_EXEMPT_PACKAGES = {"lean/open-challenges"}
 
-VECTOR_EXPORTS: list[tuple[str, str, str]] = [
-    ("lean/monetary-invariants", "export-vectors", "vectors/verified_vectors.json"),
-    ("lean/monetary-invariants", "export-emission-vectors", "vectors/emission_vectors.json"),
-    ("lean/mersenne31", "export-vectors", "vectors/mersenne31_vectors.json"),
-    ("lean/domain-merkle", "export-vectors", "vectors/domain_merkle_vectors.json"),
-]
+# Gate G2 keeps the only list of the programs that print the files in vectors/.
+VECTOR_LIST = "scripts/lean_check.py"
 
 REQUIRED_GATES = ("g0_licenses", "g2_lean4_axioms", "g3_rust_tests")
 
@@ -287,6 +284,31 @@ def discover_lean_packages(repo_root: Path = REPO_ROOT) -> list[str]:
     return pkgs
 
 
+def read_vector_exports(repo_root: Path) -> list[tuple[str, str, str]]:
+    """Read (package, program, vector file) from `VECTORS` in lean_check.py, without running it.
+
+    A second list here once missed 9 of 13 files. Raises ValueError if the list cannot be read.
+    """
+    try:
+        tree = ast.parse((repo_root / VECTOR_LIST).read_text(encoding="utf-8"))
+        [table] = [
+            ast.literal_eval(node.value)
+            for node in tree.body
+            if isinstance(node, ast.Assign)
+            and [ast.unparse(target) for target in node.targets] == ["VECTORS"]
+        ]
+        exports = [
+            ("lean/" + pkg, exe, "vectors/" + vec)
+            for pkg, programs in table.items()
+            for exe, vec in programs.items()
+        ]
+    except (OSError, SyntaxError, ValueError, TypeError, AttributeError) as e:
+        raise ValueError(f"cannot read VECTORS in {VECTOR_LIST}: {e}") from e
+    if not exports:
+        raise ValueError(f"VECTORS in {VECTOR_LIST} is empty")
+    return exports
+
+
 def verify_g2_lean(
     repo_root: Path = REPO_ROOT, require_all_tools: bool = False
 ) -> dict[str, Any]:
@@ -346,7 +368,19 @@ def verify_g2_lean(
         pkg_results[rel_pkg] = entry
 
     vector_results: dict[str, Any] = {}
-    for rel_pkg, exe, rel_vec in VECTOR_EXPORTS:
+    try:
+        exports = read_vector_exports(repo_root)
+    except ValueError as e:
+        exports = []
+        vector_results[VECTOR_LIST] = {"status": "fail", "detail": str(e)}
+        all_ok = False
+    printed = {rel_vec for _, _, rel_vec in exports}
+    for vec_file in sorted((repo_root / "vectors").glob("*.json")):
+        rel_vec = f"vectors/{vec_file.name}"
+        if rel_vec not in printed:
+            vector_results[rel_vec] = {"status": "fail", "detail": f"no program in {VECTOR_LIST} prints it"}
+            all_ok = False
+    for rel_pkg, exe, rel_vec in exports:
         pkg_dir = repo_root / rel_pkg
         vec_file = repo_root / rel_vec
         if not pkg_dir.is_dir() or not vec_file.is_file():
@@ -361,7 +395,7 @@ def verify_g2_lean(
                 "stderr_tail": exp.stderr[-500:],
             }
             all_ok = False
-        elif exp.stdout == vec_file.read_text(encoding="utf-8"):
+        elif exp.stdout.encode("utf-8") == vec_file.read_bytes():
             vector_results[rel_vec] = {"status": "pass"}
         else:
             vector_results[rel_vec] = {

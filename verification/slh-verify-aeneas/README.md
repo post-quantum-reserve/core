@@ -48,7 +48,7 @@ The existing crates do not translate (tried with nightly-2026.12.07, unmodified)
 | --- | --- |
 | `slh-dsa` 0.2.0 | Charon extracts it, Aeneas stops with 199 errors. Every key and signature is a `hybrid_array::Array`, whose traits refer to each other in a circle |
 | `fips205` 0.5.0 | Refused: the hash functions are function pointers in a struct |
-| Rattle (#274) | Not tried. By its own README a research preview, with x86-64 only and known soundness holes in the checker |
+| Rattle (#274, closed without a trial) | Not tried. By its own README a research preview, with x86-64 only and known soundness holes in the checker |
 | This crate, about 480 lines | Translates without axioms |
 
 ## Do the tests and proofs notice a mistake?
