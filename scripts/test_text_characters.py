@@ -60,16 +60,51 @@ class TextCharacters(unittest.TestCase):
         codes = [*range(0x00, 0x09), *range(0x0B, 0x20), *range(0x7F, 0xA1), 0xAD, 0x061C, 0x1680, 0x180E]
         codes += [*range(0x2000, 0x2010), *range(0x2028, 0x2030), *range(0x205F, 0x2065), *range(0x2066, 0x2070)]
         codes += [0x3000, 0xFEFF, 0xE0001, 0xE0041]
+        # These count as letters, marks or symbols, but show nothing.
+        codes += [0x034F, 0x115F, 0x1160, 0x17B4, 0x17B5, *range(0x180B, 0x1810), 0x2800, 0x3164, 0xFFA0]
+        codes += [*range(0xFE00, 0xFE10), 0xE0100, 0xE01EF]
         for code in codes:
             with self.subTest(hex(code)):
                 self.assertEqual(self.lint({"a": f"one\ntwo {chr(code)}\n".encode()}, git=False), [("a", 2)])
 
     def test_ordinary_text_passes(self) -> None:
-        text = "\ttab, space, é, ∀ x ≤ 2⁶⁴, “quotes”, –, …, 漢字, ✅, ⚠️\n"
+        text = "\ttab, space, é, ∀ x ≤ 2⁶⁴, “quotes”, –, …, 漢字, ✅, ⚠️, ↔️, 1️⃣\n"
         self.assertEqual(self.lint({"a.md": text.encode(), "empty": b""}), [])
 
+    def test_an_emoji_sign_only_where_it_makes_an_emoji(self) -> None:
+        for text in ("a\ufe0f", "\u00e9\ufe0f", "1\ufe0f", "+\ufe0f", "\u26a0\ufe0f\ufe0f", "\u26a0\ufe0e", "\u2800\ufe0f", "\ufe0f"):
+            with self.subTest(ascii(text)):
+                self.assertEqual(self.lint({"a.md": text.encode()}, git=False), [("a.md", 1)])
+
+    def test_file_names(self) -> None:
+        for name in ("a\u3164", "a\u202e/b", "a\nb", "a\tb", "a\u00a0b"):
+            with self.subTest(ascii(name)):
+                self.assertEqual(self.lint({name: b""}), [(ascii(name), 0)])
+        self.assertEqual(self.lint({"é ⚠️.md": b""}), [])
+
+    def test_a_python_file_in_another_encoding(self) -> None:
+        """Python runs the exec. A check that reads UTF-8 sees a comment."""
+        planted = b"# coding: raw_unicode_escape\n# text \\u000aexec('')\n"
+        for name, text in (
+            ("a.py", planted),
+            ("a.py", b"#!/usr/bin/env python3\n" + planted),
+            ("a.py", b"\n  # vim: set fileencoding=utf-7 :\n"),
+            ("tool", b"#!/usr/bin/env python3\n# -*- coding: utf-7 -*-\n"),
+        ):
+            with self.subTest(name=name, text=text):
+                self.assertEqual(self.lint({name: text}), [(name, 1)])
+        self.assertEqual(self.lint({"a.py": b"import x\n\n# coding: text\n", "a.md": b"# Address coding: text\n"}), [])
+
+    def test_a_submodule_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            subprocess.run(["git", "init", "-q", td], check=True)
+            (Path(td) / "sub").mkdir()
+            entry = f"160000,{'1' * 40},sub"
+            subprocess.run(["git", "-C", td, "update-index", "--add", "--cacheinfo", entry], check=True)
+            self.assertEqual([f.path for f in repo_lint.check_text_characters(Path(td))], ["sub"])
+
     def test_every_tracked_file_is_read_whatever_its_name(self) -> None:
-        names = ["Makefile", ".env", ".github/x.yml", "target/a.rs", ".lake/b.lean", "node_modules/c.js", "é\n.txt", "d.png"]
+        names = ["Makefile", ".env", ".github/x.yml", "target/a.rs", ".lake/b.lean", "node_modules/c.js", "é.txt", "d.png"]
         self.assertEqual(sorted(self.lint({name: b"\r" for name in names})), sorted((name, 1) for name in names))
 
     def test_untracked_files_and_links_are_left_out(self) -> None:

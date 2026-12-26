@@ -2662,6 +2662,16 @@ def check_skills_and_bridge(files_root: Path) -> list[LintFinding]:
 CRLF_FILES = frozenset({"crates/aegis-check/tests/data/bip340_test_vectors.csv"})
 # Formats that are not text. Such a file passes only if it is not valid UTF-8 either.
 BINARY_SUFFIXES = (".gif", ".ico", ".jpeg", ".jpg", ".pdf", ".png", ".webp", ".woff2")
+HIDDEN_CATEGORIES = frozenset({"Cc", "Cf", "Zl", "Zp", "Zs"})
+# Letters and marks that show nothing (Unicode's Default_Ignorable_Code_Point), and the blank U+2800.
+INVISIBLE_RE = re.compile(
+    "[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2060-\u206f\u2800\u3164\ufe00-\ufe0f\uffa0\ufff0-\ufff8"
+    "\U000e0000-\U000e0fff]"
+)
+# U+FE0F shows a symbol, or a key such as 1 in a box, as an emoji.
+EMOJI_RE = re.compile("([^\x00-\x7f\u2800])\ufe0f|[0-9#*]\ufe0f\u20e3")
+# Python reads such a file in another encoding than every check does (PEP 263).
+PYTHON_CODING_RE = re.compile(r"(?:[^\n]*\n)?[^\n]*#[^\n]*coding[:=]")
 
 
 def _tracked_files(root: Path) -> list[Path]:
@@ -2674,7 +2684,23 @@ def _tracked_files(root: Path) -> list[Path]:
         for folder, folders, names in os.walk(root):
             folders[:] = [d for d in folders if d not in {".lake", "__pycache__", "node_modules", "target"}]
             paths.update(Path(folder, name) for name in names)
-    return sorted(path for path in paths if not path.is_symlink())
+    return sorted(paths)
+
+
+def _hidden_characters(text: str) -> dict[str, int]:
+    """Where each refused character first stands in text."""
+
+    def blank_emoji(match: re.Match[str]) -> str:
+        symbol = match.group(1) is None or unicodedata.category(match.group(1)).startswith("S")
+        return "x" * len(match.group()) if symbol else match.group()
+
+    text = EMOJI_RE.sub(blank_emoji, text)
+    hidden = (c for c in set(text) if unicodedata.category(c) in HIDDEN_CATEGORIES or INVISIBLE_RE.match(c))
+    return {c: text.index(c) for c in sorted(hidden) if c != " "}
+
+
+def _is_python(rel: str, text: str) -> bool:
+    return rel.endswith((".py", ".pyi", ".pyw")) or (text.startswith("#!") and "python" in text.split("\n", 1)[0])
 
 
 def check_text_characters(files_root: Path) -> list[LintFinding]:
@@ -2682,8 +2708,8 @@ def check_text_characters(files_root: Path) -> list[LintFinding]:
 
     Python ends a line at a lone carriage return and Rust, bash and Lean do not, so one line can be
     a comment for a check and code for the program. The only control character or space allowed
-    in a text file is a tab, a line feed or a plain space. Format characters, such as those that
-    change the direction of the text, are refused too.
+    in a text file is a tab, a line feed or a plain space. Characters that show nothing or change
+    the direction of the text are refused too, and in file names a tab and a line feed as well.
     """
     root = files_root.resolve()
     try:
@@ -2693,6 +2719,10 @@ def check_text_characters(files_root: Path) -> list[LintFinding]:
     findings: list[LintFinding] = []
     for path in paths:
         rel = path.relative_to(root).as_posix()
+        if _hidden_characters(rel):
+            findings.append(LintFinding("TEXT", ascii(rel), 0, "The file's name contains a hidden character."))
+        if path.is_symlink():
+            continue
         data, read_finding = _read_contained_regular_bytes(root, path, "TEXT")
         if read_finding is not None:
             findings.append(read_finding)
@@ -2706,16 +2736,18 @@ def check_text_characters(files_root: Path) -> list[LintFinding]:
             continue
         if rel in CRLF_FILES:
             text = text.replace("\r\n", "\n")
-        bad = {c for c in set(text) - set("\t\n ") if unicodedata.category(c) in {"Cc", "Cf", "Zl", "Zp", "Zs"}}
+        if _is_python(rel, text) and PYTHON_CODING_RE.match(text):
+            findings.append(LintFinding("TEXT", rel, 1, "Remove the encoding declaration. Python reads UTF-8 without it."))
+        bad = {c: place for c, place in _hidden_characters(text).items() if c not in "\t\n"}
         if bad:
-            first = min(text.index(c) for c in bad)
-            names = ", ".join(f"U+{ord(c):04X}" for c in sorted(bad))
+            first = min(bad.values())
+            names = ", ".join(f"U+{ord(c):04X}" for c in bad)
             findings.append(
                 LintFinding(
                     "TEXT",
                     rel,
                     text.count("\n", 0, first) + 1,
-                    f"Contains {names}, which two programs can read differently. Use LF line ends and plain "
+                    f"Contains {names}, which programs or people can read differently. Use LF line ends and plain "
                     "spaces, and write such a character as an escape.",
                 )
             )
@@ -3696,7 +3728,7 @@ def main(argv: list[str] | None = None) -> int:
         ("L001-L003 (Rust consensus bounds, panics & float ban)", check_rust_consensus_rules(files_root)),
         ("L005,L007 (Lean safety & Gate G2 package completeness)", check_lean_rules(files_root)),
         ("L006 (Skills portability, symlinks & CLAUDE.md bridge)", check_skills_and_bridge(files_root)),
-        ("TEXT (No hidden characters or odd line ends in any file)", check_text_characters(files_root)),
+        ("TEXT (No hidden characters, odd line ends or other encodings in any file)", check_text_characters(files_root)),
         (
             "L010 (LEDGER.json & LEADERBOARD.md parity)",
             check_leaderboard_parity(files_root, code_root=CODE_ROOT, skip_leaderboard=skip_leaderboard),

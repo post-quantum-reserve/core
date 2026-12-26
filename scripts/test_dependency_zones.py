@@ -335,6 +335,14 @@ class Zone1FirewallTests(DependencyZoneFixtureCase):
                 "pub mod sub {}\n#![forbid(unsafe_code)]\n",
             ),
             (
+                "lint-of-another-tool",
+                "#![forbid(clippy:: unsafe_code)]\npub fn f(x: &u8) -> u8 { unsafe { *(x as *const u8) } }\n",
+            ),
+            (
+                "lint-of-another-tool-over-two-lines",
+                "#![forbid(missing_docs, rustdoc::\nunsafe_code)]\npub fn id(x: u64) -> u64 { x }\n",
+            ),
+            (
                 "after-a-lone-carriage-return",
                 "// text\r#![forbid(unsafe_code)]\npub fn f(x: &u8) -> u8 { unsafe { *(x as *const u8) } }\n",
             ),

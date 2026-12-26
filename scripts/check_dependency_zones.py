@@ -201,7 +201,8 @@ def forbids_unsafe_code(source: str) -> bool:
     pos = 0
     while True:
         forbid = FORBID_RE.match(source, pos)
-        if forbid and "unsafe_code" in re.split(r"[\s,]+", forbid.group(1)):
+        # Only a comma ends a name: Rust reads `clippy:: unsafe_code` as one name, of another lint.
+        if forbid and "unsafe_code" in (name.strip() for name in forbid.group(1).split(",")):
             return True
         preamble = LIB_PREAMBLE_RE.match(source, pos)
         if preamble is None:
