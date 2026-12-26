@@ -176,8 +176,8 @@ enum class Break(val promise: Int, val says: String?, val history: Machine.() ->
         show(id)
     }),
 
-    /** A cancelled payment that is already on chain stops counting. */
-    F37(3, "a payment over a limit is shown", {
+    /** A cancelled payment that is already on chain stopped counting, whether the phone saw it there before or after the cancel. */
+    F37(3, null, {
         add("Alice", Address.of(ALICE), ALICE)
         w.pass(22 * HOUR)
         sync()
@@ -189,6 +189,7 @@ enum class Break(val promise: Int, val says: String?, val history: Machine.() ->
         cancel(id)
         rule(org.json.JSONObject().put("kind", "day_cap").put("value", 1_000_000))
         pay(ALICE, 200_000)
+        unseen { cancel(it) }
     }),
 
     /** #631: the clock set back and the newest blocks hidden date a new payee in the past, and its day is over at once. */
@@ -213,8 +214,8 @@ enum class Break(val promise: Int, val says: String?, val history: Machine.() ->
     /** The same trick with the daily limit: a payment of a minute ago counts for yesterday. */
     BACK_DAY(3, "a payment over a limit is shown", { payee(); limit("day_cap", 100_000); back { pay(ALICE, 60_000) }; pay(ALICE, 61_000) }),
 
-    /** F-37 by another road: removing the payee takes a payment off the record that the phone knows is on chain. */
-    REMOVED(3, "a payment over a limit is shown", {
+    /** F-37 by another road: removing the payee took its payment that is on chain off the record. */
+    REMOVED(3, null, {
         val bob = byteArrayOf(0, 20) + sha256("Bob".toByteArray()).copyOf(20)
         add("Bob", Address.of(bob), bob)
         w.pass(5 * HOUR); sync()
@@ -226,6 +227,7 @@ enum class Break(val promise: Int, val says: String?, val history: Machine.() ->
         remove("Alice")
         limit("day_cap", 1_000_000)
         pay(bob, 200_000)
+        unseen { remove("Alice") }
     }),
 
     /** One failed Keystore read while the unlock prompt opens: a new key replaces the one that signed the payee book. */
@@ -252,6 +254,24 @@ enum class Break(val promise: Int, val says: String?, val history: Machine.() ->
     companion object {
         val ALICE = byteArrayOf(0, 20) + sha256("Alice".toByteArray()).copyOf(20)
         private fun Machine.limit(kind: String, sats: Long) { rule(org.json.JSONObject().put("kind", kind).put("value", sats)) }
+        /** On a new phone, a waiting payment is signed without the phone and mined. [end] comes before the sync that shows it, and then a payment over the day's limit must wait. */
+        private fun unseen(end: Machine.(String) -> Unit) = Machine(emptySet()).run {
+            val bob = byteArrayOf(0, 20) + sha256("Bob".toByteArray()).copyOf(20)
+            add("Bob", Address.of(bob), bob)
+            w.pass(5 * HOUR)
+            sync()
+            add("Alice", Address.of(ALICE), ALICE)
+            w.pass(22 * HOUR)
+            sync()
+            val id = pay(ALICE, 900_000)!!.getString("txid")
+            w.send(Signer.sign(w, model.payments.getValue(id).tx))
+            w.pass(1800)
+            end(id)
+            limit("day_cap", 1_000_000)
+            sync()
+            val r = pay(bob, 200_000)
+            must(3, r?.optString("result") == "held") { "a payment over a limit is not held: $r" }
+        }
         private fun Machine.back(f: Machine.() -> Unit) {
             w.pass(30 * HOUR); Clock.skew = -30 * HOUR; w.lies = Lies(withheld = 120); sync()
             f()

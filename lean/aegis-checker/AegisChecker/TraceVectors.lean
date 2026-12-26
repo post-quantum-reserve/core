@@ -154,13 +154,16 @@ def t1_confirm_wait_release : StateTrace :=
       { store := .commitErr, op := .confirm (at' (now + day)) baseline, out := .showQr txA
         post := releasedAfterHold, reserved := resA }] }
 
+/-- `heldA` after Cancel: the record stays, and holds no place in the limits. -/
+def cancelledA : State := withApprovals tight [as (heldAt now) .cancelled]
+
 def t1_cancel : StateTrace :=
   { name := "commit_err_cancel", init := heldA
     steps := [
       { store := .commitErr, op := .cancel txA, out := .err .storeErr
         post := heldA, reserved := resA },
-      { op := .cancel txA, out := .ok, post := tight, reserved := [] },
-      { op := .cancel txA, out := .err .notHeld, post := tight, reserved := [] }] }
+      { op := .cancel txA, out := .ok, post := cancelledA, reserved := [] },
+      { op := .cancel txA, out := .err .notHeld, post := cancelledA, reserved := [] }] }
 
 def voidedA : State := withApprovals base [as released .voided]
 
@@ -195,7 +198,7 @@ def t1_remove_payee : StateTrace :=
       { store := .commitErr, op := .removePayee "payee", out := .err .storeErr
         post := heldA, reserved := resA },
       { op := .removePayee "payee", out := .cancelled [txA]
-        post := { tight with payees := [] }, reserved := [] }] }
+        post := { cancelledA with payees := [] }, reserved := [] }] }
 
 /-- The payee's address again, as a payee called "again", added at `now + 1 hour`. -/
 def againEntry (monthCap : Option Nat) : PayeeEntry :=
@@ -383,12 +386,12 @@ def t3_replaces : StateTrace :=
         post := { base with rules := { rules with paymentCap := 30000, feeCap := 900000 } }
         reserved := [] }] }
 
-/-! ### 4. Three ways a hold ends without a QR -/
+/-! ### 4. Ways a hold ends without a QR -/
 
 def t4_cancel : StateTrace :=
   { name := "held_cancel_then_confirm_again", init := heldA
     steps := [
-      { op := .cancel txA, out := .ok, post := tight, reserved := [] },
+      { op := .cancel txA, out := .ok, post := cancelledA, reserved := [] },
       { op := .confirm (at' (now + 60)) baseline, out := .held txA (now + 60 + day)
         post := withApprovals tight [heldAt (now + 60)], reserved := resA }] }
 
@@ -415,6 +418,72 @@ def t4_spent_by_self : StateTrace :=
       { op := .release (at' (now + day)) baseline, out := .err .notHeld
         post := minedA, reserved := resA },
       { op := .cancel txA, out := .err .notHeld, post := minedA, reserved := resA }] }
+
+/-! A payment that waits can be signed without the phone and mined. Its own
+transaction in a block, at any depth, puts it on chain, also after it was cancelled. -/
+
+def onChainA : State := withApprovals tight [as (heldAt now) .onChain]
+
+/-- Seen in a block while it waits: it counts, and Cancel comes too late. -/
+def t4_on_chain_then_cancel : StateTrace :=
+  { name := "held_seen_in_a_block_then_cancel", init := heldA
+    steps := [
+      { store := .commitErr, op := .observeSpends [(coinA, txA, 1)] (clk (now + hour))
+        out := .err .storeErr, post := heldA, reserved := resA },
+      { op := .observeSpends [(coinA, txA, 1)] (clk (now + hour)), out := .ok
+        post := onChainA, reserved := resA },
+      { op := .cancel txA, out := .err .notHeld, post := onChainA, reserved := resA },
+      { op := .release (at' (now + day)) baseline, out := .err .notHeld
+        post := onChainA, reserved := resA },
+      { op := .confirm (at' (now + hour)) baseline, out := .err .spent
+        post := onChainA, reserved := resA },
+      { op := .removePayee "payee", out := .cancelled []
+        post := { onChainA with payees := [] }, reserved := resA },
+      { store := .commitErr, op := .observeSpends [(coinA, txA, 5)] (clk (now + day)), out := .ok
+        post := { onChainA with payees := [] }, reserved := resA },
+      { op := .observeSpends [(coinA, txA, 6)] (clk (now + day)), out := .ok
+        post := { minedA with payees := [] }, reserved := resA }] }
+
+/-- Cancelled first and seen in a block later. A spend with no confirmation, a
+shallow one of another transaction and one of another coin are not a sighting. -/
+def t4_cancel_then_on_chain : StateTrace :=
+  { name := "cancelled_then_seen_in_a_block", init := heldA
+    steps := [
+      { op := .cancel txA, out := .ok, post := cancelledA, reserved := [] },
+      { store := .commitErr
+        op := .observeSpends [(coinA, txA, 0), (coinA, txOther, 5), (coinB, txA, 5)]
+          (clk (now + hour))
+        out := .ok, post := cancelledA, reserved := [] },
+      { op := .observeSpends [(coinA, txA, 1)] (clk (now + hour)), out := .ok
+        post := onChainA, reserved := resA },
+      { op := .confirm (at' (now + hour)) baseline, out := .err .spent
+        post := onChainA, reserved := resA }] }
+
+/-- The first sync after the payee was removed already has six confirmations. -/
+def t4_remove_payee_then_mined : StateTrace :=
+  { name := "payee_removed_then_mined", init := heldA
+    steps := [
+      { op := .removePayee "payee", out := .cancelled [txA]
+        post := { cancelledA with payees := [] }, reserved := [] },
+      { op := .observeSpends [(coinA, txA, 6)] (clk (now + hour)), out := .ok
+        post := { minedA with payees := [] }, reserved := resA }] }
+
+/-- Another transaction took the coin: a cancelled payment, and one that was seen in a
+block which a reorganisation removed, end in a tombstone. -/
+def t4_cancelled_conflict : StateTrace :=
+  { name := "cancelled_then_spent_by_other", init := cancelledA
+    steps := [
+      { op := .observeSpends [(coinA, txOther, 6)] (clk (now + hour)), out := .ok
+        post := withSpent tight [txA], reserved := [] },
+      { op := .confirm (at' (now + hour)) baseline, out := .err .spent
+        post := withSpent tight [txA], reserved := [] }] }
+def t4_on_chain_conflict : StateTrace :=
+  { name := "on_chain_then_spent_by_other", init := onChainA
+    steps := [
+      { store := .commitErr, op := .observeSpends [] (clk (now + hour)), out := .ok
+        post := onChainA, reserved := resA },
+      { op := .observeSpends [(coinA, txOther, 6)] (clk (now + hour)), out := .ok
+        post := withSpent tight [txA], reserved := [] }] }
 
 /-! ### 5. Six confirmations, freed reservations, and our own confirmation -/
 
@@ -460,14 +529,27 @@ def t5_void_frees : StateTrace :=
       { op := .confirm (at' (now + hour)) (second 1), out := .held txB (now + hour + day)
         post := lowMonth [released, secondHeld (now + hour)]
         reserved := [(changeScript 0, txA), (changeScript 1, txB)] },
-      { op := .cancel txB, out := .ok, post := lowMonth [released], reserved := resA },
+      { op := .cancel txB, out := .ok
+        post := lowMonth [released, as (secondHeld (now + hour)) .cancelled], reserved := resA },
       { op := .confirm (at' (now + hour)) (second 0)
         out := .held txB (now + hour + day)
         post := lowMonth [released, { secondHeld (now + hour) with reserved := [changeScript 0] }]
         reserved := [(changeScript 0, txA), (changeScript 0, txB)] },
-      { op := .cancel txB, out := .ok, post := lowMonth [released], reserved := resA },
+      { op := .cancel txB, out := .ok
+        post := lowMonth
+          [released, { secondHeld (now + hour) with
+            reserved := [changeScript 0], status := .cancelled }]
+        reserved := resA },
       { op := .observeSpends [(coinA, txOther, 6)] (clk (now + hour)), out := .ok
-        post := lowMonth [as released .voided], reserved := [] },
+        post := lowMonth
+          [as released .voided, { secondHeld (now + hour) with
+            reserved := [changeScript 0], status := .cancelled }]
+        reserved := [] },
+      { store := .commitErr, op := .observeSpends [(coinA, txA, 5)] (clk (now + hour)), out := .ok
+        post := lowMonth
+          [as released .voided, { secondHeld (now + hour) with
+            reserved := [changeScript 0], status := .cancelled }]
+        reserved := [] },
       { op := .confirm (at' (now + hour)) (second 0), out := .showQr txB
         post := lowMonth [as released .voided, secondRecord (now + hour) 0]
         reserved := [(changeScript 0, txB)] }] }
@@ -481,6 +563,36 @@ def t5_mined_counts : StateTrace :=
       { op := .confirm (at' (now + hour)) (second 1), out := .held txB (now + hour + day)
         post := lowMonth [as released .mined, secondHeld (now + hour)]
         reserved := [(changeScript 0, txA), (changeScript 1, txB)] }] }
+
+/-- F-37: A waits, is cancelled, and is mined without the phone. Until a sync shows it,
+B has the 30-day cap to itself. Once it is seen, A's 51,000 counts again from the day
+it was confirmed, and B's 51,000 has to wait. -/
+def t5_cancelled_counts : StateTrace :=
+  { name := "cancelled_payment_on_chain_counts", init := lowMonth [heldAt now]
+    steps := [
+      { op := .cancel txA, out := .ok, post := lowMonth [as (heldAt now) .cancelled]
+        reserved := [] },
+      { op := .confirm (at' (now + hour)) (second 1), out := .showQr txB
+        post := lowMonth [as (heldAt now) .cancelled, secondRecord (now + hour) 1]
+        reserved := [(changeScript 1, txB)] }] }
+def t5_cancelled_seen_counts : StateTrace :=
+  { name := "cancelled_payment_seen_counts", init := lowMonth [as (heldAt now) .cancelled]
+    steps := [
+      { op := .observeSpends [(coinA, txA, 1)] (clk (now + hour)), out := .ok
+        post := lowMonth [as (heldAt now) .onChain], reserved := resA },
+      { op := .confirm (at' (now + hour)) (second 1), out := .held txB (now + hour + day)
+        post := lowMonth [as (heldAt now) .onChain, secondHeld (now + hour)]
+        reserved := [(changeScript 0, txA), (changeScript 1, txB)] }] }
+
+/-- Confirmed again after Cancel: the new record replaces the cancelled one and
+stands last. -/
+def t5_cancelled_again : StateTrace :=
+  { name := "confirmed_again_after_cancel"
+    init := withApprovals tight [as (heldAt now) .cancelled, secondRecord now 1]
+    steps := [
+      { op := .confirm (at' (now + 60)) baseline, out := .held txA (now + 60 + day)
+        post := withApprovals tight [secondRecord now 1, heldAt (now + 60)]
+        reserved := [(changeScript 1, txB), (changeScript 0, txA)] }] }
 
 def ownMined : State := withApprovals base [as released .mined]
 
@@ -541,6 +653,22 @@ def t6_expiry : StateTrace :=
         reserved := [(changeScript 2, txC), (changeScript 3, txD)] },
       { op := .confirm (at' expiry) baseline, out := .err .spent, post := twoLeft
         reserved := [(changeScript 2, txC), (changeScript 3, txD)] }] }
+
+/-- After 30 days a cancelled payment is forgotten and may be confirmed again, while
+one that was seen on chain leaves a tombstone. -/
+def onChainB : ApprovalRecord :=
+  { recMined with status := .onChain, hold := some { holdAt now with txid := txB } }
+def t6_cancelled : StateTrace :=
+  { name := "thirty_days_after_cancel"
+    init := withApprovals tight [as (heldAt now) .cancelled, onChainB]
+    steps := [
+      { store := .commitErr, op := .observeSpends [] ⟨expiry, expiry - 1⟩, out := .ok
+        post := withApprovals tight [as (heldAt now) .cancelled, onChainB]
+        reserved := [(changeScript 1, txB)] },
+      { op := .observeSpends [] ⟨expiry, expiry⟩, out := .ok
+        post := withSpent tight [txB], reserved := [] },
+      { op := .confirm (at' expiry) baseline, out := .held txA (expiry + day)
+        post := withSpent (withApprovals tight [heldAt expiry]) [txB], reserved := resA }] }
 
 /-- Two payments end together. Their tombstones follow the earlier ones in the order
 the payments were approved, here B before A. -/
@@ -798,9 +926,12 @@ def stateTraces : List StateTrace := [
   t2_confirm, t2_add_payee, t2_add_address, t2_loosen, t2_release, t2_cooling,
   t3_tightened, t3_loosening, t3_replaces,
   t4_cancel, t4_spent_by_other, t4_spent_by_self,
+  t4_on_chain_then_cancel, t4_cancel_then_on_chain, t4_remove_payee_then_mined,
+  t4_cancelled_conflict, t4_on_chain_conflict,
   t5_depth, t5_void_frees, t5_mined_counts,
+  t5_cancelled_counts, t5_cancelled_seen_counts, t5_cancelled_again,
   t5_own_wins_together, t5_own_wins_after, t5_own_wins_before,
-  t6_expiry, t6_order, t6_payee_cap,
+  t6_expiry, t6_cancelled, t6_order, t6_payee_cap,
   t7_tally, t7_tally_held, t7_tally_payee, t7_tally_reserved, t7_intent, t7_intent_release, t7_intent_added,
   t8_self, t9_staggered, t10_loosen_all, t10_tighten_all, t0_refusals]
 
@@ -851,6 +982,13 @@ def oneOut (a : ApprovalRecord) (exposed : Bool) (cancelOnly : Bool := false) :
 def v3 (givenOut : Option (List Bytes)) : RawLedgerDoc :=
   { one (rawV2 txA "released") (shown txA) (v := 3) with givenOut }
 
+/-- An entry that has its hold record whatever its status. -/
+def rawHeld (t : Txid) (status : String) : RawApprovalEntry :=
+  { rawV2 t status with hold := some { holdAt now with txid := t } }
+
+def oneV3 (r : RawApprovalEntry) (x : RawExtraEntry) : RawLedgerDoc :=
+  { one r x (v := 3) with givenOut := some [] }
+
 def withScript (s : Bytes) : Intended := { fifty with script := some s }
 
 def ledgerCases : List LedgerDecodeCase := [
@@ -897,7 +1035,32 @@ def ledgerCases : List LedgerDecodeCase := [
     doc := one { rawV2 txA "released" with voidedFlag := some true } (shown txA)
     expect := none },
   { name := "v2_unknown_status", shared := true
-    doc := one (rawV2 txA "cancelled") (shown txA), expect := none },
+    doc := one (rawV2 txA "dropped") (shown txA), expect := none },
+  -- Version 3 has two more statuses. An older ledger with one is refused.
+  { name := "v2_cancelled"
+    doc := one (rawHeld txA "cancelled") (hidden txA), expect := none },
+  { name := "v2_on_chain"
+    doc := one (rawHeld txA "on_chain") (hidden txA), expect := none },
+  { name := "v3_cancelled_and_on_chain"
+    doc := { version := 3, approvals := [rawHeld txA "cancelled", rawHeld txB "on_chain"]
+             spent := [], givenOut := some [], extras := [hidden txA, hidden txB] }
+    expect := some
+      { approvals := [decoded txA .cancelled true, decoded txB .onChain true], spent := []
+        extras := [⟨txA, false, false⟩, ⟨txB, false, false⟩] } },
+  { name := "v3_cancelled_but_shown"
+    doc := oneV3 (rawHeld txA "cancelled") (shown txA), expect := none },
+  { name := "v3_on_chain_but_shown"
+    doc := oneV3 (rawHeld txA "on_chain") (shown txA), expect := none },
+  { name := "v3_cancelled_without_hold_record"
+    doc := oneV3 (rawV2 txA "cancelled") (hidden txA), expect := none },
+  { name := "v3_on_chain_without_hold_record"
+    doc := oneV3 (rawV2 txA "on_chain") (hidden txA), expect := none },
+  { name := "v3_cancelled_with_unreadable_instruction"
+    doc := oneV3 { rawHeld txA "cancelled" with intent := .unavailable } (hidden txA)
+    expect := oneOut (decoded txA .cancelled true) false (cancelOnly := true) },
+  { name := "v3_on_chain_with_another_amount"
+    doc := oneV3 { rawHeld txA "on_chain" with intent := .valid notFifty } (hidden txA)
+    expect := oneOut (decoded txA .onChain true) false (cancelOnly := true) },
   -- Receive scripts given out: version 3 has the list, older versions must not.
   { name := "v3_given_out_kept"
     doc := v3 (some [bobScript, payeeScript])

@@ -521,6 +521,8 @@ fn coins_of_approvals_in_force_wait_for_the_owner() {
         (Status::Released, true),
         (Status::Voided, false),
         (Status::Mined, false),
+        (Status::OnChain, false),
+        (Status::Cancelled, false),
     ] {
         let mut w = World::new(ScriptKind::P2wpkh);
         let a = w.coin(E, 0, 100_000);

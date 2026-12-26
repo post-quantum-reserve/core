@@ -42,6 +42,8 @@ pub fn status(v: &Value) -> Status {
         Some("released") => Status::Released,
         Some("voided") => Status::Voided,
         Some("mined") => Status::Mined,
+        Some("on_chain") => Status::OnChain,
+        Some("cancelled") => Status::Cancelled,
         _ => panic!("status {v}"),
     }
 }
@@ -344,7 +346,7 @@ pub fn replay_state_traces<S: TraceStore>(store: &mut S) -> usize {
         psbts: list(&doc["psbts"], psbt),
     };
     let traces = array(&doc["state_traces"]);
-    assert_eq!(traces.len(), 41, "traces in the export");
+    assert_eq!(traces.len(), 50, "traces in the export");
     let mut writes = 0;
     let mut seen = BTreeSet::new();
     for trace in traces {

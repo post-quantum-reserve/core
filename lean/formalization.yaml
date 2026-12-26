@@ -645,6 +645,12 @@ packages:
         scope: lifecycle
         vector_samples: []
         status: verified
+      - id: aegis_on_chain_counts
+        symbol: Aegis.Accounting.on_chain_counts
+        statement_def: Aegis.Accounting.OnChainCountsStmt
+        scope: lifecycle
+        vector_samples: []
+        status: verified
       - id: aegis_protections_hold
         symbol: Aegis.Accounting.protections_hold
         statement_def: Aegis.Accounting.ProtectionsStmt

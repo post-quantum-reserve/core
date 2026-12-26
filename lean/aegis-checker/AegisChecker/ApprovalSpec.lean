@@ -58,7 +58,7 @@ def RuleTime.reached (t : RuleTime) (deadline : Nat) : Bool :=
 def Dated.after (d : Dated) (secs : Nat) : Nat :=
   d.val + secs
 
-/-! ## Four-status approval lifecycle (§5.2, §5.3, §5.6) -/
+/-! ## Approval lifecycle (§5.2, §5.3, §5.6) -/
 
 inductive Status where
   /-- In timed hold: no signing QR has been shown. -/
@@ -69,19 +69,25 @@ inductive Status where
   | voided
   /-- This transaction itself confirmed at depth ≥ 6. -/
   | mined
+  /-- Never shown by the phone, and in a block all the same (depth 1 to 5): it was
+  signed without the phone. -/
+  | onChain
+  /-- Cancelled before its release. The record stays for the 30-day window, so that
+  the payment counts again if it turns up on chain. -/
+  | cancelled
   deriving DecidableEq, Repr
 
 namespace Status
 
 /-- Counted in rolling debit caps and holding change/self reservations. -/
 def counted : Status → Bool
-  | .voided => false
-  | .held | .released | .mined => true
+  | .voided | .cancelled => false
+  | .held | .released | .mined | .onChain => true
 
 /-- Settled on chain: never confirmed, released, or shown again. -/
 def settled : Status → Bool
-  | .voided | .mined => true
-  | .held | .released => false
+  | .voided | .mined | .onChain => true
+  | .held | .released | .cancelled => false
 
 end Status
 
@@ -90,6 +96,8 @@ inductive Event where
   | cancel
   | spentByOther
   | spentBySelf
+  /-- This transaction itself is in a block, not yet at depth 6. -/
+  | inBlock
   | expire
   deriving DecidableEq, Repr
 
@@ -111,19 +119,27 @@ def initial : Decision → Option Status
 def step (fromState : Status) (ev : Event) : Option After :=
   match fromState, ev with
   | .held, .release => some (.stay .released)
-  | .held, .cancel => some .drop
+  | .held, .cancel => some (.stay .cancelled)
   | _, .spentBySelf => some (.stay .mined)
-  | .held, .spentByOther => some .tombstone
+  | .held, .inBlock | .cancelled, .inBlock | .onChain, .inBlock => some (.stay .onChain)
+  | .released, .inBlock => some (.stay .released)
+  | .voided, .inBlock => some (.stay .voided)
+  | .mined, .inBlock => some (.stay .mined)
+  | .held, .spentByOther | .cancelled, .spentByOther | .onChain, .spentByOther => some .tombstone
   | .released, .spentByOther => some (.stay .voided)
   | .voided, .spentByOther => some (.stay .voided)
   | .mined, .spentByOther => some (.stay .mined)
   | .voided, .expire => some .tombstone
   | .mined, .expire => some .tombstone
+  | .onChain, .expire => some .tombstone
+  | .cancelled, .expire => some .drop
   | .held, .expire => some (.stay .held)
   | .released, .expire => some (.stay .released)
   | .released, .release | .released, .cancel => none
   | .voided, .release | .voided, .cancel => none
   | .mined, .release | .mined, .cancel => none
+  | .onChain, .release | .onChain, .cancel => none
+  | .cancelled, .release | .cancelled, .cancel => none
 
 /-! ## Locked statements proved in `ApprovalProofs.lean` -/
 
@@ -137,21 +153,28 @@ def InitialGateFor (init : Decision → Option Status) : Prop :=
 def InitialGateStmt : Prop := InitialGateFor initial
 
 /-- The approval transition table: exposure, settlement, own-confirmation
-dominance and tombstones (`L-261220-luwn`). The last four clauses fix the cells
-the general ones leave open, so a conflict on a payment that was shown always
-gives `Voided`, never `Held`, and Release always gives `Released`. -/
+dominance and tombstones (`L-261220-luwn`). Cancel keeps the record, and only a
+cancelled one is ever dropped, at the end of its window. A payment that the phone
+never showed counts from its first confirmation, cancelled or not. The clauses
+after `Expire` fix the cells the general ones leave open, so a conflict on a
+payment that was shown always gives `Voided`, never `Held`, and Release always
+gives `Released`. -/
 def TransitionSafetyFor (st : Status → Event → Option After) : Prop :=
-  (∀ s ev, s ≠ .held → st s ev ≠ some .drop) ∧
+  (∀ s ev, st s ev = some .drop ↔ s = .cancelled ∧ ev = .expire) ∧
   (∀ s ev, st s ev = some (.stay .released) → s ≠ .released →
     s = .held ∧ ev = .release) ∧
   (∀ s ev, (ev = .release ∨ ev = .cancel) → ((st s ev).isSome ↔ s = .held)) ∧
-  st .held .cancel = some .drop ∧
+  st .held .cancel = some (.stay .cancelled) ∧
   (∀ s s' ev, s.settled = true → st s ev = some (.stay s') → s'.settled = true) ∧
   (∀ s, st s .spentBySelf = some (.stay .mined)) ∧
   (∀ ev, ev ≠ .expire → st .mined ev = some (.stay .mined) ∨ st .mined ev = none) ∧
-  (∀ s, st s .expire = some (if s.settled then .tombstone else .stay s)) ∧
+  (∀ s, st s .expire =
+    some (if s.settled then .tombstone else if s = .cancelled then .drop else .stay s)) ∧
   (∀ s ev, st s ev = some .tombstone ↔
-    (s = .held ∧ ev = .spentByOther) ∨ (s.settled = true ∧ ev = .expire)) ∧
+    ((s = .held ∨ s = .cancelled ∨ s = .onChain) ∧ ev = .spentByOther) ∨
+      (s.settled = true ∧ ev = .expire)) ∧
+  (∀ s, st s .inBlock =
+    some (.stay (if s = .held ∨ s = .cancelled then .onChain else s))) ∧
   st .held .release = some (.stay .released) ∧
   st .released .spentByOther = some (.stay .voided) ∧
   st .voided .spentByOther = some (.stay .voided) ∧

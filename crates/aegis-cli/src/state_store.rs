@@ -463,6 +463,8 @@ pub(crate) fn encode_state_json_with_network(st: &State, network: Option<Network
                     Status::Released => "released",
                     Status::Voided => "voided",
                     Status::Mined => "mined",
+                    Status::OnChain => "on_chain",
+                    Status::Cancelled => "cancelled",
                 },
                 "hold": hold,
                 "release_at": a.release_at,
@@ -529,8 +531,9 @@ fn opt_u64(v: &Value, k: &str) -> Result<Option<u64>, CliError> {
 }
 
 /// The state file's format. Version 2 stores an approval's life as one
-/// status (held, released, voided, mined); version 1 stored held/released
-/// with separate `voided` and `mined` flags and is still read.
+/// status (held, released, voided, mined, on_chain, cancelled); version 1
+/// stored held/released with separate `voided` and `mined` flags and is still
+/// read.
 pub const SCHEMA_VERSION: u64 = 2;
 
 /// Parse [`State`] from JSON produced by [`encode_state_json`].
@@ -732,6 +735,8 @@ pub(crate) fn decode_state_json_with_network(
                 "released" => Status::Released,
                 "voided" => Status::Voided,
                 "mined" => Status::Mined,
+                "on_chain" => Status::OnChain,
+                "cancelled" => Status::Cancelled,
                 other => return Err(CliError::Config(format!("unknown status '{other}'"))),
             }
         };
@@ -907,6 +912,8 @@ mod tests {
             Status::Released,
             Status::Voided,
             Status::Mined,
+            Status::OnChain,
+            Status::Cancelled,
         ]
         .into_iter()
         .zip(1u8..)

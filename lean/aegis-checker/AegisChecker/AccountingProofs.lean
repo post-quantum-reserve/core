@@ -56,8 +56,14 @@ theorem approval?_some_mem {st : State} {txid : Txid} {a : ApprovalRecord}
     (h : st.approval? txid = some a) : a ∈ st.approvals ∧ a.txid = txid := by
   unfold State.approval? at h
   have hp := List.find?_some h
-  simp only [beq_iff_eq] at hp
-  exact ⟨List.mem_of_find?_eq_some h, hp⟩
+  simp only [Bool.and_eq_true, beq_iff_eq] at hp
+  exact ⟨List.mem_of_find?_eq_some h, hp.1⟩
+
+theorem approval?_not_cancelled {st : State} {txid : Txid} {a : ApprovalRecord}
+    (h : st.approval? txid = some a) : a.status ≠ .cancelled := by
+  have hp := List.find?_some h
+  simp only [Bool.and_eq_true, bne_iff_ne] at hp
+  exact hp.2
 
 theorem nodup_unique_approval {l : List ApprovalRecord}
     (hnd : (l.map ApprovalRecord.txid).Nodup) {a b : ApprovalRecord}
@@ -369,11 +375,12 @@ inductive ConfirmCase (store : StoreResult) (st : State) (ext : External) (p : P
       (hrec : Records (st.context ext p) p a) :
       ConfirmCase store st ext p
         (commitWith store st
-          { st.settled ext.clocks with approvals := (st.settled ext.clocks).approvals ++ [a] }
+          { st.settled ext.clocks with approvals :=
+              (st.settled ext.clocks).approvals.filter (fun b => b.txid != p.txid) ++ [a] }
           (if a.status == .held then .held p.txid r else .showQr p.txid))
 
 theorem released_of_unsettled_not_held {s : Status}
-    (hset : s.settled = false) (hnh : s ≠ .held) : s = .released := by
+    (hset : s.settled = false) (hnh : s ≠ .held) (hnc : s ≠ .cancelled) : s = .released := by
   cases s <;> simp_all [Status.settled]
 
 theorem confirm_cases (store : StoreResult) (st : State) (ext : External) (p : Psbt) :
@@ -398,7 +405,8 @@ theorem confirm_cases (store : StoreResult) (st : State) (ext : External) (p : P
           · rename_i hd
             split
             · rename_i htal
-              exact .reshow a hex (released_of_unsettled_not_held hnsp.2 (by simpa using hh))
+              exact .reshow a hex (released_of_unsettled_not_held hnsp.2 (by simpa using hh)
+                  (approval?_not_cancelled hex))
                 (not_mem_of_contains_false hnsp.1) (by simpa [check] using hd)
                 (sameTally_ok hex htal)
             · exact .refuse _
@@ -489,34 +497,35 @@ theorem release_cases (store : StoreResult) (st : State) (ext : External) (p : P
 
 /-! ### The locked statements -/
 
-theorem approval?_none_not_mem {st : State} {txid : Txid} (h : st.approval? txid = none) :
-    ∀ a ∈ st.approvals, a.txid ≠ txid := by
+theorem approval?_none_cancelled {st : State} {txid : Txid} (h : st.approval? txid = none) :
+    ∀ a ∈ st.approvals, a.txid = txid → a.status = .cancelled := by
   intro a ha ht
   have := List.find?_eq_none.mp h a ha
-  simp [ht] at this
+  simpa [ht] using this
 
 theorem fresh_wf {st : State} {clocks : Clocks} {a : ApprovalRecord} (hwf : st.WF)
-    (hex : st.approval? a.txid = none) (hsp : a.txid ∉ st.spent)
+    (hsp : a.txid ∉ st.spent)
     (hhold : a.status = .held →
       ∃ h, a.hold = some h ∧ h.txid = a.txid ∧ h.confirmedAt = a.confirmedAt) :
-    ({ st.settled clocks with approvals := (st.settled clocks).approvals ++ [a] } : State).WF := by
+    ({ st.settled clocks with approvals :=
+        (st.settled clocks).approvals.filter (fun b => b.txid != a.txid) ++ [a] } : State).WF := by
   obtain ⟨h1, h2, h3, h4⟩ := hwf
   unfold State.WF
   dsimp only
   rw [settled_approvals, settled_spent]
   refine ⟨?_, ?_, ?_, ?_⟩
   · rw [List.map_append]
-    refine nodup_append_singleton h1 (fun hm => ?_)
+    refine nodup_append_singleton ((List.filter_sublist.map _).nodup h1) (fun hm => ?_)
     obtain ⟨b, hb, hbt⟩ := List.mem_map.mp hm
-    exact approval?_none_not_mem hex b hb hbt
+    exact absurd hbt (by simpa using (List.mem_filter.mp hb).2)
   · exact h2
   · intro b hb
     rcases List.mem_append.mp hb with hb | hb
-    · exact h3 b hb
+    · exact h3 b (List.mem_filter.mp hb).1
     · rw [List.mem_singleton.mp hb]; exact hsp
   · intro b hb
     rcases List.mem_append.mp hb with hb | hb
-    · exact h4 b hb
+    · exact h4 b (List.mem_filter.mp hb).1
     · rw [List.mem_singleton.mp hb]; exact hhold
 
 theorem op_cases (op : Op) :
@@ -564,7 +573,9 @@ theorem commitOk_wf {st : State} (op : Op) (hwf : st.WF) : (stepOp .commitOk st 
     generalize stepOp .commitOk st (.confirm ext p) = res at hq ⊢
     cases hq with
     | fresh a r hex hsp htx hinit hdate hhold hrec =>
-      exact fresh_wf hwf (htx ▸ hex) (htx ▸ hsp) hhold
+      have hw := fresh_wf (clocks := ext.clocks) hwf (htx ▸ hsp) hhold
+      rw [htx] at hw
+      exact hw
     | _ => exact hwf
   · have hq := release_cases .commitOk st ext p
     generalize stepOp .commitOk st (.release ext p) = res at hq ⊢
@@ -678,7 +689,7 @@ theorem show_qr_soundness : ShowQrSoundnessStmt := by
           rw [hrel] at hout
           simpa using hout
         subst htx'
-        refine ⟨hsp, fun b hb hbt => absurd hbt (approval?_none_not_mem hex b hb), ext, p,
+        refine ⟨hsp, fun b hb hbt => by rw [approval?_none_cancelled hex b hb hbt]; rfl, ext, p,
           Or.inl rfl, rfl, (initial_gate.1 _).mp (hrel ▸ hinit), a,
           List.mem_append.mpr (Or.inr (List.mem_singleton.mpr rfl)), htx, hrel, hrec⟩
   · have hq := release_cases store st ext p
@@ -792,7 +803,7 @@ theorem rolling_accounting_and_loosening : RollingAccountingAndLooseningStmt := 
     cases hq with
     | fresh a r hex' => rw [hex'] at hex; cases hex
     | _ => exact Nat.le_refl _
-  · intro st spends clocks hshallow hunexp
+  · intro st spends clocks hshallow hown hunexp
     have hdeep : ∀ (a : ApprovalRecord) (q : Txid → Bool), (spends.any fun (o, byTx, n) =>
         (decide (releaseConfirmations ≤ n) && a.inputs.contains o) && q byTx) = false := by
       intro a q
@@ -812,8 +823,10 @@ theorem rolling_accounting_and_loosening : RollingAccountingAndLooseningStmt := 
       · simp only [heq]; rfl
     · have h1 := hdeep a (fun b => b == a.txid)
       have h2 := hdeep a (fun b => b != a.txid)
+      have h3 := hown a (by rw [settled_approvals] at ha; exact ha)
       dsimp only at h1 h2
-      simp only [h1, h2, hunexp a ha, Bool.false_eq_true, ite_false, List.append_nil]
+      simp only [inBlock] at h3
+      simp only [h1, h2, h3, hunexp a ha, Bool.false_eq_true, ite_false, List.append_nil]
   · intro st s clocks st' atTime hloose hrun
     rcases setRule_cases .commitOk st s clocks with ⟨e, h⟩ | h
     · rw [h] at hrun; simp at hrun
@@ -994,45 +1007,53 @@ theorem foldl_applyEvent_eq : ∀ (evs : List (Txid × Event)) (st : State),
     | none => rw [stepAll_none]; rfl
     | some => rfl
 
-theorem stepRecord_none_iff {t : Txid} {ev : Event} (hev : ev ≠ .cancel) {b : ApprovalRecord} :
-    stepRecord t ev b = none ↔ b.txid = t ∧ step b.status ev = some .tombstone := by
+theorem stepRecord_none_iff {t : Txid} {ev : Event} {b : ApprovalRecord} :
+    stepRecord t ev b = none ↔ b.txid = t ∧
+      (step b.status ev = some .tombstone ∨ step b.status ev = some .drop) := by
   unfold stepRecord
   by_cases hb : b.txid = t
   · simp only [hb, bne_self_eq_false, Bool.false_eq_true, ite_false, true_and]
-    cases hs : b.status <;> cases ev <;> simp [step] at hev ⊢
+    cases hs : b.status <;> cases ev <;> simp [step]
   · simp [hb]
 
+/-- Whether a list of events ends in a tombstone for one record. -/
+def tombAll : List (Txid × Event) → ApprovalRecord → Bool
+  | [], _ => false
+  | (t, ev) :: tl, b =>
+    match stepRecord t ev b with
+    | some c => tombAll tl c
+    | none => step b.status ev == some .tombstone
+
+theorem tombAll_cons_some {t : Txid} {ev : Event} {tl : List (Txid × Event)} {b c : ApprovalRecord}
+    (h : stepRecord t ev b = some c) : tombAll ((t, ev) :: tl) b = tombAll tl c := by
+  simp [tombAll, h]
+
 theorem foldl_applyEvent_spent_iff : ∀ (evs : List (Txid × Event)) (st : State) (x : Txid),
-    (∀ q ∈ evs, q.2 ≠ .cancel) →
     (x ∈ (evs.foldl (fun acc (t, ev) => (acc.applyEvent t ev).1) st).spent ↔
-      x ∈ st.spent ∨ ∃ b ∈ st.approvals, b.txid = x ∧ stepAll evs (some b) = none)
-  | [], st, x, _ => by simp [stepAll]
-  | (t, ev) :: tl, st, x, hev => by
-    have hc := hev _ List.mem_cons_self
+      x ∈ st.spent ∨ ∃ b ∈ st.approvals, b.txid = x ∧ tombAll evs b = true)
+  | [], st, x => by simp [tombAll]
+  | (t, ev) :: tl, st, x => by
     simp only [List.foldl_cons]
-    rw [foldl_applyEvent_spent_iff tl _ x (fun q hq => hev q (List.mem_cons_of_mem _ hq)),
-      applyEvent_spent_iff]
+    rw [foldl_applyEvent_spent_iff tl _ x, applyEvent_spent_iff]
     have happ : (st.applyEvent t ev).1.approvals = st.approvals.filterMap (stepRecord t ev) := by
       rw [applyEvent_eq]
     rw [happ]
-    have hcons : ∀ b, stepAll ((t, ev) :: tl) (some b) = stepAll tl (stepRecord t ev b) :=
-      fun _ => rfl
     constructor
     · rintro ((h | ⟨b, hb, hbx, hxt, hs⟩) | ⟨c, hcm, hcx, hs⟩)
       · exact Or.inl h
       · refine Or.inr ⟨b, hb, hbx, ?_⟩
-        rw [hcons, (stepRecord_none_iff hc).mpr ⟨hbx.trans hxt, hs⟩, stepAll_none]
+        simp [tombAll, stepRecord_none_iff.mpr ⟨hbx.trans hxt, Or.inl hs⟩, hs]
       · obtain ⟨b, hb, hbc⟩ := List.mem_filterMap.mp hcm
-        exact Or.inr ⟨b, hb, (stepRecord_txid hbc).symm.trans hcx, by rw [hcons, hbc]; exact hs⟩
+        exact Or.inr ⟨b, hb, (stepRecord_txid hbc).symm.trans hcx,
+          by rw [tombAll_cons_some hbc]; exact hs⟩
     · rintro (h | ⟨b, hb, hbx, hs⟩)
       · exact Or.inl (Or.inl h)
-      · rw [hcons] at hs
-        cases hr : stepRecord t ev b with
+      · cases hr : stepRecord t ev b with
         | none =>
-          obtain ⟨h1, h2⟩ := (stepRecord_none_iff hc).mp hr
-          exact Or.inl (Or.inr ⟨b, hb, hbx, hbx.symm.trans h1, h2⟩)
+          simp only [tombAll, hr, beq_iff_eq] at hs
+          exact Or.inl (Or.inr ⟨b, hb, hbx, hbx.symm.trans (stepRecord_none_iff.mp hr).1, hs⟩)
         | some c =>
-          rw [hr] at hs
+          rw [tombAll_cons_some hr] at hs
           exact Or.inr ⟨c, List.mem_filterMap.mpr ⟨b, hb, hr⟩, (stepRecord_txid hr).trans hbx, hs⟩
 
 theorem holdEq_eq {a b : Option HoldRecord} (h : holdEq a b = true) : a = b := by
@@ -1079,19 +1100,22 @@ def spendEvents (spends : List (OutPoint × Txid × Nat)) (rt : RuleTime) (a : A
     List (Txid × Event) :=
   (if deeplySpent spends a true then [(a.txid, Event.spentBySelf)]
     else if deeplySpent spends a false then [(a.txid, Event.spentByOther)]
+    else if inBlock spends a then [(a.txid, Event.inBlock)]
     else []) ++
   (if rt.reached (a.confirmedAt + month) then [(a.txid, Event.expire)] else [])
 
 theorem spendEvents_observed (spends : List (OutPoint × Txid × Nat)) (rt : RuleTime)
-    (a : ApprovalRecord) : stepAll (spendEvents spends rt a) (some a) = observed spends rt a := by
-  unfold spendEvents observed
+    (a : ApprovalRecord) : stepAll (spendEvents spends rt a) (some a) = observed spends rt a ∧
+      tombAll (spendEvents spends rt a) a = entombed spends rt a := by
+  unfold spendEvents entombed observed statusAfter
   obtain ⟨t, c, d, pa, re, i, s, h, r, n⟩ := a
   generalize deeplySpent spends _ true = own
   generalize deeplySpent spends _ false = other
+  generalize inBlock spends _ = shown
   dsimp only
   generalize rt.reached (c + month) = late
-  cases own <;> cases other <;> cases late <;> cases s <;>
-    simp [stepAll, stepRecord, step, Status.settled]
+  cases own <;> cases other <;> cases shown <;> cases late <;> cases s <;>
+    simp [stepAll, tombAll, stepRecord, step, Status.settled]
 
 theorem observeSpends_eq (st : State) (spends : List (OutPoint × Txid × Nat)) (clocks : Clocks) :
     stepOp .commitOk st (.observeSpends spends clocks) =
@@ -1105,7 +1129,9 @@ theorem observeSpends_eq (st : State) (spends : List (OutPoint × Txid × Nat)) 
       (decide (releaseConfirmations ≤ n) && a.inputs.contains o) && byTx != a.txid) =
       deeplySpent spends a false := by
     intro a; simp [deeplySpent, bne]
-  simp only [stepOp, hown, hoth]
+  have hblk : ∀ a : ApprovalRecord, (spends.any fun (o, byTx, n) =>
+      decide (1 ≤ n) && a.inputs.contains o && byTx == a.txid) = inBlock spends a := fun _ => rfl
+  simp only [stepOp, hown, hoth, hblk]
   change (if stateEq (((st.settled clocks).approvals.flatMap (spendEvents spends clocks.rule)).foldl
       (fun acc (t, ev) => (acc.applyEvent t ev).1) (st.settled clocks)) st = true then _ else _) = _
   split
@@ -1151,30 +1177,30 @@ theorem foldl_applyEvent_spent_one {t : Txid} : ∀ (evs : List (Txid × Event))
 /-- Each record's own events, taken record by record, add its txid to the
 tombstones exactly when they end it. -/
 theorem foldl_flatMap_spent {evs : ApprovalRecord → List (Txid × Event)}
-    (hev : ∀ a, ∀ q ∈ evs a, q.1 = a.txid ∧ q.2 ≠ .cancel) :
+    (hev : ∀ a, ∀ q ∈ evs a, q.1 = a.txid) :
     ∀ (l : List ApprovalRecord) (st : State), (l.map ApprovalRecord.txid).Nodup →
       (∀ a ∈ l, a.txid ∉ st.spent) → (∀ a ∈ l, a ∈ st.approvals) →
       (∀ a ∈ l, ∀ b ∈ st.approvals, b.txid = a.txid → b = a) →
       ((l.flatMap evs).foldl (fun acc (t, ev) => (acc.applyEvent t ev).1) st).spent =
-        st.spent ++ (l.filter (fun a => (stepAll (evs a) (some a)).isNone)).map ApprovalRecord.txid
+        st.spent ++ (l.filter (fun a => tombAll (evs a) a)).map ApprovalRecord.txid
   | [], st, _, _, _, _ => by simp
   | a :: l, st, hnd, hsp, hin, huniq => by
     simp only [List.map_cons, List.nodup_cons] at hnd
     have hne : ∀ b ∈ l, b.txid ≠ a.txid := fun b hb h => hnd.1 (List.mem_map.mpr ⟨b, hb, h⟩)
-    have hiff := foldl_applyEvent_spent_iff (evs a) st a.txid (fun q hq => (hev a q hq).2)
-    have hone := foldl_applyEvent_spent_one (evs a) st (fun q hq => (hev a q hq).1)
+    have hiff := foldl_applyEvent_spent_iff (evs a) st a.txid
+    have hone := foldl_applyEvent_spent_one (evs a) st (hev a)
     have happ := congrArg State.approvals (foldl_applyEvent_eq (evs a) st)
     dsimp only at happ
     have ha := hsp a List.mem_cons_self
     have hs1 : ((evs a).foldl (fun acc (t, ev) => (acc.applyEvent t ev).1) st).spent =
-        st.spent ++ (if (stepAll (evs a) (some a)).isNone then [a.txid] else []) := by
-      cases hr : stepAll (evs a) (some a) with
-      | none =>
+        st.spent ++ (if tombAll (evs a) a then [a.txid] else []) := by
+      cases hr : tombAll (evs a) a with
+      | true =>
         have hm := hiff.mpr (Or.inr ⟨a, hin a List.mem_cons_self, rfl, hr⟩)
         rcases hone with h | h
         · rw [h] at hm; exact absurd hm ha
         · simpa using h
-      | some c =>
+      | false =>
         rcases hone with h | h
         · simpa using h
         · have hm : a.txid ∈ st.spent ++ [a.txid] := by simp
@@ -1185,7 +1211,7 @@ theorem foldl_flatMap_spent {evs : ApprovalRecord → List (Txid × Event)}
     rw [List.flatMap_cons, List.foldl_append]
     generalize (evs a).foldl (fun acc (t, ev) => (acc.applyEvent t ev).1) st = s1 at hs1 happ ⊢
     rw [foldl_flatMap_spent hev l s1 hnd.2 ?_ ?_ ?_, hs1]
-    · cases hr : stepAll (evs a) (some a) <;> simp [hr]
+    · cases hr : tombAll (evs a) a <;> simp [hr]
     · intro b hb hm
       rw [hs1] at hm
       rcases List.mem_append.mp hm with hm | hm
@@ -1196,13 +1222,13 @@ theorem foldl_flatMap_spent {evs : ApprovalRecord → List (Txid × Event)}
     · intro b hb
       rw [happ]
       exact List.mem_filterMap.mpr ⟨b, hin b (List.mem_cons_of_mem _ hb),
-        stepAll_skip (fun q hq h => hne b hb (h.symm.trans (hev a q hq).1))⟩
+        stepAll_skip (fun q hq h => hne b hb (h.symm.trans (hev a q hq)))⟩
     · intro b hb c hc hcb
       rw [happ] at hc
       obtain ⟨d, hd, hdc⟩ := List.mem_filterMap.mp hc
       have hdb := huniq b (List.mem_cons_of_mem _ hb) d hd ((stepAll_txid hdc).symm.trans hcb)
       subst hdb
-      rw [stepAll_skip (fun q hq h => hne d hb (h.symm.trans (hev a q hq).1))] at hdc
+      rw [stepAll_skip (fun q hq h => hne d hb (h.symm.trans (hev a q hq)))] at hdc
       exact (Option.some.inj hdc).symm
 
 theorem observeSpends_effect {st : State} (hwf : st.WF)
@@ -1212,18 +1238,18 @@ theorem observeSpends_effect {st : State} (hwf : st.WF)
       (stepOp .commitOk st (.observeSpends spends clocks)).2 := by
   rw [observeSpends_eq]
   have hev : ∀ a : ApprovalRecord, ∀ q ∈ spendEvents spends clocks.rule a,
-      q.1 = a.txid ∧ q.2 ≠ .cancel := by
+      q.1 = a.txid := by
     intro a q hq
     unfold spendEvents at hq
     repeat' split at hq
     all_goals simp at hq
-    all_goals first | (rcases hq with rfl | rfl <;> simp; done) | (subst hq; simp)
+    all_goals first | (rcases hq with rfl | rfl <;> rfl; done) | (subst hq; rfl)
   have hall : ∀ b ∈ st.approvals,
       stepAll ((st.settled clocks).approvals.flatMap (spendEvents spends clocks.rule)) (some b) =
         observed spends clocks.rule b := by
     intro b hb
-    rw [settled_approvals, stepAll_flatMap (fun a q hq => (hev a q hq).1) hwf.1 b hb,
-      spendEvents_observed]
+    rw [settled_approvals, stepAll_flatMap hev hwf.1 b hb,
+      (spendEvents_observed _ _ _).1]
   refine ⟨rfl, ?_⟩
   dsimp only
   conv => lhs; rw [foldl_applyEvent_eq]
@@ -1231,7 +1257,7 @@ theorem observeSpends_effect {st : State} (hwf : st.WF)
     (by rw [settled_spent]; exact hwf.2.2.1) (by rw [settled_approvals]; exact fun _ h => h)
     (by rw [settled_approvals]; exact fun a ha b hb h => nodup_unique_approval hwf.1 hb ha h)
   rw [settled_spent] at hsp
-  simp only [spendEvents_observed] at hsp
+  simp only [(spendEvents_observed _ _ _).2] at hsp
   rw [settled_approvals] at hall ⊢
   rw [hsp]
   congr 1
@@ -1274,7 +1300,8 @@ theorem confirm_effect (st : State) (ext : External) (p : Psbt) :
           · split
             · rename_i htal
               exact Or.inr ⟨rfl, sameTally_ok hex htal, hint, Or.inr
-                ⟨released_of_unsettled_not_held hnsp.2 (by simpa using hh), rfl⟩⟩
+                ⟨released_of_unsettled_not_held hnsp.2 (by simpa using hh)
+                  (approval?_not_cancelled hex), rfl⟩⟩
             · exact Or.inl ⟨_, rfl⟩
   | none =>
     simp only [Effect, stepOp, hex]
@@ -1362,20 +1389,20 @@ theorem cancel_effect {st : State} (hwf : st.WF) (t : Txid) :
     simp only [commitWith]
     rw [applyEvent_eq, cancel_spent]
     congr 1
-    rw [← List.filterMap_eq_filter]
+    rw [← List.filterMap_eq_map]
     refine filterMap_congr_mem (fun b hb => ?_)
     by_cases hbt : b.txid = t
     · have : b = a := nodup_unique_approval hwf.1 hb ha (hbt.trans hat.symm)
       subst this
-      simp [stepRecord, hbt, hheld, step, Option.guard]
-    · simp [stepRecord, hbt, Option.guard]
+      simp [stepRecord, hbt, hheld, step]
+    · simp [stepRecord, hbt]
 
 theorem foldl_cancel_eq : ∀ (ts : List Txid) (st : State),
     ts.foldl (fun acc t => (acc.applyEvent t .cancel).1) st =
       { st with
-        approvals := st.approvals.filter (fun a => !(a.status == .held && ts.contains a.txid)) }
-  | [], st => by
-    rw [List.filter_eq_self.mpr (by simp)]; rfl
+        approvals := st.approvals.map (fun a =>
+          if a.status == .held && ts.contains a.txid then { a with status := .cancelled } else a) }
+  | [], st => by simp
   | t :: ts, st => by
     simp only [List.foldl_cons]
     rw [foldl_cancel_eq ts, applyEvent_eq, cancel_spent]
@@ -1386,9 +1413,9 @@ theorem foldl_cancel_eq : ∀ (ts : List Txid) (st : State),
     | cons b bs ih =>
       by_cases hbt : b.txid = t
       · cases hb : b.status <;>
-          simpa [List.filterMap_cons, stepRecord, hbt, hb, step, List.filter_cons] using ih
+          simpa [List.filterMap_cons, stepRecord, hbt, hb, step] using ih
       · simp only [List.filterMap_cons, stepRecord, bne_iff_ne.mpr hbt, ite_true,
-          List.filter_cons, ih]
+          List.map_cons, ih]
         simp [hbt]
 
 theorem removePayee_effect {st : State} (hwf : st.WF) (name : String) :
@@ -1406,13 +1433,12 @@ theorem removePayee_effect {st : State} (hwf : st.WF) (name : String) :
     simp only [commitWith, hstep]
     rw [foldl_cancel_eq]
     congr 1
-    refine List.filter_congr (fun a ha => ?_)
-    cases hs : a.status == .held with
-    | false => simp
-    | true =>
-      simp only [Bool.true_and]
-      congr 1
-      rw [Bool.eq_iff_iff, List.contains_iff_mem]
+    refine List.map_congr_left (fun a ha => ?_)
+    refine ite_congr (propext ?_) (fun _ => rfl) (fun _ => rfl)
+    by_cases hs : (a.status == .held) = true
+    case neg => simp [hs]
+    case pos =>
+      rw [hs, Bool.true_and, Bool.true_and, List.contains_iff_mem]
       constructor
       · intro hm
         obtain ⟨b, hb, hbt⟩ := List.mem_map.mp hm
@@ -1572,6 +1598,130 @@ theorem operation_effects : OperationEffectsStmt := by
   · simp only [Prod.mk.injEq] at h
     exact Or.inl ⟨e, h.2, h.1⟩
   · exact Or.inr h
+
+/-! ### What is on chain counts -/
+
+theorem initial_counted {d : Decision} {s : Status} (h : initial d = some s) :
+    s.counted = true := by
+  cases d <;> cases h <;> rfl
+
+theorem on_chain_counts : OnChainCountsStmt := by
+  intro store st op a hwf ha
+  -- A record that is left as it was meets every condition but the last.
+  have same : ∀ {l : List ApprovalRecord}, a ∈ l →
+      (∀ spends clocks, store = .commitOk → op ≠ .observeSpends spends clocks) →
+      ∃ b ∈ l, b.txid = a.txid ∧ b.confirmedAt = a.confirmedAt ∧ b.debit = a.debit ∧
+        b.paid = a.paid ∧ b.inputs = a.inputs ∧
+        (a.status.counted = true →
+          b.status.counted = true ∨ (Cancels op a ∧ b.status = .cancelled)) ∧
+        (a.status = .cancelled → b.status = .cancelled ∨ b.status.counted = true) ∧
+        (∀ spends clocks, store = .commitOk → op = .observeSpends spends clocks →
+          inBlock spends a = true → a.status ≠ .voided → b.status.counted = true) :=
+    fun hm hno => ⟨a, hm, rfl, rfl, rfl, rfl, rfl, Or.inl, Or.inl,
+      fun s c hs ho => absurd ho (hno s c hs)⟩
+  cases store with
+  | commitErr =>
+    rw [(commitErr_result st op).1]
+    exact Or.inr (Or.inr (same ha (fun _ _ h => by cases h)))
+  | commitOk =>
+  rcases operation_effects.1 st op (stepOp .commitOk st op).1 (stepOp .commitOk st op).2 hwf rfl
+    with ⟨e, he, hs⟩ | h
+  · rw [hs]
+    refine Or.inr (Or.inr (same ha (fun s c _ ho => ?_)))
+    subst ho
+    rw [operation_effects.2.2.2.1 st s c hwf] at he
+    cases he
+  · cases op with
+    | confirm ext p =>
+      simp only [Effect] at h
+      split at h
+      · rw [h.1]
+        exact Or.inr (Or.inr (same ha (fun _ _ _ ho => by cases ho)))
+      · rename_i hex
+        obtain ⟨r, ⟨_, _, _, -, -, -, hinit, hrt, -⟩, hs, -⟩ := h
+        rw [hs]
+        by_cases hat : a.txid = p.txid
+        · exact Or.inr (Or.inl ⟨approval?_none_cancelled hex a ha hat, ext, p, rfl, hat.symm, r,
+            by simp, hrt.trans hat.symm, initial_counted hinit⟩)
+        · refine Or.inr (Or.inr (same ?_ (fun _ _ _ ho => by cases ho)))
+          exact List.mem_append_left _ (List.mem_filter.mpr ⟨ha, by simpa using hat⟩)
+    | release ext p =>
+      obtain ⟨-, -, hs⟩ := h
+      rw [hs]
+      refine Or.inr (Or.inr ⟨_, List.mem_map.mpr ⟨a, ha, rfl⟩, ?_⟩)
+      split
+      · exact ⟨rfl, rfl, rfl, rfl, rfl, fun _ => Or.inl rfl, fun _ => Or.inr rfl,
+          fun _ _ _ ho => by cases ho⟩
+      · exact ⟨rfl, rfl, rfl, rfl, rfl, Or.inl, Or.inl, fun _ _ _ ho => by cases ho⟩
+    | cancel t =>
+      obtain ⟨-, ⟨c, hc, hct, hch⟩, hs⟩ := h
+      rw [hs]
+      refine Or.inr (Or.inr ⟨_, List.mem_map.mpr ⟨a, ha, rfl⟩, ?_⟩)
+      split
+      · rename_i hat
+        have hca : c = a := nodup_unique_approval hwf.1 hc ha (hct.trans hat.symm)
+        subst hca
+        exact ⟨rfl, rfl, rfl, rfl, rfl, fun _ => Or.inr ⟨⟨hch, Or.inl (by rw [hat])⟩, rfl⟩,
+          fun _ => Or.inl rfl, fun _ _ _ ho => by cases ho⟩
+      · exact ⟨rfl, rfl, rfl, rfl, rfl, Or.inl, Or.inl, fun _ _ _ ho => by cases ho⟩
+    | observeSpends spends clocks =>
+      by_cases hend : EndsCounting (.observeSpends spends clocks) a
+      · exact Or.inl hend
+      refine Or.inr (Or.inr ?_)
+      have hlate : clocks.rule.reached (a.confirmedAt + month) = false := by
+        rw [Bool.eq_false_iff]
+        exact fun hl => hend ⟨spends, clocks, rfl, Or.inr hl⟩
+      have hconf : deeplySpent spends a true = true ∨ deeplySpent spends a false = false := by
+        cases h1 : deeplySpent spends a true with
+        | true => exact Or.inl rfl
+        | false =>
+          refine Or.inr ?_
+          rw [Bool.eq_false_iff]
+          exact fun h2 => hend ⟨spends, clocks, rfl, Or.inl ⟨h1, h2⟩⟩
+      rw [h.2]
+      have hobs : ∃ s, observed spends clocks.rule a = some { a with status := s } ∧
+          (a.status.counted = true → s.counted = true) ∧
+          (a.status = .cancelled → s = .cancelled ∨ s.counted = true) ∧
+          (inBlock spends a = true → a.status ≠ .voided → s.counted = true) := by
+        simp only [observed, statusAfter, hlate]
+        cases h1 : deeplySpent spends a true <;> cases h2 : deeplySpent spends a false <;>
+          cases h3 : inBlock spends a <;> cases h4 : a.status <;>
+          simp_all [Status.counted]
+      obtain ⟨s, hs, h1, h2, h3⟩ := hobs
+      refine ⟨_, List.mem_filterMap.mpr ⟨a, ha, hs⟩, rfl, rfl, rfl, rfl, rfl,
+        fun hc => Or.inl (h1 hc), h2, fun s' c' _ ho hb hv => ?_⟩
+      cases ho
+      exact h3 hb hv
+    | setRule s clocks =>
+      obtain ⟨-, h⟩ := h
+      dsimp only at h
+      refine Or.inr (Or.inr (same ?_ (fun _ _ _ ho => by cases ho)))
+      split at h
+      · obtain ⟨_, -, -, hs⟩ := h
+        rw [hs, settled_approvals]; exact ha
+      · rw [h.2, applySetting_approvals, settled_approvals]; exact ha
+    | addPayee acc name script m cool clocks =>
+      obtain ⟨-, -, -, -, _, -, hs⟩ := h
+      rw [hs]
+      exact Or.inr (Or.inr (same (by rw [settled_approvals]; exact ha)
+        (fun _ _ _ ho => by cases ho)))
+    | addAddress acc name script m clocks =>
+      obtain ⟨-, -, -, _, -, hs⟩ := h
+      rw [hs]
+      exact Or.inr (Or.inr (same (by rw [settled_approvals]; exact ha)
+        (fun _ _ _ ho => by cases ho)))
+    | removePayee name =>
+      obtain ⟨-, -, hs⟩ := h
+      rw [hs]
+      refine Or.inr (Or.inr ⟨_, List.mem_map.mpr ⟨a, ha, rfl⟩, ?_⟩)
+      split
+      · rename_i hend
+        simp only [Bool.and_eq_true, beq_iff_eq, List.any_eq_true] at hend
+        obtain ⟨hh, q, hq, hqn⟩ := hend
+        exact ⟨rfl, rfl, rfl, rfl, rfl,
+          fun _ => Or.inr ⟨⟨hh, Or.inr ⟨q, hq, by rw [hqn]⟩⟩, rfl⟩,
+          fun _ => Or.inl rfl, fun _ _ _ ho => by cases ho⟩
+      · exact ⟨rfl, rfl, rfl, rfl, rfl, Or.inl, Or.inl, fun _ _ _ ho => by cases ho⟩
 
 /-! ### The functions the statements share with the model -/
 
@@ -1753,21 +1903,21 @@ theorem coolingEndForPaid_le (ctx : Context) (paid : List Paid) (t : Nat) :
   · rintro h _ e he q hq hn rfl
     exact h e he q hq hn
 
-theorem approval?_of_mem {st : State} (hwf : st.WF) {a : ApprovalRecord} (ha : a ∈ st.approvals) :
-    st.approval? a.txid = some a := by
+theorem approval?_of_mem {st : State} (hwf : st.WF) {a : ApprovalRecord} (ha : a ∈ st.approvals)
+    (hnc : a.status ≠ .cancelled) : st.approval? a.txid = some a := by
   cases h : st.approval? a.txid with
-  | none => exact absurd rfl (approval?_none_not_mem h a ha)
+  | none => exact absurd (approval?_none_cancelled h a ha rfl) hnc
   | some b =>
     obtain ⟨hb, hbt⟩ := approval?_some_mem h
     rw [nodup_unique_approval hwf.1 hb ha hbt]
 
 theorem releaseTime_le {st : State} (ctx : Context) {a : ApprovalRecord} (hwf : st.WF)
-    (ha : a ∈ st.approvals) (t : Nat) :
+    (ha : a ∈ st.approvals) (hnc : a.status ≠ .cancelled) (t : Nat) :
     st.releaseTime ctx a.txid ≤ t ↔
       ((∃ h, a.hold = some h ∧ h.caps ≠ []) → a.confirmedAt + day ≤ t) ∧
       ∀ e ∈ ctx.payees, (∃ q ∈ a.paid, q.payee = e.name) →
         e.enrolledAt + max e.coolingOff day ≤ t := by
-  simp only [State.releaseTime, approval?_of_mem hwf ha, Nat.max_le, coolingEndForPaid_le]
+  simp only [State.releaseTime, approval?_of_mem hwf ha hnc, Nat.max_le, coolingEndForPaid_le]
   refine and_congr ?_ Iff.rfl
   cases a.hold with
   | none => simp
@@ -1859,8 +2009,9 @@ theorem context_faithful : ContextFaithful State.context := by
     simp only [c, State.context, List.mem_flatMap, List.mem_filter, List.mem_map, Prod.mk.injEq]
     constructor
     · rintro ⟨a, ⟨ha, hc⟩, s, hs, rfl, rfl⟩
-      exact ⟨a, happ ▸ ha, rfl, (by intro h; rw [h] at hc; cases hc), hs⟩
-    · rintro ⟨a, ha, rfl, hv, hs⟩
+      exact ⟨a, happ ▸ ha, rfl, (by intro h; rw [h] at hc; cases hc),
+        (by intro h; rw [h] at hc; cases hc), hs⟩
+    · rintro ⟨a, ha, rfl, hv, hnc, hs⟩
       exact ⟨a, ⟨happ.symm ▸ ha, by cases h : a.status <;> simp_all [Status.counted]⟩, sc, hs, rfl, rfl⟩
   · change now.approvals.map _ = _
     rw [happ]
@@ -1895,14 +2046,14 @@ theorem context_faithful : ContextFaithful State.context := by
         | some a => if a.status.settled then none else a.hold | none => none) = _
     rw [hn]
     exact ⟨rfl, rfl⟩
-  · intro hwf a ha ht
-    have hs : now.approval? p.txid = some a := by rw [hfind, ← ht]; exact approval?_of_mem hwf ha
+  · intro hwf a ha ht hnc
+    have hs : now.approval? p.txid = some a := by rw [hfind, ← ht]; exact approval?_of_mem hwf ha hnc
     change (match now.approval? p.txid with | some a => a.intended | none => ext.intended) = _ ∧
       (match now.approval? p.txid with
         | some a => if a.status.settled then none else a.hold | none => none) = _
     rw [hs]
     refine ⟨rfl, ?_⟩
-    cases h : a.status <;> simp [h, Status.settled]
+    cases h : a.status <;> simp_all [Status.settled]
 
 theorem payeeOf_isSome (ctx : Context) (s : Bytes) :
     (payeeOf ctx s).isSome = ctx.payees.any (fun e => e.scripts.contains s) := by
@@ -2135,7 +2286,8 @@ theorem effects_confirm {run : Runner} (h : OperationEffectsFor run) {st : State
     {p : Psbt} (hwf : st.WF) (hnew : st.approval? p.txid = none)
     (hok : ∀ e, (run .commitOk st (.confirm ext p)).2 ≠ .err e) :
     ∃ a, NewRecord st ext p a ∧
-      (run .commitOk st (.confirm ext p)).1.approvals = st.approvals ++ [a] := by
+      (run .commitOk st (.confirm ext p)).1.approvals =
+        st.approvals.filter (fun b => b.txid != p.txid) ++ [a] := by
   rcases h.1 st (.confirm ext p) _ _ hwf rfl with ⟨e, he, -⟩ | h
   · exact absurd he (hok e)
   · simp only [Effect, hnew] at h
@@ -2153,6 +2305,7 @@ theorem forget_history_refuted : ¬ OperationEffectsFor runForgetHistory := by
       (.confirm baseExt baseline)).1.approvals.length = 1 := by decide +kernel
   rw [hone] at hl
   simp [historyState] at hl
+  exact absurd hl (by decide +kernel)
 
 theorem backdate_hold_refuted : ¬ OperationEffectsFor runBackdateHold := by
   intro h
@@ -2167,7 +2320,7 @@ theorem backdate_hold_refuted : ¬ OperationEffectsFor runBackdateHold := by
   rw [hdate] at hd
   cases hd
   rw [hz] at hc
-  simp only [waitState, baseState, State.init, List.nil_append, List.map_cons, List.map_nil,
+  simp only [waitState, baseState, State.init, List.filter_nil, List.nil_append, List.map_cons, List.map_nil,
     List.cons.injEq, and_true] at hc
   rw [hat] at hc
   exact absurd hc (by decide +kernel)
@@ -2182,7 +2335,7 @@ theorem forget_inputs_refuted : ¬ OperationEffectsFor runForgetInputs := by
   have hz : (runForgetInputs .commitOk waitState (.confirm baseExt baseline)).1.approvals.map
       ApprovalRecord.inputs = [[]] := by decide +kernel
   rw [hz] at hc
-  simp only [waitState, baseState, State.init, List.nil_append, List.map_cons, List.map_nil,
+  simp only [waitState, baseState, State.init, List.filter_nil, List.nil_append, List.map_cons, List.map_nil,
     List.cons.injEq, and_true] at hc
   rw [hin] at hc
   exact absurd hc (by decide +kernel)
@@ -2312,7 +2465,7 @@ theorem keep_changed_hold_refuted : ¬ OperationEffectsFor runKeepUnchecked := b
     refine ⟨by simp [st], List.nodup_nil, ?_, ?_⟩ <;> intro b hb
     · exact List.not_mem_nil
     · rw [List.mem_singleton.mp hb]; exact fun _ => ⟨_, rfl, rfl, rfl⟩
-  have hex : st.approval? baseline.txid = some a := by simp [st, a, State.approval?]
+  have hex : st.approval? baseline.txid = some a := by simp [st, a, State.approval?, heldRecord]
   have hrun : runKeepUnchecked .commitOk st (.confirm baseExt baseline) =
       (st, .held baseline.txid (st.releaseTime (st.context baseExt baseline) baseline.txid)) := by
     simp only [runKeepUnchecked, hex, sameIntent]; rfl
@@ -2452,7 +2605,8 @@ theorem without_reservations_refuted : ¬ ProtectionsFor withoutReservations := 
   intro h
   obtain ⟨-, -, -, -, hr, -⟩ :=
     h.2.2.2.2.1 { baseState with approvals := [{ heldRecord with reserved := [[1]] }] } baseExt baseline
-  cases (hr [1] (txid 0x99)).mpr ⟨_, List.mem_cons_self, rfl, by simp [heldRecord], List.mem_cons_self⟩
+  cases (hr [1] (txid 0x99)).mpr ⟨_, List.mem_cons_self, rfl, by simp [heldRecord], by simp [heldRecord],
+    List.mem_cons_self⟩
 
 theorem without_payee_caps_refuted : ¬ ProtectionsFor withoutPayeeCaps := by
   intro h
@@ -2480,7 +2634,7 @@ theorem with_backdated_hold_refuted : ¬ ProtectionsFor withBackdatedHold := by
     · rw [List.mem_singleton.mp ha]; exact fun _ => ⟨_, rfl, rfl, rfl⟩
   obtain ⟨-, -, -, -, -, -, -, -, -, hh⟩ := h.2.2.2.2.1 st baseExt p
   have hc := congrArg (Option.map HoldRecord.confirmedAt)
-    (hh hwf heldRecord List.mem_cons_self rfl).2
+    (hh hwf heldRecord List.mem_cons_self rfl (by decide)).2
   exact absurd hc (by decide +kernel)
 
 theorem without_paid_scripts_refuted : ¬ ProtectionsFor withoutPaidScripts := by
@@ -2524,7 +2678,8 @@ theorem without_wait_refuted : ¬ ProtectionsFor withoutWait := by
     refine ⟨by simp, List.nodup_nil, ?_, ?_⟩ <;> intro b hb
     · exact List.not_mem_nil
     · rw [List.mem_singleton.mp hb]; exact fun _ => ⟨_, rfl, rfl, rfl⟩
-  have := ((h.2.2.2.2.2.2.1 _ (baseState.context baseExt baseline) a hwf List.mem_cons_self 0).mp
+  have := ((h.2.2.2.2.2.2.1 _ (baseState.context baseExt baseline) a hwf List.mem_cons_self
+    (by decide) 0).mp
     (Nat.le_refl 0)).1 ⟨_, rfl, by simp⟩
   exact absurd this (by decide +kernel)
 
@@ -2536,6 +2691,49 @@ theorem with_any_script_refuted : ¬ ProtectionsFor withAnyScript := by
 theorem with_non_standard_script_refuted : ¬ ProtectionsFor withNonStandardScript := by
   intro h
   exact absurd ((h.2.2.2.2.2.2.2 baseState wAccount [0x6a]).mp rfl).1 (by decide +kernel)
+
+/-- Drops a cancelled payment's record at once, as before F-37 was fixed. -/
+def runCancelForgets : Runner := runThen fun _ op next =>
+  match op with
+  | .cancel _ | .removePayee _ =>
+    { next with approvals := next.approvals.filter (fun a => a.status != .cancelled) }
+  | _ => next
+/-- Keeps the record, but never counts it again when it turns up in a block. -/
+def runCancelledForGood : Runner := runThen fun st op next =>
+  match op with
+  | .observeSpends _ _ => { next with approvals := st.approvals }
+  | _ => next
+
+theorem held_state_wf : ({ baseState with approvals := [heldRecord] } : State).WF := by
+  refine ⟨by simp, List.nodup_nil, ?_, ?_⟩ <;> intro a ha
+  · exact List.not_mem_nil
+  · rw [List.mem_singleton.mp ha]; exact fun _ => ⟨_, rfl, rfl, rfl⟩
+
+theorem cancel_forgets_refuted : ¬ OnChainCountsFor runCancelForgets := by
+  intro h
+  have hnil : (runCancelForgets .commitOk { baseState with approvals := [heldRecord] }
+      (.cancel heldRecord.txid)).1.approvals = [] := by rfl
+  rcases h .commitOk _ (.cancel heldRecord.txid) heldRecord held_state_wf List.mem_cons_self with
+    ⟨_, _, ho, -⟩ | ⟨hs, -⟩ | ⟨b, hb, -⟩
+  · cases ho
+  · cases hs
+  · rw [hnil] at hb; cases hb
+
+theorem cancelled_for_good_refuted : ¬ OnChainCountsFor runCancelledForGood := by
+  intro h
+  let a : ApprovalRecord := { heldRecord with status := .cancelled, inputs := [⟨txid 1, 0⟩] }
+  have hwf : ({ baseState with approvals := [a] } : State).WF := by
+    refine ⟨by simp, List.nodup_nil, ?_, ?_⟩ <;> intro b hb
+    · exact List.not_mem_nil
+    · rw [List.mem_singleton.mp hb]; intro h; cases h
+  rcases h .commitOk _ (.observeSpends [(⟨txid 1, 0⟩, a.txid, 1)] ⟨now, now⟩) a hwf
+    List.mem_cons_self with ⟨_, _, ho, hc⟩ | ⟨-, _, _, ho, -⟩ | ⟨b, hb, -, -, -, -, -, -, -, hc⟩
+  · cases ho
+    exact absurd hc (by decide +kernel)
+  · cases ho
+  · have := hc _ _ rfl rfl (by decide +kernel) (by decide)
+    rw [List.mem_singleton.mp hb] at this
+    cases this
 
 /-- Forgets the order in which payments ended. -/
 def runReverseTombstones : Runner := fun store st op =>
@@ -2577,6 +2775,8 @@ theorem accounting_statements_nonvacuous :
     ¬ OperationEffectsFor runRefuseCancel ∧
     ¬ OperationEffectsFor runIgnoreInstruction ∧
     ¬ OperationEffectsFor runReverseTombstones ∧
+    ¬ OnChainCountsFor runCancelForgets ∧
+    ¬ OnChainCountsFor runCancelledForGood ∧
     ¬ OperationEffectsFor runSetAnything ∧
     ¬ OperationEffectsFor runAddUnchecked ∧
     ¬ OperationEffectsFor runRemoveUnchecked ∧
@@ -2602,6 +2802,7 @@ theorem accounting_statements_nonvacuous :
    forget_history_refuted, backdate_hold_refuted, forget_inputs_refuted, cancel_any_refuted,
    remove_raises_cap_refuted, backdate_payee_refuted, hide_failed_cancel_refuted,
    refuse_cancel_refuted, ignore_instruction_refuted, reverse_tombstones_refuted,
+   cancel_forgets_refuted, cancelled_for_good_refuted,
    set_anything_refuted, add_to_nobody_refuted, remove_nobody_refuted, keep_changed_hold_refuted,
    without_loosening_refuted, with_everything_due_refuted, without_replacing_refuted, without_cap_kinds_refuted,
    without_history_refuted, without_reservations_refuted, without_payee_caps_refuted,

@@ -160,18 +160,36 @@ pub enum Status {
     /// This transaction itself has at least [`RELEASE_CONFIRMATIONS`]: counted
     /// for the full window, never cancelled or shown again.
     Mined,
+    /// Never shown, and in a block all the same with fewer than
+    /// [`RELEASE_CONFIRMATIONS`]: it was signed without the phone. Counted.
+    OnChain,
+    /// Cancelled before its release: not counted. The record stays for the
+    /// 30-day window, so that the payment counts again if it turns up in a
+    /// block. It may be confirmed again.
+    Cancelled,
 }
 
 impl Status {
     /// Counted in the rolling caps and holding its reservations.
     pub fn counted(self) -> bool {
-        self != Status::Voided
+        match self {
+            Status::Held | Status::Released | Status::Mined | Status::OnChain => true,
+            Status::Voided | Status::Cancelled => false,
+        }
     }
 
     /// Settled on chain one way or the other: never confirmed, released or
     /// shown again.
     pub fn settled(self) -> bool {
-        matches!(self, Status::Voided | Status::Mined)
+        match self {
+            Status::Voided | Status::Mined | Status::OnChain => true,
+            Status::Held | Status::Released | Status::Cancelled => false,
+        }
+    }
+
+    /// In force: waiting, or shown and not yet settled on chain.
+    pub fn live(self) -> bool {
+        matches!(self, Status::Held | Status::Released)
     }
 }
 
@@ -186,6 +204,8 @@ pub enum Event {
     SpentByOther,
     /// This transaction confirmed, deep enough.
     SpentBySelf,
+    /// This transaction is in a block, not yet deep enough.
+    InBlock,
     /// The 30-day window has passed on the rules' clock.
     Expire,
 }
@@ -212,23 +232,28 @@ pub fn initial(d: Decision) -> Option<Status> {
 }
 
 /// The one transition table for approvals; `None` refuses the event. Its own
-/// confirmation wins over a conflicting report in either order, a held
-/// payment whose input another transaction spent is gone for good, and only
-/// a release turns a hold into something shown.
+/// confirmation wins over a conflicting report in either order, a payment
+/// never shown whose input another transaction spent is gone for good, and
+/// only a release turns a hold into something shown. Cancelling keeps the
+/// record: the signer may have signed the payment without the phone, and then
+/// it has to count from its first confirmation.
 pub fn step(from: Status, ev: Event) -> Option<After> {
     use After::*;
     use Event::*;
     use Status::*;
     Some(match (from, ev) {
         (Held, Release) => Stay(Released),
-        (Held, Cancel) => Drop,
+        (Held, Cancel) => Stay(Cancelled),
         (_, SpentBySelf) => Stay(Mined),
-        (Held, SpentByOther) => Tombstone,
+        (Held | Cancelled | OnChain, InBlock) => Stay(OnChain),
+        (Released | Voided | Mined, InBlock) => Stay(from),
+        (Held | Cancelled | OnChain, SpentByOther) => Tombstone,
         (Released | Voided, SpentByOther) => Stay(Voided),
         (Mined, SpentByOther) => Stay(Mined),
-        (Voided | Mined, Expire) => Tombstone,
+        (Voided | Mined | OnChain, Expire) => Tombstone,
+        (Cancelled, Expire) => Drop,
         (Held | Released, Expire) => Stay(from),
-        (Released | Voided | Mined, Release | Cancel) => return None,
+        (Released | Voided | Mined | OnChain | Cancelled, Release | Cancel) => return None,
     })
 }
 
@@ -293,7 +318,7 @@ pub struct State {
     /// Loosened settings with the time they take effect.
     pub pending: Vec<(u64, Setting)>,
     pub approvals: Vec<ApprovalRecord>,
-    /// Txids of forgotten approvals that were voided or mined, kept for good
+    /// Txids of forgotten approvals that were settled on chain, kept for good
     /// (32 bytes each) so they can never be confirmed again.
     pub spent: Vec<Txid>,
     /// Scripts the Receive screen has given out, oldest first (§4.4), kept for
@@ -428,8 +453,12 @@ impl State {
         Ok(())
     }
 
+    /// The approval for `txid`. A cancelled one is none: the payment may be
+    /// confirmed again, as if for the first time.
     pub fn approval(&self, txid: &Txid) -> Option<&ApprovalRecord> {
-        self.approvals.iter().find(|a| a.txid == *txid)
+        self.approvals
+            .iter()
+            .find(|a| a.txid == *txid && a.status != Status::Cancelled)
     }
 
     /// Apply `ev` to the approval for `txid` through [`step`]. `false`, with
@@ -839,6 +868,8 @@ impl State {
         let held = status == Status::Held;
         let release_at = core::cmp::max(cap_release, cooling_end(&ctx, &t.paid));
         let mut next = self.settled(clocks);
+        // A cancelled record of the same payment gives way to the new one.
+        next.approvals.retain(|a| a.txid != p.txid);
         next.approvals.push(ApprovalRecord {
             txid: p.txid,
             confirmed_at: start.get(),
@@ -925,7 +956,9 @@ impl State {
     }
 
     /// Cancel a held payment and release its reservations. It needs no
-    /// authentication, since it only makes things safer (§5.6).
+    /// authentication, since it only makes things safer (§5.6). The record
+    /// stays for the 30-day window: if the payment turns up on chain, it
+    /// counts in the limits again ([`State::observe_spends`]).
     pub fn cancel<S: Store>(&mut self, store: &mut S, txid: &Txid) -> Result<(), Error<S::Error>> {
         let mut next = self.clone();
         if !next.apply_event(txid, Event::Cancel) {
@@ -953,20 +986,23 @@ impl State {
         {
             return None;
         }
-        Some(if a.status == Status::Held {
-            "This payment is already on chain, although it is still on hold here. Aegis never showed it to your signer, so it was signed another way."
-        } else {
-            "This payment is already on chain. There is nothing left to sign or confirm."
+        Some(match a.status {
+            Status::Held => "This payment is already on chain, although it is still on hold here. Aegis never showed it to your signer, so it was signed another way.",
+            Status::OnChain => "This payment is already on chain. Aegis never showed it to your signer, so it was signed another way.",
+            _ => "This payment is already on chain. There is nothing left to sign or confirm.",
         })
     }
 
     /// Record spends of approved inputs from the chain source: `(outpoint,
     /// spending txid, confirmations)`. A spend by a different transaction with
     /// at least [`RELEASE_CONFIRMATIONS`] voids the approval and releases its
-    /// reservations; a held one is dropped. Seeing inputs unspent proves
-    /// nothing and changes nothing. Approvals past the 30-day window on both
-    /// clocks that are voided or mined are forgotten, leaving their txid in
-    /// [`State::spent`].
+    /// reservations; one that was never shown is dropped. The payment itself
+    /// in a block, at any depth, puts one that was never shown on chain, also
+    /// after it was cancelled or its payee removed, so it counts in the
+    /// limits. Seeing inputs unspent proves nothing and changes nothing.
+    /// Approvals past the 30-day window on both clocks that are settled are
+    /// forgotten, leaving their txid in [`State::spent`]; cancelled ones are
+    /// forgotten altogether.
     pub fn observe_spends<S: Store>(
         &mut self,
         store: &mut S,
@@ -982,12 +1018,17 @@ impl State {
             let deep = |o: &OutPoint, n: u64| n >= RELEASE_CONFIRMATIONS && a.inputs.contains(o);
             let own = spends.iter().any(|(o, by, n)| deep(o, *n) && *by == a.txid);
             let other = spends.iter().any(|(o, by, n)| deep(o, *n) && *by != a.txid);
+            let in_block = spends
+                .iter()
+                .any(|(o, by, n)| *n >= 1 && a.inputs.contains(o) && *by == a.txid);
             // Its own confirmation wins over any conflicting report, in any
             // order (the table keeps Mined on SpentByOther).
             if own {
                 events.push((a.txid, Event::SpentBySelf));
             } else if other {
                 events.push((a.txid, Event::SpentByOther));
+            } else if in_block {
+                events.push((a.txid, Event::InBlock));
             }
             if clock.reached(u128::from(a.confirmed_at) + u128::from(MONTH)) {
                 events.push((a.txid, Event::Expire));

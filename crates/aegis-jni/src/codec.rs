@@ -463,17 +463,21 @@ pub fn status_name(s: Status) -> &'static str {
         Status::Released => "released",
         Status::Voided => "voided",
         Status::Mined => "mined",
+        Status::OnChain => "on_chain",
+        Status::Cancelled => "cancelled",
     }
 }
 
 /// The current ledger document version. Version 1 kept `voided` and `mined`
 /// flags beside a held/released status, and versions 1 and 2 have no record of
 /// receive addresses given out. Both are still read (and migrated), but only
-/// version 3 is written. The config document stays at version 1.
+/// version 3 is written. Only version 3 has the statuses `on_chain` and
+/// `cancelled`, so a build from before them refuses a ledger that holds one.
+/// The config document stays at version 1.
 pub const LEDGER_VERSION: u64 = 3;
 
 /// An approval's status from a ledger of version `v`. Version 1's
-/// (status, voided, mined) triples map one to one onto the four statuses;
+/// (status, voided, mined) triples map one to one onto its four statuses;
 /// combinations no version-1 build could write are refused.
 fn status_parse(o: &Map<String, Value>, v: u64) -> R<Status> {
     let name = str_of(o, "status")?;
@@ -499,6 +503,8 @@ fn status_parse(o: &Map<String, Value>, v: u64) -> R<Status> {
         "released" => Ok(Status::Released),
         "voided" => Ok(Status::Voided),
         "mined" => Ok(Status::Mined),
+        "on_chain" if v == 3 => Ok(Status::OnChain),
+        "cancelled" if v == 3 => Ok(Status::Cancelled),
         s => Err(format!("unknown status {s}")),
     }
 }
@@ -624,7 +630,7 @@ fn approval_parse(v: &Value, extra: &mut Extra, version: u64) -> R<ApprovalRecor
         return Err("stored PSBT differs from approval".into());
     }
     // Exposure is exactly the Relay bytes plus the approved transaction.
-    // Held: never shown. Released and Voided: shown (Voided needs a release
+    // Held, and on chain or cancelled after a hold: never shown. Released and Voided: shown (Voided needs a release
     // first). Mined: either shown, or confirmed on chain while still held.
     let unexposed = extra.relay.is_none() && extra.approved.is_none();
     let verified_exposure = || -> R<()> {
@@ -639,7 +645,7 @@ fn approval_parse(v: &Value, extra: &mut Extra, version: u64) -> R<ApprovalRecor
         Ok(())
     };
     match a.status {
-        Status::Held => {
+        Status::Held | Status::OnChain | Status::Cancelled => {
             if a.hold.is_none() || !unexposed {
                 return Err("inconsistent held approval".into());
             }
@@ -665,9 +671,7 @@ fn approval_parse(v: &Value, extra: &mut Extra, version: u64) -> R<ApprovalRecor
         }
         // Only a record never shown may fall back to Cancel-only; an exposed
         // one with an unreadable binding is refused.
-        _ if a.status == Status::Held || (a.status == Status::Mined && extra.relay.is_none()) => {
-            extra.cancel_only = true
-        }
+        _ if unexposed => extra.cancel_only = true,
         _ => return Err("unreadable or inconsistent instruction".into()),
     }
     Ok(a)
@@ -880,7 +884,7 @@ pub fn ledger_encode(
     .into_bytes()
 }
 
-/// Approvals, txids of forgotten voided or mined approvals, scripts given out
+/// Approvals, txids of forgotten approvals that were settled on chain, scripts given out
 /// for receiving (oldest first), and extras.
 pub type Ledger = (Vec<ApprovalRecord>, Vec<Txid>, Vec<Bytes>, Vec<Extra>);
 

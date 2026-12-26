@@ -250,6 +250,21 @@ fn hold_on_chain(warning: &str, why: &str) -> RunOutput {
     }
 }
 
+/// The answer to a payment that is on chain, before any check. Another typed
+/// instruction than the recorded one is a change, as for a payment on hold.
+fn refuse_on_chain(st: &state::State, chain: &ChainOverlayResult, id: &Txid, typed: Option<&Intended>) -> Option<RunOutput> {
+    if let Some(why) = on_chain(st, chain, id, typed) {
+        return Some(hold_on_chain(&chain.warning, why));
+    }
+    let a = st.approval(id).filter(|a| a.status == state::Status::OnChain)?;
+    let differs = typed.is_some_and(|t| a.intended.as_ref() != Some(t));
+    differs.then(|| RunOutput {
+        exit_code: EXIT_REJECT,
+        stdout: Vec::new(),
+        stderr: format!("{}REJECT: approval parameters differ from recorded confirmation\n", chain.warning),
+    })
+}
+
 /// The status word and the sentence of a HOLD that needs no check.
 type Note = (&'static str, &'static str);
 
@@ -284,15 +299,21 @@ fn effective_context_for_psbt_with_spends(
     }
     let ext = stateful_external(loaded, &st)?;
     let approval = st.approval(&psbt.txid);
-    let done = if st.spent.contains(&psbt.txid) || approval.is_some_and(|a| a.status.settled()) {
-        Some(("already_settled", "This payment is already settled or invalidated on chain. It cannot be confirmed again."))
-    } else {
-        on_chain(&st, chain, &psbt.txid, ext.intended.as_ref()).map(|why| ("already_on_chain", why))
-    };
     // `context` takes the instruction recorded at Confirm. A typed one that
     // differs is checked instead, as in the app.
     let typed = ext.intended.clone().filter(|t| approval.is_some_and(|a| a.intended.as_ref() != Some(t)));
     let differs = typed.is_some();
+    let done = match on_chain(&st, chain, &psbt.txid, ext.intended.as_ref()) {
+        Some(why) if approval.is_some_and(|a| a.status.live() || a.status == state::Status::OnChain) => {
+            Some(("already_on_chain", why))
+        }
+        // A payment never shown keeps the alert for another instruction.
+        _ if differs && approval.is_some_and(|a| a.status == state::Status::OnChain) => None,
+        _ if st.spent.contains(&psbt.txid) || approval.is_some_and(|a| a.status.settled()) => {
+            Some(("already_settled", "This payment is already settled or invalidated on chain. It cannot be confirmed again."))
+        }
+        _ => None,
+    };
     let mut ctx = st.context(ext, psbt);
     if differs {
         ctx.intended = typed;
@@ -806,8 +827,8 @@ fn run_confirm(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput,
     }
 
     let ext = stateful_external(&loaded, &st)?;
-    if let Some(why) = on_chain(&st, &chain_res, &psbt.txid, ext.intended.as_ref()) {
-        return Ok(hold_on_chain(&chain_res.warning, why));
+    if let Some(refusal) = refuse_on_chain(&st, &chain_res, &psbt.txid, ext.intended.as_ref()) {
+        return Ok(refusal);
     }
 
     // Atomic exposure check: if the payment is an immediate MATCH, ensure the
@@ -1086,8 +1107,8 @@ fn run_release(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput,
     }
 
     let ext = stateful_external(&loaded, &st)?;
-    if let Some(why) = on_chain(&st, &chain_res, &psbt.txid, ext.intended.as_ref()) {
-        return Ok(hold_on_chain(&chain_res.warning, why));
+    if let Some(refusal) = refuse_on_chain(&st, &chain_res, &psbt.txid, ext.intended.as_ref()) {
+        return Ok(refusal);
     }
     let preview_ctx = st.context(ext.clone(), &psbt);
     if chain_res.unsynced {
@@ -1531,7 +1552,7 @@ fn run_check_signed(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOu
         let tombstoned = st.spent.contains(&approved_psbt.txid);
         if tombstoned || status != Some(state::Status::Released) {
             let why = match status {
-                Some(state::Status::Mined) => "already confirmed (mined)",
+                Some(state::Status::Mined | state::Status::OnChain) => "already confirmed (mined)",
                 Some(state::Status::Voided) => "voided by a conflicting spend",
                 Some(state::Status::Held) => "still held",
                 _ if tombstoned => "spent (tombstoned)",

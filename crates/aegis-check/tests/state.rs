@@ -1643,21 +1643,33 @@ fn a_phone_clock_far_ahead_of_the_chain_dates_nothing() {
 #[test]
 fn the_transition_table_keeps_the_approval_invariants() {
     use Status::*;
-    let all = [Held, Released, Voided, Mined];
+    let all = [Held, Released, Voided, Mined, OnChain, Cancelled];
     let events = [
         Event::Release,
         Event::Cancel,
         Event::SpentByOther,
         Event::SpentBySelf,
+        Event::InBlock,
         Event::Expire,
     ];
     for from in all {
         for ev in events {
             let to = step(from, ev);
-            // Something shown or settled is never dropped without a
-            // tombstone, so its txid cannot be confirmed and counted afresh.
-            if from != Held {
-                assert_ne!(to, Some(After::Drop), "{from:?} {ev:?}");
+            // Only a cancelled payment is dropped without a tombstone, and
+            // only once it would no longer count: until then it may turn up
+            // on chain (promise 3, F-37).
+            assert_eq!(
+                to == Some(After::Drop),
+                (from, ev) == (Cancelled, Event::Expire),
+                "{from:?} {ev:?}"
+            );
+            // In a block, whatever the owner did before: it counts, unless a
+            // conflict voided it.
+            if ev == Event::InBlock && from != Voided {
+                assert!(
+                    matches!(to, Some(After::Stay(s)) if s.counted()),
+                    "{from:?} {ev:?}"
+                );
             }
             if let Some(After::Stay(s)) = to {
                 // Only a release turns a hold into something shown.
@@ -1685,16 +1697,19 @@ fn the_transition_table_keeps_the_approval_invariants() {
             if ev == Event::Expire {
                 let want = if from.settled() {
                     After::Tombstone
+                } else if from == Cancelled {
+                    After::Drop
                 } else {
                     After::Stay(from)
                 };
                 assert_eq!(to, Some(want), "{from:?} expire");
             }
-            // A tombstone only where a txid can never be shown again: a hold
-            // another transaction conflicted, or a settled record expiring.
+            // A tombstone only where a txid can never be shown again: a
+            // payment never shown that another transaction conflicted, or a
+            // settled record expiring.
             assert_eq!(
                 to == Some(After::Tombstone),
-                (from == Held && ev == Event::SpentByOther)
+                (matches!(from, Held | Cancelled | OnChain) && ev == Event::SpentByOther)
                     || (from.settled() && ev == Event::Expire),
                 "{from:?} {ev:?}"
             );
@@ -1705,25 +1720,34 @@ fn the_transition_table_keeps_the_approval_invariants() {
         }
     }
     // The whole table, row by row, from §5.2, §5.3 and §5.6: a release shows
-    // a hold; a cancel drops it with no tombstone (nothing was shown); a
-    // conflicting spend forgets a hold for good and voids a shown payment,
-    // but never a mined one; its own confirmation mines anything; expiry
-    // forgets only what is settled. Release and cancel need a hold.
+    // a hold; a cancel keeps its record uncounted; a conflicting spend
+    // forgets what was never shown for good and voids a shown payment, but
+    // never a mined one; its own confirmation mines anything, and its first
+    // block puts what was never shown on chain; expiry forgets what is
+    // settled or cancelled. Release and cancel need a hold.
     let stay = |s| Some(After::Stay(s));
     let expected = [
         (
             Held,
             [
                 stay(Released),
-                Some(After::Drop),
+                stay(Cancelled),
                 Some(After::Tombstone),
                 stay(Mined),
+                stay(OnChain),
                 stay(Held),
             ],
         ),
         (
             Released,
-            [None, None, stay(Voided), stay(Mined), stay(Released)],
+            [
+                None,
+                None,
+                stay(Voided),
+                stay(Mined),
+                stay(Released),
+                stay(Released),
+            ],
         ),
         (
             Voided,
@@ -1732,12 +1756,42 @@ fn the_transition_table_keeps_the_approval_invariants() {
                 None,
                 stay(Voided),
                 stay(Mined),
+                stay(Voided),
                 Some(After::Tombstone),
             ],
         ),
         (
             Mined,
-            [None, None, stay(Mined), stay(Mined), Some(After::Tombstone)],
+            [
+                None,
+                None,
+                stay(Mined),
+                stay(Mined),
+                stay(Mined),
+                Some(After::Tombstone),
+            ],
+        ),
+        (
+            OnChain,
+            [
+                None,
+                None,
+                Some(After::Tombstone),
+                stay(Mined),
+                stay(OnChain),
+                Some(After::Tombstone),
+            ],
+        ),
+        (
+            Cancelled,
+            [
+                None,
+                None,
+                Some(After::Tombstone),
+                stay(Mined),
+                stay(OnChain),
+                Some(After::Drop),
+            ],
         ),
     ];
     for (from, row) in expected {
@@ -1765,6 +1819,14 @@ enum Op {
     /// A chain report: one spend at this depth, or none for 0.
     Spends(u64),
     Clock,
+}
+
+/// The status on record, a cancelled one included.
+fn status_of(s: &State, txid: &Txid) -> Option<Status> {
+    s.approvals
+        .iter()
+        .find(|a| a.txid == *txid)
+        .map(|a| a.status)
 }
 
 #[test]
@@ -1879,28 +1941,47 @@ fn random_operation_sequences_keep_the_approval_invariants() {
                     Op::Release if a.txid == t.txid && showed.is_some() => {
                         (Some(Status::Released), false)
                     }
-                    Op::Cancel if a.txid == t.txid && a.status == Status::Held => (None, false),
+                    Op::Cancel if a.txid == t.txid && a.status == Status::Held => {
+                        (Some(Status::Cancelled), false)
+                    }
+                    // Confirmed anew after a cancel, or still refused.
+                    Op::Confirm if a.txid == t.txid && a.status == Status::Cancelled => {
+                        let n = status_of(&b.state, &a.txid);
+                        assert!(matches!(
+                            n,
+                            Some(Status::Cancelled | Status::Held | Status::Released)
+                        ));
+                        (n, false)
+                    }
                     Op::Spends(depth) => {
+                        let unshown =
+                            matches!(a.status, Status::Held | Status::Cancelled | Status::OnChain);
+                        let sighted = depth >= 1 && reported == Some(a.txid);
                         let deep = depth >= 6 && a.inputs.contains(&input);
                         let own = deep && reported == Some(a.txid);
                         let other = deep && reported.is_some_and(|r| r != a.txid);
                         let expired = now >= a.confirmed_at + 30 * 86_400;
                         // Own confirmation mines it; a conflicting one forgets
-                        // a hold for good and voids a shown payment, never a
-                        // mined one; then expiry forgets what is settled.
+                        // what was never shown for good and voids a shown
+                        // payment, never a mined one; a first block puts what
+                        // was never shown on chain; then expiry forgets what
+                        // is settled, or cancelled.
                         let after = if own {
                             Some(Status::Mined)
                         } else if other {
                             match a.status {
-                                Status::Held => None,
+                                _ if unshown => None,
                                 Status::Mined => Some(Status::Mined),
                                 _ => Some(Status::Voided),
                             }
+                        } else if sighted && unshown {
+                            Some(Status::OnChain)
                         } else {
                             Some(a.status)
                         };
                         match after {
                             None => (None, true),
+                            Some(Status::Cancelled) if expired => (None, false),
                             Some(s) if s.settled() && expired => (None, true),
                             s => (s, false),
                         }
@@ -1908,7 +1989,7 @@ fn random_operation_sequences_keep_the_approval_invariants() {
                     _ => (Some(a.status), false),
                 };
                 assert_eq!(
-                    b.state.approval(&a.txid).map(|n| n.status),
+                    status_of(&b.state, &a.txid),
                     want,
                     "{op:?} on {:?}",
                     a.status
@@ -1922,7 +2003,7 @@ fn random_operation_sequences_keep_the_approval_invariants() {
             }
             // A new record starts only as the table's initial status.
             for n in &b.state.approvals {
-                if before.approval(&n.txid).is_none() {
+                if before.approvals.iter().all(|a| a.txid != n.txid) {
                     assert!(matches!(n.status, Status::Held | Status::Released));
                 }
             }
@@ -1930,7 +2011,7 @@ fn random_operation_sequences_keep_the_approval_invariants() {
     }
     assert_eq!(steps, 150 * 40);
     // Not vacuous: every status, tombstones and QRs all occur.
-    assert_eq!(seen.len(), 4, "statuses seen: {seen:?}");
+    assert_eq!(seen.len(), 6, "statuses seen: {seen:?}");
     assert!(
         tombstones > 0 && shows > 0,
         "{tombstones} tombstones, {shows} shows"

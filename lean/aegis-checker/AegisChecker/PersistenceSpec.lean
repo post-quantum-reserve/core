@@ -98,6 +98,8 @@ def parseStatus (ver : Nat) (name : String)
       | "released" => .ok .released
       | "voided" => .ok .voided
       | "mined" => .ok .mined
+      | "on_chain" => if ver == 3 then .ok .onChain else .error "unknown status"
+      | "cancelled" => if ver == 3 then .ok .cancelled else .error "unknown status"
       | _ => .error "unknown status"
   else
     .error "unsupported ledger version"
@@ -107,7 +109,7 @@ def verifyExposure (txid : Txid) (st : Status) (hold : Option HoldRecord)
   let unexposed := x.relayTxid.isNone && x.approvedTxid.isNone
   let fullValid := x.relayTxid == some txid && x.approvedTxid == some txid
   match st with
-  | .held =>
+  | .held | .onChain | .cancelled =>
     if hold.isSome && unexposed then .ok false
     else .error "inconsistent held approval"
   | .released | .voided =>
@@ -142,10 +144,10 @@ def decodePair (ver : Nat) (r : RawApprovalEntry) (x : RawExtraEntry) :
     | .none => pure (none, false)
     | .valid i =>
       if intentMatches r x i then pure (some i, false)
-      else if !exposed && (status == .held || status == .mined) then pure (none, true)
+      else if !exposed then pure (none, true)
       else throw "inconsistent instruction on exposed approval"
     | .unavailable =>
-      if !exposed && (status == .held || status == .mined) then pure (none, true)
+      if !exposed then pure (none, true)
       else throw "unreadable instruction on exposed approval"
   let recOut : ApprovalRecord :=
     { txid := r.txid
@@ -373,8 +375,8 @@ def StoredPairDecodes (ver : Nat) (r : RawApprovalEntry) (x : RawExtraEntry)
     r.intent ≠ .none ∧ ∀ i, r.intent = .valid i → ¬ Describes r x i)
 
 /-- A ledger that decodes keeps every approval and tombstone of the document, in
-order, and gives a well-formed approval list (`State.WF`). A held record was
-never shown, a released or voided one was shown in full, and only a record that
+order, and gives a well-formed approval list (`State.WF`). A held record, or one
+that was held until it was cancelled or found on chain, was never shown, a released or voided one was shown in full, and only a record that
 was never shown may fall back to cancel-only. A version 3 ledger keeps its list of
 receive scripts given out, without repeats; an older one must not have it. The last clause ties each decoded
 pair to its stored one: every accounting field is unchanged, `exposed` says
@@ -393,13 +395,14 @@ def LedgerDecodingStrictnessFor (dec : RawLedgerDoc → Except String DecodedLed
     out.approvals.length = out.extras.length ∧
     (∀ pair ∈ out.approvals.zip out.extras,
       pair.1.txid = pair.2.txid ∧
-      (pair.1.status = .held → pair.2.exposed = false ∧
+      ((pair.1.status = .held ∨ pair.1.status = .onChain ∨ pair.1.status = .cancelled) →
+        pair.2.exposed = false ∧
         ∃ h, pair.1.hold = some h ∧ h.txid = pair.1.txid ∧
           h.confirmedAt = pair.1.confirmedAt) ∧
       ((pair.1.status = .released ∨ pair.1.status = .voided) →
         pair.2.exposed = true ∧ pair.2.cancelOnly = false) ∧
       (pair.2.cancelOnly = true →
-        pair.2.exposed = false ∧ (pair.1.status = .held ∨ pair.1.status = .mined))) ∧
+        pair.2.exposed = false ∧ pair.1.status ≠ .released ∧ pair.1.status ≠ .voided)) ∧
     doc.approvals.length = doc.extras.length ∧
     ((doc.version = 3 ∧ doc.givenOut = some out.givenOut) ∨
       (doc.version ≠ 3 ∧ doc.givenOut = none ∧ out.givenOut = [])) ∧

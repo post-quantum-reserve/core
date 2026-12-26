@@ -8,7 +8,7 @@
 
 use aegis_check::psbt::{decode, DecodeResult};
 use aegis_check::rules::{Chain, OutPoint, PerChain, TxOut};
-use aegis_check::state::Method;
+use aegis_check::state::{Method, Status};
 use aegis_check::tx::{self, Tx, TxIn};
 use aegis_jni::app::{address_script, parse_descriptor, parse_setting, App, Sink};
 use aegis_jni::codec::{config_decode, hex, ledger_decode, txid_display, unhex};
@@ -400,8 +400,70 @@ fn removing_a_payee_cancels_its_holds() {
     assert_eq!(app.remove_payee(&mut noauth, "Bob", NOW + 1)["result"], "error");
     let r = app.remove_payee(&mut m, "Bob", NOW + 1);
     assert_eq!(r["cancelled"][0], txid.as_str(), "{r}");
-    let (_, _, _, l) = ledger_decode(&m.last().2).unwrap();
-    assert!(l.is_empty(), "extras of cancelled payments are dropped");
+    // Out of sight, but on record: it counts again if it turns up on chain.
+    assert_eq!(app.view(NOW + 1, NOW + 1)["approvals"], json!([]));
+    let (a, _, _, l) = ledger_decode(&m.last().2).unwrap();
+    assert_eq!((a.len(), a[0].status, l.len()), (1, Status::Cancelled, 1));
+}
+
+/// A payment confirmed again after a cancel is a new record, also when the clock
+/// was set back to the very second of the old one.
+#[test]
+fn a_payment_confirmed_again_after_a_cancel_is_dated_anew() {
+    let (mut app, mut m, id, _) = one_approval(true);
+    assert_eq!(app.cancel(&mut m, &id, NOW)["result"], "ok");
+    assert_eq!(app.observe_chain(&mut m, &chain(NOW + 2 * DAY), NOW + 2 * DAY)["result"], "ok");
+    let (psbt, _) = wallet_psbt(BOB_SCRIPT, 50_000, 160);
+    let r = app.confirm(&mut m, &psbt, &chain(NOW), NOW, None);
+    assert_eq!(r["error"], "ClockBehind", "{r}");
+    let t = NOW + 2 * DAY;
+    let r = app.confirm(&mut m, &psbt, &chain(t), t, None);
+    assert_eq!(r["result"], "show", "{r}");
+    assert_eq!(app.state.approvals[0].confirmed_at, t);
+}
+
+/// F-37: a payment that waits is signed without the phone and mined, and the
+/// owner cancels it or removes its payee. Seen by the phone before or after
+/// that, it counts in the daily limit.
+#[test]
+fn a_payment_on_chain_counts_after_a_cancel_or_without_its_payee() {
+    for remove in [false, true] {
+        for seen_first in [false, true] {
+            let at = format!("remove {remove}, seen first {seen_first}");
+            let (mut app, mut m) = enrolled();
+            assert_eq!(app.add_payee(&mut m, "Bob", BOB, Method::Scanned, DAY, NOW, NOW - 3600, UNUSED)["result"], "ok");
+            let (first, _) = wallet_psbt(BOB_SCRIPT, 50_000, 154);
+            let r = app.confirm(&mut m, &first, &chain(NOW), NOW, None);
+            assert_eq!(r["result"], "held", "{at}: {r}");
+            let id = r["txid"].as_str().unwrap().to_string();
+            let debit = app.state.approvals[0].debit;
+            let DecodeResult::Ok(p) = decode(&first) else { panic!() };
+            let coin = p.inputs[0].prevout;
+            let t = NOW + 600;
+            let spend = json!([{"txid": txid_display(&coin.txid), "vout": coin.vout, "by": id, "n": 1}]).to_string();
+            let sync = |app: &mut App, m: &mut Mem| {
+                assert_eq!(app.observe_chain(m, &chain_with(t, "[]", "[]", &spend), t)["result"], "ok");
+            };
+            if seen_first {
+                sync(&mut app, &mut m);
+            }
+            let r = if remove { app.remove_payee(&mut m, "Bob", t) } else { app.cancel(&mut m, &id, t) };
+            let want = if seen_first && !remove { "already_confirmed" } else { "ok" };
+            assert_eq!(r["result"], want, "{at}: {r}");
+            let mut app = reopen(&m);
+            if !seen_first {
+                assert_eq!(app.view(t, t)["approvals"], json!([]), "{at}");
+                sync(&mut app, &mut m);
+            }
+            let v = app.view(t, t);
+            assert_eq!((&v["approvals"][0]["status"], &v["approvals"][0]["exposed"]), (&json!("on_chain"), &json!(false)), "{at}");
+            // Room for one of the two in a day.
+            let limit = json!({"kind": "day_cap", "value": debit + 1}).to_string();
+            assert_eq!(app.set_rule(&mut m, parse_setting(&limit).unwrap(), t, t - 3600)["result"], "ok");
+            let (second, _) = wallet_psbt(ALICE_SCRIPT, 50_000, 155);
+            assert_eq!(app.check(&second, &chain(t), t, None)["decision"], "WAIT", "{at}");
+        }
+    }
 }
 
 #[test]
@@ -812,7 +874,16 @@ fn missing_intent_survives_another_write_as_cancel_only() {
     assert_eq!(app.state.approvals[0].debit, 52_081);
     assert!(sink.writes.is_empty());
     assert_eq!(app.cancel(&mut sink, &id, t)["result"], "ok");
-    assert!(reopen(&sink).state.approvals.is_empty());
+    // Cancelled and written again, its instruction is still unavailable, and
+    // that keeps nobody from confirming the payment afresh.
+    let mut app = reopen(&sink);
+    assert_eq!(app.state.approvals[0].status, Status::Cancelled);
+    assert_eq!(app.view(t, t)["approvals"], json!([]));
+    assert_eq!(app.check(&psbt, &chain(t), t, None)["decision"], "MATCH");
+    assert_eq!(app.confirm(&mut sink, &psbt, &chain(t), t, None)["result"], "show");
+    let app = reopen(&sink);
+    assert_eq!((app.state.approvals.len(), app.extras.len()), (1, 1));
+    assert_eq!(app.state.approvals[0].status, Status::Released);
 }
 
 #[test]
@@ -1423,6 +1494,14 @@ fn cancel_says_whether_a_settled_payment_was_ever_shown() {
         let r = app.cancel(&mut Mem::default(), &txid, NOW + 60);
         assert_eq!(r["result"], "already_exposed", "{r}");
     }
+    // One confirmation is enough, before the six that settle it (#551).
+    let (mut app, mut m, txid, prev) = one_approval(true);
+    let one = json!([{"txid": txid_display(&prev.txid), "vout": prev.vout, "by": txid, "n": 1}]);
+    let c = chain_with(NOW + 60, "[]", "[]", &one.to_string());
+    let r = app.release(&mut m, &txid, &c, NOW + 60);
+    assert!(r.to_string().contains("signed another way"), "{r}");
+    let r = app.cancel(&mut Mem::default(), &txid, NOW + 60);
+    assert_eq!(r["result"], "already_confirmed", "{r}");
     // Held, then its input spent by another transaction: tombstoned.
     let (mut app, mut m, txid, prev) = one_approval(true);
     observe(&mut app, &mut m, &prev, &other, NOW + 60);

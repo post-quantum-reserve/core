@@ -20,6 +20,7 @@ def intendedJson (q : Intended) : Json :=
 
 def statusName : Status → String
   | .held => "held" | .released => "released" | .voided => "voided" | .mined => "mined"
+  | .onChain => "on_chain" | .cancelled => "cancelled"
 
 def methodName : Method → String
   | .scanned => "scanned" | .typedAndConfirmed => "typed_and_confirmed"

@@ -245,8 +245,10 @@ def init (r : Rules) : State :=
     approvals := []
     spent := [] }
 
+/-- The approval for `txid`. A cancelled one is none: the payment may be confirmed
+again, as if for the first time. -/
 def approval? (st : State) (txid : Txid) : Option ApprovalRecord :=
-  st.approvals.find? (fun a => a.txid == txid)
+  st.approvals.find? (fun a => a.txid == txid && a.status != .cancelled)
 
 def looser (st : State) (s : Setting) : Bool :=
   let r := st.rules
@@ -497,7 +499,9 @@ def stepOp (store : StoreResult) (st : State) (op : Op) : State × Outcome :=
                   else none
                   releaseAt := relAt
                   intended := intended }
-              let next := { next0 with approvals := next0.approvals ++ [recNew] }
+              -- A cancelled record of the same payment gives way to the new one.
+              let next := { next0 with
+                approvals := next0.approvals.filter (fun a => a.txid != p.txid) ++ [recNew] }
               let out := if isHeld then .held p.txid relAt else .showQr p.txid
               commitWith store st next out
 
@@ -554,8 +558,11 @@ def stepOp (store : StoreResult) (st : State) (op : Op) : State × Outcome :=
         decide (releaseConfirmations ≤ n) && a.inputs.contains o
       let own := spends.any (fun (o, byTx, n) => deep o n && byTx == a.txid)
       let other := spends.any (fun (o, byTx, n) => deep o n && byTx != a.txid)
+      let inBlock := spends.any (fun (o, byTx, n) =>
+        decide (1 ≤ n) && a.inputs.contains o && byTx == a.txid)
       let spendEv := if own then [(a.txid, Event.spentBySelf)]
         else if other then [(a.txid, Event.spentByOther)]
+        else if inBlock then [(a.txid, Event.inBlock)]
         else []
       let expEv := if rt.reached (a.confirmedAt + month) then [(a.txid, Event.expire)] else []
       spendEv ++ expEv)
@@ -691,8 +698,12 @@ def WaitHoldAndPrecedenceFor (run : Runner) : Prop :=
 
 def WaitHoldAndPrecedenceStmt : Prop := WaitHoldAndPrecedenceFor stepOp
 
-/-- Reconfirmation never double-counts a txid, shallow spends leave statuses
-unchanged, and a rule loosening changes nothing now: it is scheduled 24 hours
+/-- `spends` has `a`'s own transaction in a block, at any depth. -/
+def inBlock (spends : List (OutPoint × Txid × Nat)) (a : ApprovalRecord) : Bool :=
+  spends.any (fun (o, byTx, n) => decide (1 ≤ n) && a.inputs.contains o && byTx == a.txid)
+
+/-- Reconfirmation never double-counts a txid, a shallow spend changes only the
+status of an approval whose own transaction it is, and a rule loosening changes nothing now: it is scheduled 24 hours
 after the later clock, and refused when that clock cannot be dated.
 `ProtectionsStmt` says what counts as a loosening and that it waits until it is
 due on both clocks. -/
@@ -702,6 +713,7 @@ def RollingAccountingAndLooseningFor (run : Runner) : Prop :=
       (st.approvals.filter (fun a => a.txid == p.txid)).length) ∧
   (∀ st spends clocks,
     (∀ entry ∈ spends, entry.2.2 < releaseConfirmations) →
+    (∀ a ∈ st.approvals, inBlock spends a = false) →
     (∀ a ∈ (st.settled clocks).approvals, clocks.rule.reached (a.confirmedAt + month) = false) →
     (run .commitOk st (.observeSpends spends clocks)).1.approvals.map ApprovalRecord.status =
       (st.settled clocks).approvals.map ApprovalRecord.status) ∧
@@ -722,25 +734,39 @@ def deeplySpent (spends : List (OutPoint × Txid × Nat)) (a : ApprovalRecord) (
   spends.any (fun (o, byTx, n) =>
     decide (releaseConfirmations ≤ n) && a.inputs.contains o && (byTx == a.txid) == own)
 
+/-- The status of `a` after `spends` are observed, or `none` if they end it. Its
+own confirmation wins over a conflict. A conflict voids a payment that was shown
+and ends any other. A payment that was not shown is on chain from its first
+confirmation, also if it was cancelled. -/
+def statusAfter (spends : List (OutPoint × Txid × Nat)) (a : ApprovalRecord) : Option Status :=
+  if deeplySpent spends a true then some .mined
+  else if deeplySpent spends a false then
+    match a.status with
+    | .held | .cancelled | .onChain => none
+    | .released | .voided => some .voided
+    | .mined => some .mined
+  else if inBlock spends a then
+    match a.status with
+    | .held | .cancelled | .onChain => some .onChain
+    | .released => some .released
+    | .voided => some .voided
+    | .mined => some .mined
+  else some a.status
+
 /-- What an approval becomes after `spends` are observed at `rt`, or `none` once
-it is a tombstone. Its own confirmation wins over a conflict, a conflict ends a
-hold and voids a payment that was shown, and a settled approval leaves the list
-a month after it was confirmed. -/
+it leaves the list: a settled or cancelled one does a month after it was confirmed. -/
 def observed (spends : List (OutPoint × Txid × Nat)) (rt : RuleTime) (a : ApprovalRecord) :
     Option ApprovalRecord :=
-  let status : Option Status :=
-    if deeplySpent spends a true then some .mined
-    else if deeplySpent spends a false then
-      match a.status with
-      | .held => none
-      | .released | .voided => some .voided
-      | .mined => some .mined
-    else some a.status
-  match status with
+  match statusAfter spends a with
   | none => none
   | some s =>
-    if s.settled && rt.reached (a.confirmedAt + month) then none
+    if (s.settled || s == .cancelled) && rt.reached (a.confirmedAt + month) then none
     else some { a with status := s }
+
+/-- Whether `a` leaves the list as a tombstone. A cancelled payment whose window
+ended is only forgotten: it was never shown, so it may be confirmed again. -/
+def entombed (spends : List (OutPoint × Txid × Nat)) (rt : RuleTime) (a : ApprovalRecord) : Bool :=
+  (observed spends rt a).isNone && statusAfter spends a != some .cancelled
 
 /-- `a` records exactly what `p` pays and reserves under `ctx`. -/
 def Records (ctx : Context) (p : Psbt) (a : ApprovalRecord) : Prop :=
@@ -793,7 +819,8 @@ def Effect (st : State) (op : Op) (st' : State) (out : Outcome) : Prop :=
           (a.status = .released ∧ out = .showQr p.txid))
     | none =>
       ∃ a, NewRecord st ext p a ∧
-        st' = { st.settled ext.clocks with approvals := st.approvals ++ [a] } ∧
+        st' = { st.settled ext.clocks with
+          approvals := st.approvals.filter (fun b => b.txid != p.txid) ++ [a] } ∧
         out = (if a.status = .held then .held p.txid a.releaseAt else .showQr p.txid)
   | .release ext p =>
     out = .showQr p.txid ∧
@@ -806,14 +833,14 @@ def Effect (st : State) (op : Op) (st' : State) (out : Outcome) : Prop :=
   | .cancel txid =>
     out = .ok ∧
     (∃ a ∈ st.approvals, a.txid = txid ∧ a.status = .held) ∧
-    st' = { st with approvals := st.approvals.filter (fun a => a.txid != txid) }
+    st' = { st with approvals := st.approvals.map (fun a =>
+      if a.txid = txid then { a with status := .cancelled } else a) }
   | .observeSpends spends clocks =>
     out = .ok ∧
     st' = { st.settled clocks with
       approvals := st.approvals.filterMap (observed spends clocks.rule)
       spent := st.spent ++
-        (st.approvals.filter (fun a => (observed spends clocks.rule a).isNone)).map
-          ApprovalRecord.txid }
+        (st.approvals.filter (entombed spends clocks.rule)).map ApprovalRecord.txid }
   | .setRule s clocks =>
     s.Allowed st ∧
     let now := st.settled clocks
@@ -850,11 +877,13 @@ def Effect (st : State) (op : Op) (st' : State) (out : Outcome) : Prop :=
     st' = { st with
       payees := st.payees.filter (fun e => e.name != name)
       pending := st.pending.filter (fun q => q.2.payee? != some name)
-      approvals := st.approvals.filter (fun a => !ends a) }
+      approvals := st.approvals.map (fun a =>
+        if ends a then { a with status := .cancelled } else a) }
 
 /-- A refused operation changes nothing, and any other has exactly the effect
 `Effect` gives. So a new approval is dated by the later clock and keeps every
-earlier one, Cancel removes only a held approval, and no operation changes a
+earlier one but a cancelled record of the same payment, Cancel ends only a held
+approval and keeps its record, and no operation changes a
 rule, window or payee that it does not name, apart from settling due changes.
 The operations that make things safer are not refused: Cancel of a held
 approval, removing an enrolled payee, recording spends, and an allowed rule
@@ -871,6 +900,39 @@ def OperationEffectsFor (run : Runner) : Prop :=
     (run .commitOk st (.setRule s clocks)).2 = .effectiveAt clocks.phone)
 
 def OperationEffectsStmt : Prop := OperationEffectsFor stepOp
+
+/-- `op` cancels the held approval `a`: by name, or with the payee it pays. -/
+def Cancels (op : Op) (a : ApprovalRecord) : Prop :=
+  a.status = .held ∧
+    (op = .cancel a.txid ∨ ∃ q ∈ a.paid, op = .removePayee q.payee)
+
+/-- `op` ends `a`'s place in the limits for a reason other than a cancellation:
+another transaction provably spent one of its coins, or its 30 days are over. -/
+def EndsCounting (op : Op) (a : ApprovalRecord) : Prop :=
+  ∃ spends clocks, op = .observeSpends spends clocks ∧
+    ((deeplySpent spends a true = false ∧ deeplySpent spends a false = true) ∨
+      clocks.rule.reached (a.confirmedAt + month) = true)
+
+/-- Nothing but the owner's cancellation before release, a proven conflict or the
+end of its 30 days takes an approval out of the limits, and a cancelled one that is
+seen in a block is back in them, with the same date and amounts, whatever became of
+its payee. So a payment on chain always counts: `op` either ends the counting of `a`
+(`EndsCounting`), or confirms the cancelled payment anew, or leaves a record of it
+that counts if `a` did and was not cancelled now, and if `op` shows it in a block. -/
+def OnChainCountsFor (run : Runner) : Prop :=
+  ∀ store st op a, st.WF → a ∈ st.approvals →
+    EndsCounting op a ∨
+    (a.status = .cancelled ∧ ∃ ext p, op = .confirm ext p ∧ p.txid = a.txid ∧
+      ∃ b ∈ (run store st op).1.approvals, b.txid = a.txid ∧ b.status.counted = true) ∨
+    ∃ b ∈ (run store st op).1.approvals,
+      b.txid = a.txid ∧ b.confirmedAt = a.confirmedAt ∧ b.debit = a.debit ∧ b.paid = a.paid ∧
+      b.inputs = a.inputs ∧
+      (a.status.counted = true → b.status.counted = true ∨ (Cancels op a ∧ b.status = .cancelled)) ∧
+      (a.status = .cancelled → b.status = .cancelled ∨ b.status.counted = true) ∧
+      (∀ spends clocks, store = .commitOk → op = .observeSpends spends clocks →
+        inBlock spends a = true → a.status ≠ .voided → b.status.counted = true)
+
+def OnChainCountsStmt : Prop := OnChainCountsFor stepOp
 
 /-- `a` is a limit at least as strict as `b`, where `none` is no limit. -/
 def LimitWithin (a b : Option Nat) : Prop := ∀ l, b = some l → ∃ k, a = some k ∧ k ≤ l
@@ -940,9 +1002,10 @@ def exceeds : CapKind → Finding → Prop
   | .month, f => ∃ v, f = .monthCapExceeded v
 
 /-- What the rules see for `p`: the settled rules, windows and payees, every
-approval in the rolling totals unless it was voided, and its reserved scripts. A
+approval in the rolling totals unless it is voided or cancelled, and its reserved
+scripts. A
 payee keeps its caps, and its cooling-off runs from the newest address `p` pays,
-or from its first address when `p` pays none. A stored approval brings its own
+or from its first address when `p` pays none. A stored approval that was not cancelled brings its own
 instruction, and its hold record until it is settled on chain. -/
 def ContextFaithful (context : State → External → Psbt → Context) : Prop :=
   ∀ (st : State) ext p,
@@ -952,10 +1015,11 @@ def ContextFaithful (context : State → External → Psbt → Context) : Prop :
     c.account = { ext.account with window := now.window.get } ∧
     c.chain = { ext.chain with reserved := c.chain.reserved } ∧
     (∀ sc t, (sc, t) ∈ c.chain.reserved ↔
-      ∃ a ∈ st.approvals, a.txid = t ∧ a.status ≠ .voided ∧ sc ∈ a.reserved) ∧
+      ∃ a ∈ st.approvals, a.txid = t ∧ a.status ≠ .voided ∧ a.status ≠ .cancelled ∧
+        sc ∈ a.reserved) ∧
     c.history = st.approvals.map (fun a =>
       { txid := a.txid, time := a.confirmedAt, debit := a.debit
-        voided := decide (a.status = .voided), paid := a.paid }) ∧
+        voided := decide (a.status = .voided ∨ a.status = .cancelled), paid := a.paid }) ∧
     c.payees.length = now.payees.length ∧
     (∀ q ∈ now.payees.zip c.payees,
       let paid (a : PayeeAddress) : Prop := ∃ o ∈ p.outputs, o.txout.script = a.script
@@ -968,8 +1032,9 @@ def ContextFaithful (context : State → External → Psbt → Context) : Prop :
       ((∀ a ∈ q.1.addresses, ¬ paid a) → q.1.addresses ≠ [] →
         (∃ a ∈ q.1.addresses, a.addedAt = q.2.enrolledAt) ∧
           ∀ a ∈ q.1.addresses, q.2.enrolledAt ≤ a.addedAt)) ∧
-    ((∀ a ∈ st.approvals, a.txid ≠ p.txid) → c.intended = ext.intended ∧ c.hold = none) ∧
-    (st.WF → ∀ a ∈ st.approvals, a.txid = p.txid →
+    ((∀ a ∈ st.approvals, a.txid = p.txid → a.status = .cancelled) →
+      c.intended = ext.intended ∧ c.hold = none) ∧
+    (st.WF → ∀ a ∈ st.approvals, a.txid = p.txid → a.status ≠ .cancelled →
       c.intended = a.intended ∧
       c.hold = if a.status = .held ∨ a.status = .released then a.hold else none)
 
@@ -1005,7 +1070,7 @@ def ProtectionsFor (f : Protections) : Prop :=
   (∀ x k, f.capKind x = some k ↔ exceeds k x) ∧
   ContextFaithful f.context ∧
   TallyFaithful f.tally ∧
-  (∀ (st : State) ctx a, st.WF → a ∈ st.approvals → ∀ t,
+  (∀ (st : State) ctx a, st.WF → a ∈ st.approvals → a.status ≠ .cancelled → ∀ t,
     f.releaseTime st ctx a.txid ≤ t ↔
       ((∃ h, a.hold = some h ∧ h.caps ≠ []) → a.confirmedAt + day ≤ t) ∧
       ∀ e ∈ ctx.payees, (∃ q ∈ a.paid, q.payee = e.name) →
