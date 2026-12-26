@@ -21,6 +21,20 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
 echo "=== Checking what the tools will read ==="
+# Reads the compiler and the system of the released programs. If this file could say one thing here and another where
+# it is used, the check would be about other programs. So install.sh and repro_build.sh have the same function, and
+# none of them runs the file as shell code.
+release_settings() {
+  local n=$'\n' file="$root/scripts/release-toolchain.env"
+  if ! [[ $(LC_ALL=C grep -avxE '(#[ -~]*)?' "$file" | LC_ALL=C tr -c '\n -~' '!') =~ \
+    ^RUST_VERSION=([0-9]+[.][0-9]+[.][0-9]+)${n}RUST_HOST=([a-z0-9_-]+)${n}RUST_TARGET=([a-z0-9_-]+)$ ]]; then
+    echo "error: $file may have only comments in plain ASCII, and one line each for RUST_VERSION, RUST_HOST and" \
+      "RUST_TARGET, in this order and without quotes" >&2
+    return 1
+  fi
+  RUST_VERSION=${BASH_REMATCH[1]} RUST_HOST=${BASH_REMATCH[2]} RUST_TARGET=${BASH_REMATCH[3]}
+}
+release_settings
 # None of these files is G1-locked, so refuse here what could make this check prove something else.
 python3 -I - "$here" <<'PY'
 import json, os, re, subprocess, sys
@@ -88,14 +102,6 @@ while todo:
                 if not file.name.endswith("Spec.lean") and file != generated:
                     refuse(f"{path} is locked, but it imports {file}, which is not")
                 todo.append(file)
-
-# repro_build.sh runs this file as part of a shell script. So any other line, such as a function `cargo`, could
-# build the released programs in another way than the one that is compared below.
-release = root / "scripts" / "release-toolchain.env"
-lines = [line for line in release.read_text(encoding="utf-8").split("\n") if line and line[0] != "#"]
-if not re.fullmatch(r"RUST_VERSION=[0-9.]+\nRUST_HOST=[a-z0-9_-]+\nRUST_TARGET=[a-z0-9_-]+", "\n".join(lines)):
-    refuse(f"{release} may have only comments and RUST_VERSION=, RUST_HOST= and RUST_TARGET=, in this order and"
-           f" without quotes, not {lines}")
 PY
 
 echo "=== Translating core-types ==="
@@ -125,9 +131,7 @@ for line in sys.stdin: print((json.loads(line).get("message") or {}).get("render
 # The compiler works out array lengths, `const` blocks and more before Charon reads the code, so Charon shows
 # only the result for one system. So translate for the system of the released programs, and once more for one
 # that differs from it as much as possible: 32 bits, the bytes of a number in the other order, no AtomicU64.
-released() { sed -n "s/^$1=//p" "$root/scripts/release-toolchain.env"; }
-target=$(released RUST_TARGET)
-translate "$target" "$tmp/release"
+translate "$RUST_TARGET" "$tmp/release"
 translate powerpc-unknown-linux-gnu "$tmp/other"
 # These two agree on much that a third system or a release build answers in another way. So the source may not ask
 # how or for what it is compiled, in any file that the compiler read. Without a name from the standard library
@@ -137,7 +141,8 @@ translate powerpc-unknown-linux-gnu "$tmp/other"
 # allowed and write cfg!(panic = "abort") with it, so no macro may read or write any of these.
 # The translation also leaves out what an attribute does, such as #[no_mangle] on a function named bcmp, which
 # replaces the one that compares arrays in the finished program. So only the attributes below may be used. It
-# leaves out Drop::drop as well. Rust takes the characters U+200E and U+200F for spaces, and Python does not.
+# leaves out Drop::drop as well. Rust and Python do not agree on what is a space or the end of a line, such as U+200E
+# and a lone carriage return. So use only the space and the line feed.
 # The comparison of the compilers below drops the numbers of names like _1, bb1 and alloc1.
 if [ -n "$(find "$root" -name .lake -prune -o -name $'*\n*' -print -quit)" ]; then
   echo "error: a file name with a line break hides a file from this check" >&2
@@ -150,7 +155,7 @@ from pathlib import Path
 root, out = (Path(arg).resolve() for arg in sys.argv[1:])
 asks = re.compile(r"\b(?:std|core|alloc|extern|cfg\w*|env|option_env|file|include(?:_str|_bytes)?|stringify"
                   r"|debug_assert\w*|(?:size|align)_of\w*|(?:to|from)_(?:ne_bytes|[bl]e)"
-                  r"|unsafe|(?:global_)?asm|Drop|(?:_|bb|alloc)\d+)\b|#\s*(?:/|!|\[)|[\u200e\u200f]")
+                  r"|unsafe|(?:global_)?asm|Drop|(?:_|bb|alloc)\d+)\b|#\s*(?:/|!|\[)|[^\S \n]|[\u200e\u200f]")
 names = r"\([\w:]+(?:, [\w:]+)*\)"
 derives = "(?:Clone|Copy|Debug|Default|Eq|Hash|Ord|PartialEq|PartialOrd)"
 allowed = re.compile(r"#\[(?:test|inline|cfg\((?:test|kani)\)|kani::\w+(?:" + names + r")?|allow" + names +
@@ -159,22 +164,22 @@ allowed = re.compile(r"#\[(?:test|inline|cfg\((?:test|kani)\)|kani::\w+(?:" + na
                      r"|\bcore::sync::atomic::\{AtomicU64, Ordering::Relaxed\};"
                      r'|\binclude_str!\("\.\./\.\./\.\./vectors/\w+\.json"\)', re.ASCII)
 files = {name for deps in (out / "target").rglob("core_types-*.d")
-         for name in re.findall(r"^(\S.*):$", deps.read_text(encoding="utf-8"), re.M)}
+         for name in re.findall(r"^(\S.*):$", deps.read_bytes().decode(), re.M)}
 if "crates/core-types/src/lib.rs" not in files:
     sys.exit("error: cannot tell which source files were translated")
 for name in sorted(files):
     if (not re.fullmatch(r"crates/core-types/src/(\w+/)*\w+\.rs", name, re.ASCII)
             or (root / name).resolve() != root / name):
         sys.exit(f"error: core-types may not read {name}, which is not one of its source files")
-    source = (root / name).read_text(encoding="utf-8")
+    source = (root / name).read_bytes().decode()
     text = allowed.sub(" ", source)
     if found := asks.search(text):
         line = text.count("\n", 0, found.start())
-        sys.exit(f"error: {name}:{line + 1}: the rules may not use {found[0]} like this, also not in a comment:\n"
+        sys.exit(f"error: {name}:{line + 1}: the rules may not use {found[0]!r} like this, also not in a comment:\n"
                  f"{source.split(chr(10))[line]}\nSome uses give users other code than the code that is proved, so only"
                  " those in the list `allowed` in check.sh are accepted, such as #[cfg(test)]. An addition needs a"
                  " maintainer. A test that needs the standard library can go to the folder tests of core-types")
-messages = [json.loads(line).get("message") for line in (out / "compiler.json").read_text("utf-8").splitlines()]
+messages = [json.loads(line).get("message") for line in (out / "compiler.json").read_bytes().split(b"\n") if line]
 macros = [m["children"] for m in messages if m and m["message"] == "trace_macro"]
 if not macros:
     sys.exit("error: cannot tell what the macros of core-types do")
@@ -182,13 +187,13 @@ for call in macros:
     for step in call:
         # matches! writes this attribute, for a warning.
         if found := asks.search(step["message"].replace("#[allow(non_exhaustive_omitted_patterns)]", "")):
-            sys.exit(f"error: the rules may not use {found[0]} in a macro, because it can give users other code than"
+            sys.exit(f"error: the rules may not use {found[0]!r} in a macro, because it can give users other code than"
                      f" the code that is proved:\n{call[0]['message']}\n{step['message']}")
 PY
 # Charon has a newer compiler than the released programs. That one can know a method of u64 that takes the
 # place of one with the same name in the source. So compare how both understood the code.
 (cd "$root/crates/core-types" && RUSTC_BOOTSTRAP=1 CARGO_TARGET_DIR="$tmp/users" \
-  cargo "+$(released RUST_VERSION)-$(released RUST_HOST)" rustc -q --lib --locked --target "$target" -- "${mir[@]}") || exit 1
+  cargo "+$RUST_VERSION-$RUST_HOST" rustc -q --lib --locked --target "$RUST_TARGET" -- "${mir[@]}") || exit 1
 python3 -I - "$tmp/users" "$tmp/release/target" <<'PY'
 import difflib, re, sys
 from pathlib import Path
@@ -198,7 +203,7 @@ def understood(target):
     [file] = Path(target).rglob("core_types-*.mir")
     # Charon prints a path without the numbers around it. The parts of the standard library have other numbers in
     # each version. Those in core-types stay, because they tell two types with the same name apart.
-    text = re.sub(r"\bDefId\(\d+:\d+ ~ (\w+)\[\w+\]([^()]*)\)", r"\1\2", file.read_text(encoding="utf-8"))
+    text = re.sub(r"\bDefId\(\d+:\d+ ~ (\w+)\[\w+\]([^()]*)\)", r"\1\2", file.read_bytes().decode())
     text = re.sub(r"(?<![\w:])((?:core|alloc|std)::[\w:]*\{impl)#\d+", r"\1", text)
     # Leave out the bytes of constants, because the code that makes them is there too, and what runs after a panic.
     text = re.sub(r"^alloc\d+ .*\{\n(?:.*\n)*?\}\n|^    bb\d+ \(cleanup\): \{\n(?:.*\n)*?    \}\n", "", text, flags=re.M)
@@ -215,7 +220,7 @@ def understood(target):
         numbers = {}
         def number(name):
             return f"{name[1]}{numbers.setdefault(name[0], len(numbers))}"
-        for line in item.splitlines():
+        for line in item.split("\n"):
             if not rest.fullmatch(line):
                 lines.append(re.sub(r"\b(_|bb|alloc)\d+\b", number, line))
     return lines
@@ -241,7 +246,7 @@ def plain(item):
         sys.exit(f"error: use only letters, digits and _ in the names of the translated Rust, not {name!r}")
     return item
 
-llbc = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"), object_hook=plain)
+llbc = json.loads(Path(sys.argv[1]).read_bytes(), object_hook=plain)
 del llbc["translated"]["target_information"]  # the sizes of all types, used or not
 if '"Char"' in json.dumps(llbc):
     sys.exit("error: the translated Rust may not use a char")
@@ -272,7 +277,7 @@ python3 -I - "$tmp/release/generated.llbc" "$tmp/release/out/translation.json" "
 import json, sys
 from pathlib import Path
 
-llbc, translation = (json.loads(Path(arg).read_text(encoding="utf-8")) for arg in sys.argv[1:3])
+llbc, translation = (json.loads(Path(arg).read_bytes()) for arg in sys.argv[1:3])
 started = {f["def_id"] for f in llbc["translated"]["fun_decls"] if f and f["item_meta"]["started_from"]}
 Path(sys.argv[3]).write_text("".join(
     f"{f['lean_name']} {f['rust_name']}\n" for f in translation["functions"]
@@ -319,8 +324,9 @@ for file in "$here/lakefile.lean" "$root"/lean/*/lakefile.*; do
   box+=(--bind "$here/.lake/sandbox/${folder##*/}" "$folder/.lake")
 done
 mapfile -t names < "$tmp/names"
-bwrap --unshare-all --die-with-parent --new-session --clearenv --setenv PATH "$lean/bin:/usr/bin" --setenv HOME /tmp \
-  --setenv CI true --setenv MATHLIB_NO_CACHE_ON_UPDATE 1 --setenv LEAN_ABORT_ON_PANIC 1 \
+bwrap --unshare-all --cap-drop ALL --die-with-parent --new-session \
+  --clearenv --setenv PATH "$lean/bin:/usr/bin" --setenv HOME /tmp --setenv CI true \
+  --setenv MATHLIB_NO_CACHE_ON_UPDATE 1 --setenv LEAN_ABORT_ON_PANIC 1 \
   --dev /dev --proc /proc --tmpfs /tmp \
   --ro-bind /usr /usr --symlink usr/bin /bin --symlink usr/lib /lib --symlink usr/lib64 /lib64 \
   --ro-bind "$lean" "$lean" --ro-bind "$here" "$here" --ro-bind "$root/lean" "$root/lean" \

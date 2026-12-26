@@ -6,7 +6,8 @@
 #
 # Usage: scripts/repro_build.sh [package] [binary]     (default: wallet pqr-wallet)
 #
-# The compiler and target come from scripts/release-toolchain.env. The result is
+# The compiler and target come from scripts/release-toolchain.env, which this
+# script reads as text and never runs. The result is
 # a static program linked only with files from that Rust toolchain: the usual
 # target takes start-up code from the machine's own C compiler, so two Linux
 # versions give different bytes. Needs rustup, git, and a C compiler for the
@@ -55,7 +56,19 @@ for file in scripts/repro_build.sh scripts/release-toolchain.env; do
   [ "$(git -C "$root" hash-object --no-filters "$file")" = "$(git -C "$root" rev-parse "HEAD:$file")" ] \
     || die "$file differs from the commit's: look for git settings that hide or make local changes"
 done
-. "$root/scripts/release-toolchain.env"
+# Read as text, because as shell code any line could change what is built below. check.sh in verification/rules-aeneas
+# has the same function: it proves the rules for the compiler and the target that are read here.
+release_settings() {
+  local n=$'\n' file="$root/scripts/release-toolchain.env"
+  if ! [[ $(LC_ALL=C grep -avxE '(#[ -~]*)?' "$file" | LC_ALL=C tr -c '\n -~' '!') =~ \
+    ^RUST_VERSION=([0-9]+[.][0-9]+[.][0-9]+)${n}RUST_HOST=([a-z0-9_-]+)${n}RUST_TARGET=([a-z0-9_-]+)$ ]]; then
+    echo "error: $file may have only comments in plain ASCII, and one line each for RUST_VERSION, RUST_HOST and" \
+      "RUST_TARGET, in this order and without quotes" >&2
+    return 1
+  fi
+  RUST_VERSION=${BASH_REMATCH[1]} RUST_HOST=${BASH_REMATCH[2]} RUST_TARGET=${BASH_REMATCH[3]}
+}
+release_settings || exit 2
 RUST_VERSION="$RUST_VERSION-$RUST_HOST"
 
 # Fixed epoch: the commit's timestamp, so build scripts that read it agree.

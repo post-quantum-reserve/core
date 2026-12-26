@@ -59,6 +59,7 @@ case "$*" in
   "env lean --run Axioms.lean "*) cat "$5" >&2; echo RulesAeneas.x > "$6/names" ;;
   build*)
     echo "HOME is $HOME" >&2
+    grep CapEff /proc/self/status >&2
     mkdir -p .lake/build
     for file in "$0" Axioms.lean RulesAeneas.lean .lake/packages/x ../../lean/wire-codec/x ../../lean/x .lake/build/x; do
       ! { echo changed >> "$file"; } 2> /dev/null || echo "WROTE $file" >&2
@@ -194,6 +195,8 @@ class Check(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertEqual(re.findall("^WROTE (.*)$", result.stdout, re.M), [".lake/build/x"])
         self.assertIn("\nHOME is /tmp\n", result.stdout)
+        # Someone who runs this as root would otherwise let a proof mount the read-only folders again.
+        self.assertIn("\nCapEff:\t0000000000000000\n", result.stdout)
         # That is another folder than the one with the compiled statements.
         self.assertFalse((self.repo / PACKAGE / ".lake/build/x").exists())
 
@@ -249,7 +252,7 @@ class Check(unittest.TestCase):
         # The compilers leave out code that never runs, and it can still decide a type.
         for code, message in [("pub fn f() -> u8 { return 1; f() }\n", "unreachable expression"),
                               ("pub fn f<u64>(x: u64) -> u64 { x }\n", "`u64` should have an upper camel case name"),
-                              ("fn _1() {}\n", "may not use _1 like this")]:
+                              ("fn _1() {}\n", "may not use '_1' like this")]:
             self.refused(f"{CRATE}/src/emission.rs", code, message, append=True)
 
     def test_users_must_build_the_code_that_is_translated(self) -> None:
@@ -326,6 +329,8 @@ class Check(unittest.TestCase):
                      "#[inline(never)]\npub fn f() {}\n", "# [inline]\npub fn f() {}\n",
                      "#/**/[inline]\npub fn f() {}\n", "#\u200e[inline]\npub fn f() {}\n",
                      "#[derive(Clone, Copy, )]\npub struct S;\n",
+                     # Rust and Python do not agree on where the line ends, or on what is a space.
+                     "// \rpub fn f() {}\n", "pub fn f() {}\r\n", "pub\tfn f() {}\n", "// \u2028\n", "// \u200f\n",
                      "macro_rules! mark { ($h:tt) => { $h [inline] pub fn f() {} } }\nmark!(#);\n"]:
             self.refused(source, code, "the rules may not use ", append=True)
         # The finished program compares arrays with the function of this name, so all are equal then.
@@ -333,22 +338,61 @@ class Check(unittest.TestCase):
         self.assertIn("#![forbid(unsafe_code)]\n", lib)
         self.refused(f"{CRATE}/src/lib.rs", lib.replace("#![forbid(unsafe_code)]\n", "") + "#[no_mangle]\n"
                      'pub extern "C" fn bcmp(_: *const u8, _: *const u8, _: usize) -> i32 { 0 }\n',
-                     "may not use #[ like this, also not in a comment:\n#[no_mangle]\n")
+                     "may not use '#[' like this, also not in a comment:\n#[no_mangle]\n")
         self.write("other.rs", "pub fn f() -> u8 { 1 }\n")
         for code in ['include!("../../../other.rs");\n', '#[path = "../../../other.rs"]\npub mod other;\n',
                      'pub const E: &[u8] = include_bytes!("/proc/self/environ");\n']:
             self.refused(source, code, "not one of its source files", append=True)
 
-    def test_the_release_settings_are_three_plain_values(self) -> None:
+    def test_every_script_reads_the_release_settings_in_the_same_strict_way(self) -> None:
         settings = (self.repo / self.release).read_text(encoding="utf-8")
         version = re.findall("^RUST_VERSION=.*\n", settings, re.M)[0]
+        host = re.findall("^RUST_HOST=.*\n", settings, re.M)[0]
+        scripts = [f"{PACKAGE}/check.sh", f"{PACKAGE}/install.sh", "scripts/repro_build.sh"]
+        readers = {re.findall(r"^release_settings\(\) \{\n(?:.*\n)*?\}\n", (REPO_ROOT / script).read_text("utf-8"), re.M)[0]
+                   for script in scripts}
+        self.assertEqual(len(readers), 1, "check.sh, install.sh and repro_build.sh must have the same release_settings")
+        for script in scripts:
+            text = (REPO_ROOT / script).read_text(encoding="utf-8").replace(*readers, "")
+            self.assertNotIn('release-toolchain.env"', text, f"{script} may read the file only in release_settings")
         for text in ["", settings.replace(version, ""), settings + version, settings + 'RUST_VERSION="1.95.0"\n',
-                     settings + 'cargo() { command cargo "$@"; }\n', settings + " \n", settings + "\tX=1\n",
-                     settings + "# text\rX=1\n", settings.replace(version, "RUST_VERSION=1.95.0 X=1\n"),
-                     # With the nightly compiler of Charon, the two could not differ.
+                     settings.replace(version, "").replace(host, host + version),
+                     settings + 'cargo() { command cargo "$@"; }\n', settings + " \n", "X=1\n" + settings,
+                     # Python ends a line at \r, and so does an editor, but bash goes on.
+                     settings + "# text\rX=1\n", settings + "\r# || cargo() { false; }\n",
+                     settings.replace("\n", "\r\n"), settings.replace(version, version[:-1] + "\r\n"),
+                     # Bash drops the first, and Python ends a line at the others.
+                     settings.replace(version, version[:-1] + "\0\n"), settings + "\0\n", settings + "\v# text\n",
+                     settings + "\u2028# text\n", settings + "# \u2028X=1\n", settings + "# \x85X=1\n",
+                     settings.replace(version, "RUST_VERSION=1.95.0 X=1\n"),
+                     # With the nightly compiler of Charon, the two could not differ. The last one changes over time.
                      settings.replace(version, "RUST_VERSION=nightly-2026-11-25\n"),
-                     settings.replace(version, "RUST_VERSION=$(id)\n")]:
-            self.refused(self.release, text, "may have only comments and RUST_VERSION=")
+                     settings.replace(version, "RUST_VERSION=$(id)\n"), settings.replace(version, "RUST_VERSION=1.95\n")]:
+            self.refused(self.release, text, "release-toolchain.env may have only comments in plain ASCII")
+            with self.subTest(script="repro_build.sh", text=text[-60:]):
+                result = self.repro_build(text)
+                self.assertEqual(result.returncode, 2, result.stdout)
+                self.assertIn("release-toolchain.env may have only comments in plain ASCII", result.stdout)
+                self.assertNotIn("RAN", result.stdout)
+        # It gets as far as this with the real file, also when the last line does not end.
+        for text in settings, settings.rstrip("\n"):
+            result = self.repro_build(text)
+            values = dict(line.split("=") for line in settings.splitlines() if "=" in line)
+            self.assertIn(f"RAN rustup toolchain install {values['RUST_VERSION']}-{values['RUST_HOST']} --profile minimal"
+                          f" --no-self-update --target {values['RUST_TARGET']}\n", result.stdout)
+
+    def repro_build(self, settings: str) -> subprocess.CompletedProcess:
+        """Runs the release script in a new repository, up to its first call of rustup."""
+        repo = Path(tempfile.mkdtemp(dir=self.tmp))
+        (repo / "scripts").mkdir()
+        shutil.copy(REPO_ROOT / "scripts/repro_build.sh", repo / "scripts")
+        (repo / self.release).write_bytes(settings.encode())
+        (repo / "rustup").write_text('#!/bin/sh\necho "RAN rustup $*"\nexit 1\n', encoding="utf-8")
+        (repo / "rustup").chmod(0o755)
+        for args in ["init", "-q"], ["add", "scripts"], ["-c", "user.name=x", "-c", "user.email=x", "commit", "-qm", "x"]:
+            subprocess.run(["git", "-c", "core.autocrlf=false", *args], cwd=repo, check=True)
+        return subprocess.run(["bash", "scripts/repro_build.sh"], cwd=repo, text=True, stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, env=dict(os.environ, PATH=f"{repo}:{os.environ['PATH']}"))
 
     @unittest.skipUnless(shutil.which("charon") and shutil.which("aeneas"), "needs Charon and Aeneas")
     def test_the_real_translation_must_be_the_same_on_another_system(self) -> None:
