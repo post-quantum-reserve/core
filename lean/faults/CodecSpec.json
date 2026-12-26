@@ -1006,7 +1006,7 @@
      ""
     ]
    ],
-   "same_rule": "the round trip and the cap already imply it: compress never yields such an n_bits for a target up to 2^252"
+   "same_rule": "the mantissa clause refuses 0, the only value this one adds; the round trip and the cap refuse the rest"
   },
   {
    "name": "co-nbits-exp33",
@@ -1026,7 +1026,7 @@
      ""
     ]
    ],
-   "same_rule": "the round trip and the cap already imply it: compress never yields such an n_bits for a target up to 2^252"
+   "same_rule": "the exponent clause refuses 0, the only value this one adds; the round trip and the cap refuse the rest"
   },
   {
    "name": "co-nbits-max",

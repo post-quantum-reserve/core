@@ -11,7 +11,8 @@ the spec's proofs, compares the exported vectors, and reports the edits that not
     python3 scripts/spec_faults.py SpendSpec -k burn  # only faults whose name contains "burn"
 
 A fault "same_rule" gives the reason why the edited spec accepts exactly the same things. It may
-survive. Every other survivor is a gap: add a statement, a refuted example or a vector row.
+survive, but it may not change a vector. Every other survivor is a gap: add a statement, a refuted
+example or a vector row.
 
 "Caught" means that an exported vector changed. "Only proofs broke" can also mean that a proof script
 no longer fits the edited text, although every statement is still true: find the false statement by
@@ -23,10 +24,12 @@ import argparse
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 import json
+import os
 from pathlib import Path
 import queue
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -73,18 +76,28 @@ class Unclear(Exception):
 
 def lake(package: Path, *args: str) -> tuple[bool, str]:
     """(ok, output). A build may fail only with an error at a line of a Lean file."""
-    try:
-        done = subprocess.run(["lake", *args], cwd=package, capture_output=True, text=True,
-                              timeout=TIMEOUT, check=False)
-    except subprocess.TimeoutExpired:
-        raise Unclear(f"lake {' '.join(args)} took over {TIMEOUT} s") from None
-    log = done.stdout + done.stderr
+    command = f"lake {' '.join(args)}"
+    # Its own process group: a timeout must also stop the Lean processes that lake started, or they
+    # would go on writing in a folder that holds the next fault.
+    with subprocess.Popen(["lake", *args], cwd=package, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          text=True, start_new_session=True) as process:
+        try:
+            out, err = process.communicate(timeout=TIMEOUT)
+        except BaseException as error:
+            os.killpg(process.pid, signal.SIGKILL)
+            if isinstance(error, subprocess.TimeoutExpired):
+                raise Unclear(f"{command} took over {TIMEOUT} s") from None
+            raise
+    log = out + err
+    # When an exporter is killed, `lake exe` itself exits normally with 128 + the signal.
+    if process.returncode not in (0, 1):
+        raise Unclear(f"{command}: exit code {process.returncode}")
     died = re.search(r"error: Lean exited with code (?!1$)\d+$", log, re.M)
-    if done.returncode < 0 or died:
-        raise Unclear(f"lake {' '.join(args)}: {died[0] if died else f'signal {-done.returncode}'}")
-    if done.returncode and args[0] == "build" and not re.search(r"error: \S+\.lean:\d+:", log):
-        raise Unclear(f"lake {' '.join(args)}: {(re.findall('error: (.*)', log) or ['no Lean error'])[0]}")
-    return done.returncode == 0, done.stdout if args[0] == "exe" else log
+    if died:
+        raise Unclear(f"{command}: {died[0]}")
+    if process.returncode and args[0] == "build" and not re.search(r"error: \S+\.lean:\d+:", log):
+        raise Unclear(f"{command}: {(re.findall('error: (.*)', log) or ['no Lean error'])[0]}")
+    return process.returncode == 0, out if args[0] == "exe" else log
 
 
 def broken(package: Path, output: str) -> str:
@@ -177,11 +190,12 @@ def run(data: dict, chosen: list[dict], jobs: int) -> int:
         with ThreadPoolExecutor(jobs) as pool:
             for fault, result, detail in pool.map(one, chosen):
                 results[result] += 1
-                excused = result in ("survives", "only proofs broke") and "same_rule" in fault
-                gap = result not in ("caught", "only proofs broke") and not excused
+                # A changed vector shows that a same_rule reason is wrong.
+                good = ("survives", "only proofs broke") if "same_rule" in fault else ("caught",)
+                gap = result not in (*good, "only proofs broke")
                 gaps += gap
                 note = f" (same rule: {fault['same_rule']})" if "same_rule" in fault else ""
-                mark = "GAP " if gap else "ok  " if result == "caught" or excused else "?   "
+                mark = "GAP " if gap else "ok  " if result in good else "?   "
                 print(f"{mark} {fault['name']}: {result}{'. ' + detail if detail else ''}{note}", flush=True)
     print("; ".join(f"{count} {result}" for result, count in results.most_common()))
     return gaps
@@ -207,7 +221,7 @@ def main() -> int:
         if chosen and not args.check:
             gaps += run(data, chosen, args.j)
     if gaps:
-        print(f"{gaps} planted faults went unnoticed, did not compile or gave no clear result.", file=sys.stderr)
+        print(f"{gaps} planted faults went unnoticed, gave no clear result or are listed wrongly.", file=sys.stderr)
     return 1 if gaps else 0
 
 
