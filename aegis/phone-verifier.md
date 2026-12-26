@@ -383,6 +383,7 @@ This is the only current threat model of Aegis. The [promises](promises.md) say 
 | Theft of the seed backup | No. The backup check (§4.5) shows that a backup works, not that it is secret. |
 | A chain source that lies or does not answer | Yes. It can make Aegis wait or refuse, but must not get a payment approved (promise 8). |
 | An older copy of the app's own files, or a save that fails | Yes (promise 7). Restoring the whole phone to an earlier state is not detected. |
+| Someone who holds the unlocked phone | Partly. Changing payees, limits or the server and releasing a held payment need the owner's credential. Confirming a payment within the limits and cancelling one do not, and a signer is still needed to pay. |
 | A false or altered copy of the app | Partly. Anyone can rebuild the published APK and compare it (promise 11). Aegis cannot protect an owner who installs another app that looks like it. |
 
 ### 8.2 Claims, against a fully compromised computer

@@ -31,7 +31,7 @@ def _write_lesson(root: Path, lid: str, payload: dict) -> None:
 def _list_in_threat_model(root: Path, *paths: str) -> None:
     """Give more directories of a scaffolded repository their row in the threat model."""
     with (root / "docs" / "threat-model.md").open("a", encoding="utf-8") as doc:
-        doc.writelines(f"| `{path}` | Fixture | Covered: section 4 |\n" for path in paths)
+        doc.writelines(f"| `{path}` | Fixture | Covered: section 4 (A1) |\n" for path in paths)
 
 
 def _scaffold_valid_repo(root: Path) -> None:
@@ -46,10 +46,10 @@ def _scaffold_valid_repo(root: Path) -> None:
     (root / "deny.toml").write_text('[licenses]\nversion = 2\nallow = ["MIT", "Apache-2.0"]\n', encoding="utf-8")
     (root / "docs").mkdir(parents=True, exist_ok=True)
     (root / "docs" / "threat-model.md").write_text(
-        f"# Threat model\n\n{repo_lint.THREAT_MODEL_HEADING}\n\n"
+        f"# Threat model\n\n| **A1** | Someone |\n\n{repo_lint.THREAT_MODEL_HEADING}\n\n"
         "| Directory | What it is | Threats |\n| --- | --- | --- |\n"
-        "| `crates/core-types` | Rules | Covered: section 4 |\n"
-        "| `docs`, `lean`, `lessons`, `rfcs` | Text and proofs | Out of scope: no program |\n",
+        "| `crates/core-types` | Rules | Covered: section 4 (A1) |\n"
+        "| `docs`, `lean`, `lessons`, `rfcs` | Text and proofs | Out of scope: no program runs |\n",
         encoding="utf-8",
     )
     rfcs_dir = root / "rfcs"

@@ -3541,7 +3541,10 @@ THREAT_MODEL_HEADING = "### Every program, and where it is covered"
 # Each directory inside these needs a row of its own. Every other top-level directory needs one row.
 THREAT_MODEL_SPLIT_DIRS = ("aegis", "crates", "hardware", "tools")
 THREAT_MODEL_IGNORED_DIRS = frozenset({"__pycache__", "node_modules", "target"})
-THREAT_MODEL_STATUS_RE = re.compile(r"^(?:Covered|Out of scope): \S")
+# "Covered:" names an attacker of the page (A1, P1) or the other model. "Out of scope:" gives a reason
+# of at least three words.
+THREAT_MODEL_COVERED_RE = re.compile(r"^Covered: .*(?:\b[AP]\d+\b|Aegis model)")
+THREAT_MODEL_OUT_RE = re.compile(r"^Out of scope: (?:\w\S*\s+){2,}\w")
 
 
 def _threat_model_dirs(root_resolved: Path) -> list[str]:
@@ -3591,7 +3594,10 @@ def check_threat_model(files_root: Path) -> list[LintFinding]:
         return [read_finding]
     if text is None:
         return [finding(0, "Missing required threat model.")]
-    lines = text.split("\n")
+    # A row in a comment is not on the page. Blank it, and keep the line numbers.
+    visible = re.sub(r"<!--.*?(?:-->|\Z)", lambda m: "\n" * m.group().count("\n"), text, flags=re.DOTALL)
+    attackers = set(re.findall(r"^\| \*\*([AP]\d+)\*\*", visible, flags=re.MULTILINE))
+    lines = visible.split("\n")
     if lines.count(THREAT_MODEL_HEADING) != 1:
         return [finding(0, f"Expected the heading '{THREAT_MODEL_HEADING}' exactly once.")]
 
@@ -3613,10 +3619,19 @@ def check_threat_model(files_root: Path) -> list[LintFinding]:
         if len(cells) != 3 or not paths:
             findings.append(finding(number, "A row needs three cells, with directories in backticks in the first."))
             continue
-        if not THREAT_MODEL_STATUS_RE.match(cells[2]):
+        if not re.search(r"\w", cells[1]):
+            findings.append(finding(number, "The second cell must say what it is."))
+        if not THREAT_MODEL_COVERED_RE.match(cells[2]) and not THREAT_MODEL_OUT_RE.match(cells[2]):
             findings.append(
-                finding(number, "The last cell must say 'Covered: <where>' or 'Out of scope: <why>'.")
+                finding(
+                    number,
+                    "The last cell must say 'Covered: <attackers, such as P3, or the Aegis model>' or "
+                    "'Out of scope: <why, in at least three words>'.",
+                )
             )
+        for name in re.findall(r"\b[AP]\d+\b", cells[2]):
+            if name not in attackers:
+                findings.append(finding(number, f"'{name}' is not an attacker in the tables of this page."))
         for path in paths:
             if path in listed:
                 findings.append(finding(number, f"'{path}' is already listed in line {listed[path]}."))
