@@ -1,0 +1,13 @@
+{
+  "id": "L-261225-a0bi",
+  "date": "2026-12-25",
+  "origin": "Reviews of the mining pool at 7a66e78, 9432f4e, ac6f3d2, aeeea71, 911eb82, 2cf8824, d549724, bcdf263, 6178d54 and 07d02c4 (#95): the audit was clean although the operator took whole blocks, in eighteen different ways",
+  "mistake": "The pool's audit used what the audited operator had written (shares, height, number, difficulty and payments of a job, the place of an entry in the log) without checking it, and was clean although the operator took whole blocks in eighteen different ways, because the tests only damaged single lines of an honest log.",
+  "rule": "A checker compares each field that the checked party wrote, the order of the entries included, with the chain or with earlier entries, and each field has a test in which a dishonest party writes a complete and consistent record with that field wrong.",
+  "checks": [
+    "crates/mining-pool/tests/ledger.rs",
+    "crates/mining-pool/tests/network.rs",
+    "crates/mining-pool/tests/cheat.rs"
+  ],
+  "coverage": "component"
+}

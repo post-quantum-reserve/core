@@ -41,13 +41,10 @@ REGISTRY = "lean/consensus-registry.yaml"
 FORMALIZATION = "lean/formalization.yaml"
 CI_GATES = ".github/workflows/ci-gates.yml"
 
-# Classes (a) to (c), and the registry itself from class (d).
+# Classes (a) and (b), and the registry itself from class (d). Class (c) is empty: no RFC is listed.
 FIXED_MEMBERS = (
     "CONSTITUTION.md",
     WAVE2,
-    "rfcs/001-consensus-and-propagation.md",
-    "rfcs/002-proof-of-work.md",
-    "rfcs/003-pq-cryptography-and-privacy.md",
     REGISTRY,
 )
 LAKE_CONFIGS = ("lakefile.lean", "lakefile.toml")

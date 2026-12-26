@@ -561,7 +561,11 @@
     {"anchor":"0x1000000000000000000000000000000000000000000000000000000000000000","height_delta":6597069766656,"time_delta":0,"expected":"0x1"},
     {"anchor":"0x1000000000000000000000000000000000000000000000000000000000000000","height_delta":6597069766656,"time_delta":1099511627776,"expected":"0x1"},
     {"anchor":"0x1000000000000000000000000000000000000000000000000000000000000000","height_delta":4611686018427387904,"time_delta":0,"expected":"0x1"},
-    {"anchor":"0x1000000000000000000000000000000000000000000000000000000000000000","height_delta":4611686018427387904,"time_delta":1099511627776,"expected":"0x1"}
+    {"anchor":"0x1000000000000000000000000000000000000000000000000000000000000000","height_delta":4611686018427387904,"time_delta":1099511627776,"expected":"0x1"},
+    {"anchor":"0x100000000000000000000000000000000000000000000000000","height_delta":0,"time_delta":111731,"expected":"0x190c20000000000000000000000000000000000000000000000"},
+    {"anchor":"0x100000000000000000000000000000000000000000000000000","height_delta":0,"time_delta":171221,"expected":"0x1fcc70000000000000000000000000000000000000000000000"},
+    {"anchor":"0x100000000000000000000000000000000000000000000000000","height_delta":0,"time_delta":130181,"expected":"0x1af920000000000000000000000000000000000000000000000"},
+    {"anchor":"0x100000000000000000000000000000000000000000000000000","height_delta":0,"time_delta":30797,"expected":"0x121af0000000000000000000000000000000000000000000000"}
   ],
   "nbits": [
     {"n_bits":0,"canonical":false,"expand":"0x0"},
@@ -585,7 +589,9 @@
     {"n_bits":67108992,"canonical":false,"expand":"0x8000"},
     {"n_bits":67174399,"canonical":true,"expand":"0xffff00"},
     {"n_bits":8388608,"canonical":false,"expand":"0x0"},
-    {"n_bits":562036735,"canonical":false,"expand":"0x7fffff000000000000000000000000000000000000000000000000000000000000"}
+    {"n_bits":562036735,"canonical":false,"expand":"0x7fffff000000000000000000000000000000000000000000000000000000000000"},
+    {"n_bits":75497473,"canonical":false,"expand":"0x100"},
+    {"n_bits":496120918,"canonical":false,"expand":"0x1234560000000000000000000000000000000000000000000000000000"}
   ],
   "compress": [
     {"target":"0x1","n_bits":16842752,"expand":"0x1"},
@@ -627,5 +633,48 @@
     {"ancestors":[0,1,2],"candidate":1099511627776,"mtp11":1,"valid":true},
     {"ancestors":[0,1,2],"candidate":1099511627777,"mtp11":1,"valid":false},
     {"ancestors":[],"candidate":7,"mtp11":0,"valid":false}
+  ],
+  "histories": [
+    {"history":[],"valid":false},
+    {"history":[0],"valid":true},
+    {"history":[1099511627776],"valid":true},
+    {"history":[1099511627777],"valid":false},
+    {"history":[5,3],"valid":false},
+    {"history":[5,5],"valid":false},
+    {"history":[5,6],"valid":true},
+    {"history":[0,1,2,5,4],"valid":false},
+    {"history":[0,1,2,5,4,6],"valid":false},
+    {"history":[0,1,2,5,5],"valid":true},
+    {"history":[0,1,2,3,4,5,6,7,8,9,10,11,11,11,11,11,11],"valid":true},
+    {"history":[0,1,2,3,4,5,6,7,8,9,10,11,11,11,11,11,11,11],"valid":false},
+    {"history":[0,1,2,3,4,5,6,7,8,9,10,11,11,11,11,11,11,11,12],"valid":false},
+    {"history":[0,1,2,1099511627776],"valid":true},
+    {"history":[0,1,2,1099511627777],"valid":false}
+  ],
+  "templates": [
+    {"ancestors":[0],"local_clock":0,"template":1},
+    {"ancestors":[0],"local_clock":1,"template":1},
+    {"ancestors":[0],"local_clock":5,"template":5},
+    {"ancestors":[0,1,2,9],"local_clock":3,"template":9},
+    {"ancestors":[0,1,2,9],"local_clock":9,"template":9},
+    {"ancestors":[0,1,2,9],"local_clock":100,"template":100},
+    {"ancestors":[0,1,2,3,4,5,6,7,8,9,10,11,11,11,11,11,11],"local_clock":0,"template":12},
+    {"ancestors":[0,1,2,3,4,5,6,7,8,9,10,11,11,11,11,11,11],"local_clock":13,"template":13},
+    {"ancestors":[0,1,2],"local_clock":1099511627776,"template":1099511627776}
+  ],
+  "header_nbits": [
+    {"genesis_n_bits":486604799,"genesis_timestamp":1800000000,"parent_timestamp":1800000000,"height":1,"n_bits":486604799,"valid":true},
+    {"genesis_n_bits":486604799,"genesis_timestamp":1800000000,"parent_timestamp":1800172800,"height":1441,"n_bits":486604799,"valid":true},
+    {"genesis_n_bits":486604799,"genesis_timestamp":1800000000,"parent_timestamp":1800172800,"height":1440,"n_bits":486604799,"valid":false},
+    {"genesis_n_bits":486604799,"genesis_timestamp":1800000000,"parent_timestamp":1800172800,"height":1442,"n_bits":486604799,"valid":false},
+    {"genesis_n_bits":486604799,"genesis_timestamp":1800000000,"parent_timestamp":1800000000,"height":0,"n_bits":486604799,"valid":false},
+    {"genesis_n_bits":486604799,"genesis_timestamp":1800000000,"parent_timestamp":1800172800,"height":1,"n_bits":486670334,"valid":true},
+    {"genesis_n_bits":486604799,"genesis_timestamp":1800000000,"parent_timestamp":1800172800,"height":1,"n_bits":486604799,"valid":false},
+    {"genesis_n_bits":486604799,"genesis_timestamp":1800000000,"parent_timestamp":1800000000,"height":1441,"n_bits":478150528,"valid":true},
+    {"genesis_n_bits":486604799,"genesis_timestamp":1800000000,"parent_timestamp":1800000000,"height":1441,"n_bits":486604799,"valid":false},
+    {"genesis_n_bits":486604799,"genesis_timestamp":1800000000,"parent_timestamp":1800000000,"height":1,"n_bits":486604798,"valid":false},
+    {"genesis_n_bits":486604799,"genesis_timestamp":1800000000,"parent_timestamp":1800000000,"height":1,"n_bits":486604800,"valid":false},
+    {"genesis_n_bits":486604799,"genesis_timestamp":1800000000,"parent_timestamp":1800000000,"height":1,"n_bits":537919488,"valid":false},
+    {"genesis_n_bits":486604799,"genesis_timestamp":1800000000,"parent_timestamp":1800000000,"height":1,"n_bits":16842752,"valid":false}
   ]
 }

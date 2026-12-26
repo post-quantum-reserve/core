@@ -26,7 +26,7 @@ Learning: none | Only spelling changed in the README.
 
 ### Rollout check
 
-Before enabling the rule, run `python3 scripts/check_learning_rollout.py --repo post-quantum-reserve/core` from a reviewed copy of the candidate in a clean environment. Public reads need no token. The report uses the local lesson register, so refresh it against main first. It checks open PRs targeting main, including drafts, and exits 1 if any decisions need attention. It never edits descriptions or posts statuses.
+Before enabling the rule, run `python3 scripts/check_learning_rollout.py --repo continuon-org/core` from a reviewed copy of the candidate in a clean environment. Public reads need no token. The report uses the local lesson register, so refresh it against main first. It checks open PRs targeting main, including drafts, and exits 1 if any decisions need attention. It never edits descriptions or posts statuses.
 
 Have each PR owner supply the rationale and verify any cited files. Rerun the report before rollout, then recount open PRs from trusted main after merge. A clean report only confirms decision syntax and references. Reviewers still assess the reasoning.
 
