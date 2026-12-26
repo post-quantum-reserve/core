@@ -1,0 +1,560 @@
+{
+ "spec": "lean/consensus-rules/ConsensusRules/ChainSpec.lean",
+ "proofs": [
+  "ConsensusRules.ChainProofs"
+ ],
+ "vectors": {
+  "export-chain-vectors": "vectors/chain_vectors.json"
+ },
+ "faults": [
+  {
+   "name": "DIGEST 31",
+   "edits": [
+    [
+     "POW_DIGEST_BYTES : Nat := 32",
+     "POW_DIGEST_BYTES : Nat := 31"
+    ]
+   ]
+  },
+  {
+   "name": "DIGEST 33",
+   "edits": [
+    [
+     "POW_DIGEST_BYTES : Nat := 32",
+     "POW_DIGEST_BYTES : Nat := 33"
+    ]
+   ]
+  },
+  {
+   "name": "beNat little-endian",
+   "edits": [
+    [
+     "bs.foldl (fun acc b => acc * 256 + b.toNat) 0\n",
+     "bs.foldr (fun b acc => acc * 256 + b.toNat) 0\n"
+    ]
+   ]
+  },
+  {
+   "name": "beNat base 255",
+   "edits": [
+    [
+     "bs.foldl (fun acc b => acc * 256 + b.toNat) 0\n",
+     "bs.foldl (fun acc b => acc * 255 + b.toNat) 0\n"
+    ]
+   ]
+  },
+  {
+   "name": "beNat base 257",
+   "edits": [
+    [
+     "bs.foldl (fun acc b => acc * 256 + b.toNat) 0\n",
+     "bs.foldl (fun acc b => acc * 257 + b.toNat) 0\n"
+    ]
+   ]
+  },
+  {
+   "name": "beNat start 1",
+   "edits": [
+    [
+     "bs.foldl (fun acc b => acc * 256 + b.toNat) 0\n",
+     "bs.foldl (fun acc b => acc * 256 + b.toNat) 1\n"
+    ]
+   ]
+  },
+  {
+   "name": "beNat skips first",
+   "edits": [
+    [
+     "bs.foldl (fun acc b => acc * 256 + b.toNat) 0\n",
+     "bs.tail.foldl (fun acc b => acc * 256 + b.toNat) 0\n"
+    ]
+   ]
+  },
+  {
+   "name": "beNat const 0",
+   "edits": [
+    [
+     "bs.foldl (fun acc b => acc * 256 + b.toNat) 0\n",
+     "(bs.map fun _ => 0).sum\n"
+    ]
+   ]
+  },
+  {
+   "name": "powValid no length",
+   "edits": [
+    [
+     "decide (digest.length = POW_DIGEST_BYTES) && decide (beNat digest ≤ expand nBits)",
+     "decide (beNat digest ≤ expand nBits)"
+    ]
+   ]
+  },
+  {
+   "name": "powValid length <=",
+   "edits": [
+    [
+     "decide (digest.length = POW_DIGEST_BYTES) && decide (beNat digest ≤ expand nBits)",
+     "decide (digest.length ≤ POW_DIGEST_BYTES) && decide (beNat digest ≤ expand nBits)"
+    ]
+   ]
+  },
+  {
+   "name": "powValid length >=",
+   "edits": [
+    [
+     "decide (digest.length = POW_DIGEST_BYTES) && decide (beNat digest ≤ expand nBits)",
+     "decide (digest.length ≥ POW_DIGEST_BYTES) && decide (beNat digest ≤ expand nBits)"
+    ]
+   ]
+  },
+  {
+   "name": "powValid strict",
+   "edits": [
+    [
+     "decide (digest.length = POW_DIGEST_BYTES) && decide (beNat digest ≤ expand nBits)",
+     "decide (digest.length = POW_DIGEST_BYTES) && decide (beNat digest < expand nBits)"
+    ]
+   ]
+  },
+  {
+   "name": "powValid +1",
+   "edits": [
+    [
+     "decide (digest.length = POW_DIGEST_BYTES) && decide (beNat digest ≤ expand nBits)",
+     "decide (digest.length = POW_DIGEST_BYTES) && decide (beNat digest ≤ expand nBits + 1)"
+    ]
+   ]
+  },
+  {
+   "name": "powValid no target",
+   "edits": [
+    [
+     "decide (digest.length = POW_DIGEST_BYTES) && decide (beNat digest ≤ expand nBits)",
+     "decide (digest.length = POW_DIGEST_BYTES)"
+    ]
+   ]
+  },
+  {
+   "name": "powValid reversed",
+   "edits": [
+    [
+     "decide (digest.length = POW_DIGEST_BYTES) && decide (beNat digest ≤ expand nBits)",
+     "decide (digest.length = POW_DIGEST_BYTES) && decide (beNat digest ≥ expand nBits)"
+    ]
+   ]
+  },
+  {
+   "name": "powValid always false",
+   "edits": [
+    [
+     "decide (digest.length = POW_DIGEST_BYTES) && decide (beNat digest ≤ expand nBits)",
+     "false && decide (digest.length = POW_DIGEST_BYTES) && decide (beNat digest ≤ expand nBits)"
+    ]
+   ]
+  },
+  {
+   "name": "chainPow empty ok",
+   "edits": [
+    [
+     "  | [] => false\n",
+     "  | [] => true\n"
+    ]
+   ]
+  },
+  {
+   "name": "chainPow genesis checked",
+   "edits": [
+    [
+     "  | _ :: rest => rest.all fun hdr => powValid (powHash hdr) (nBits hdr)",
+     "  | hs => hs.all fun hdr => powValid (powHash hdr) (nBits hdr)"
+    ]
+   ]
+  },
+  {
+   "name": "chainPow any",
+   "edits": [
+    [
+     "  | _ :: rest => rest.all fun hdr => powValid (powHash hdr) (nBits hdr)",
+     "  | _ :: rest => rest.any fun hdr => powValid (powHash hdr) (nBits hdr)"
+    ]
+   ]
+  },
+  {
+   "name": "chainPow skips one more",
+   "edits": [
+    [
+     "  | _ :: rest => rest.all fun hdr => powValid (powHash hdr) (nBits hdr)",
+     "  | _ :: rest => rest.tail.all fun hdr => powValid (powHash hdr) (nBits hdr)"
+    ]
+   ]
+  },
+  {
+   "name": "chainPow skips tip",
+   "edits": [
+    [
+     "  | _ :: rest => rest.all fun hdr => powValid (powHash hdr) (nBits hdr)",
+     "  | _ :: rest => rest.dropLast.all fun hdr => powValid (powHash hdr) (nBits hdr)"
+    ]
+   ]
+  },
+  {
+   "name": "chainPow uses genesis target",
+   "edits": [
+    [
+     "  | _ :: rest => rest.all fun hdr => powValid (powHash hdr) (nBits hdr)",
+     "  | g :: rest => rest.all fun hdr => powValid (powHash hdr) (nBits g)"
+    ]
+   ]
+  },
+  {
+   "name": "blockWork T",
+   "edits": [
+    [
+     "2 ^ 256 / (target + 1)\n",
+     "2 ^ 256 / target\n"
+    ]
+   ]
+  },
+  {
+   "name": "blockWork T+2",
+   "edits": [
+    [
+     "2 ^ 256 / (target + 1)\n",
+     "2 ^ 256 / (target + 2)\n"
+    ]
+   ]
+  },
+  {
+   "name": "blockWork 2^255",
+   "edits": [
+    [
+     "2 ^ 256 / (target + 1)\n",
+     "2 ^ 255 / (target + 1)\n"
+    ]
+   ]
+  },
+  {
+   "name": "blockWork 2^257",
+   "edits": [
+    [
+     "2 ^ 256 / (target + 1)\n",
+     "2 ^ 257 / (target + 1)\n"
+    ]
+   ]
+  },
+  {
+   "name": "blockWork 2^256-1",
+   "edits": [
+    [
+     "2 ^ 256 / (target + 1)\n",
+     "(2 ^ 256 - 1) / (target + 1)\n"
+    ]
+   ]
+  },
+  {
+   "name": "blockWork +1",
+   "edits": [
+    [
+     "2 ^ 256 / (target + 1)\n",
+     "2 ^ 256 / (target + 1) + 1\n"
+    ]
+   ]
+  },
+  {
+   "name": "blockWork -1",
+   "edits": [
+    [
+     "2 ^ 256 / (target + 1)\n",
+     "2 ^ 256 / (target + 1) - 1\n"
+    ]
+   ]
+  },
+  {
+   "name": "blockWork const 1",
+   "edits": [
+    [
+     "2 ^ 256 / (target + 1)\n",
+     "2 ^ 256 / 2 ^ 256\n"
+    ]
+   ]
+  },
+  {
+   "name": "blockWork 2^256+1",
+   "edits": [
+    [
+     "2 ^ 256 / (target + 1)\n",
+     "(2 ^ 256 + 1) / (target + 1)\n"
+    ]
+   ]
+  },
+  {
+   "name": "chainWork parent n_bits",
+   "edits": [
+    [
+     "chainWork ns h + blockWork (expand (ns.getD (h + 1) 0))",
+     "chainWork ns h + blockWork (expand (ns.getD h 0))"
+    ]
+   ]
+  },
+  {
+   "name": "chainWork next n_bits",
+   "edits": [
+    [
+     "chainWork ns h + blockWork (expand (ns.getD (h + 1) 0))",
+     "chainWork ns h + blockWork (expand (ns.getD (h + 2) 0))"
+    ]
+   ]
+  },
+  {
+   "name": "chainWork no expand",
+   "edits": [
+    [
+     "chainWork ns h + blockWork (expand (ns.getD (h + 1) 0))",
+     "chainWork ns h + blockWork (ns.getD (h + 1) 0)"
+    ]
+   ]
+  },
+  {
+   "name": "chainWork only last",
+   "edits": [
+    [
+     "chainWork ns h + blockWork (expand (ns.getD (h + 1) 0))",
+     "blockWork (expand (ns.getD (h + 1) 0))"
+    ]
+   ]
+  },
+  {
+   "name": "chainWork default 1",
+   "edits": [
+    [
+     "chainWork ns h + blockWork (expand (ns.getD (h + 1) 0))",
+     "chainWork ns h + blockWork (expand (ns.getD (h + 1) 1))"
+    ]
+   ]
+  },
+  {
+   "name": "chainWork genesis 1",
+   "edits": [
+    [
+     "  | 0 => 0\n",
+     "  | 0 => 1\n"
+    ]
+   ]
+  },
+  {
+   "name": "chainWork genesis counted",
+   "edits": [
+    [
+     "  | 0 => 0\n",
+     "  | 0 => blockWork (expand (ns.getD 0 0))\n"
+    ]
+   ]
+  },
+  {
+   "name": "chainWork length only",
+   "edits": [
+    [
+     "chainWork ns h + blockWork (expand (ns.getD (h + 1) 0))",
+     "chainWork ns h + 1"
+    ]
+   ]
+  },
+  {
+   "name": "chainWork max not sum",
+   "edits": [
+    [
+     "chainWork ns h + blockWork (expand (ns.getD (h + 1) 0))",
+     "max (chainWork ns h) (blockWork (expand (ns.getD (h + 1) 0)))"
+    ]
+   ]
+  },
+  {
+   "name": "tipWork length",
+   "edits": [
+    [
+     "chainWork ns (ns.length - 1)\n",
+     "chainWork ns ns.length\n"
+    ]
+   ]
+  },
+  {
+   "name": "tipWork length-2",
+   "edits": [
+    [
+     "chainWork ns (ns.length - 1)\n",
+     "chainWork ns (ns.length - 2)\n"
+    ]
+   ]
+  },
+  {
+   "name": "tipWork zero",
+   "edits": [
+    [
+     "chainWork ns (ns.length - 1)\n",
+     "chainWork ns 0\n"
+    ]
+   ]
+  },
+  {
+   "name": "tipWork longest",
+   "edits": [
+    [
+     "chainWork ns (ns.length - 1)\n",
+     "ns.length - 1\n"
+    ]
+   ]
+  },
+  {
+   "name": "segment tail",
+   "edits": [
+    [
+     "(ns.map fun n => blockWork (expand n)).sum",
+     "(ns.tail.map fun n => blockWork (expand n)).sum"
+    ]
+   ]
+  },
+  {
+   "name": "segment no expand",
+   "edits": [
+    [
+     "(ns.map fun n => blockWork (expand n)).sum",
+     "(ns.map fun n => blockWork n).sum"
+    ]
+   ]
+  },
+  {
+   "name": "segment +1",
+   "edits": [
+    [
+     "(ns.map fun n => blockWork (expand n)).sum",
+     "(ns.map fun n => blockWork (expand n)).sum + 1"
+    ]
+   ]
+  },
+  {
+   "name": "outworks <=",
+   "edits": [
+    [
+     "decide (tipWork b < tipWork a)",
+     "decide (tipWork b ≤ tipWork a)"
+    ]
+   ]
+  },
+  {
+   "name": "outworks swapped",
+   "edits": [
+    [
+     "decide (tipWork b < tipWork a)",
+     "decide (tipWork a < tipWork b)"
+    ]
+   ]
+  },
+  {
+   "name": "outworks length",
+   "edits": [
+    [
+     "decide (tipWork b < tipWork a)",
+     "decide (b.length < a.length)"
+    ]
+   ]
+  },
+  {
+   "name": "outworks never",
+   "edits": [
+    [
+     "decide (tipWork b < tipWork a)",
+     "false && decide (tipWork b < tipWork a)"
+    ]
+   ]
+  },
+  {
+   "name": "fork no membership",
+   "edits": [
+    [
+     "candidates.contains c && candidates.all fun d => !outworks (d.map nBits) (c.map nBits)",
+     "candidates.all fun d => !outworks (d.map nBits) (c.map nBits)"
+    ]
+   ]
+  },
+  {
+   "name": "fork no maximum",
+   "edits": [
+    [
+     "candidates.contains c && candidates.all fun d => !outworks (d.map nBits) (c.map nBits)",
+     "candidates.contains c && candidates.all fun d => !outworks (d.map nBits) (d.map nBits)"
+    ]
+   ]
+  },
+  {
+   "name": "fork swapped",
+   "edits": [
+    [
+     "candidates.contains c && candidates.all fun d => !outworks (d.map nBits) (c.map nBits)",
+     "candidates.contains c && candidates.all fun d => !outworks (c.map nBits) (d.map nBits)"
+    ]
+   ]
+  },
+  {
+   "name": "fork any",
+   "edits": [
+    [
+     "candidates.contains c && candidates.all fun d => !outworks (d.map nBits) (c.map nBits)",
+     "candidates.contains c && candidates.any fun d => !outworks (d.map nBits) (c.map nBits)"
+    ]
+   ]
+  },
+  {
+   "name": "fork ignores first",
+   "edits": [
+    [
+     "candidates.contains c && candidates.all fun d => !outworks (d.map nBits) (c.map nBits)",
+     "candidates.contains c && candidates.tail.all fun d => !outworks (d.map nBits) (c.map nBits)"
+    ]
+   ]
+  },
+  {
+   "name": "fork drops ties",
+   "edits": [
+    [
+     "candidates.contains c && candidates.all fun d => !outworks (d.map nBits) (c.map nBits)",
+     "candidates.contains c && candidates.all fun d => !outworks (d.map nBits) (c.map nBits) || c = d"
+    ]
+   ]
+  },
+  {
+   "name": "fork first-seen only",
+   "edits": [
+    [
+     "candidates.contains c && candidates.all fun d => !outworks (d.map nBits) (c.map nBits)",
+     "(candidates.head? == some c) && candidates.all fun d => !outworks (d.map nBits) (c.map nBits)"
+    ]
+   ]
+  },
+  {
+   "name": "fork membership by n_bits",
+   "edits": [
+    [
+     "candidates.contains c && candidates.all fun d => !outworks (d.map nBits) (c.map nBits)",
+     "(candidates.map (·.map nBits)).contains (c.map nBits) && candidates.all fun d => !outworks (d.map nBits) (c.map nBits)"
+    ]
+   ]
+  },
+  {
+   "name": "ch-pow-le",
+   "edits": [
+    [
+     "bs.foldl (fun acc b => acc * 256 + b.toNat) 0",
+     "bs.reverse.foldl (fun acc b => acc * 256 + b.toNat) 0"
+    ]
+   ]
+  },
+  {
+   "name": "ch-genesis-pow",
+   "edits": [
+    [
+     "  | _ :: rest => rest.all fun hdr",
+     "  | g :: rest => (g :: rest).all fun hdr"
+    ]
+   ]
+  }
+ ]
+}

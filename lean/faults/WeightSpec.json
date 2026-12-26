@@ -1,0 +1,479 @@
+{
+ "spec": "lean/consensus-rules/ConsensusRules/WeightSpec.lean",
+ "proofs": [
+  "ConsensusRules.WeightProofs"
+ ],
+ "vectors": {
+  "export-weight-vectors": "vectors/weight_vectors.json"
+ },
+ "faults": [
+  {
+   "name": "W_MAX",
+   "edits": [
+    [
+     "W_MAX : Nat := 2097152",
+     "W_MAX : Nat := 2097151"
+    ]
+   ]
+  },
+  {
+   "name": "S_OUT",
+   "edits": [
+    [
+     "S_OUT_WEIGHT : Nat := 471",
+     "S_OUT_WEIGHT : Nat := 470"
+    ]
+   ]
+  },
+  {
+   "name": "HEADER",
+   "edits": [
+    [
+     "HEADER_BYTES : Nat := 144",
+     "HEADER_BYTES : Nat := 143"
+    ]
+   ]
+  },
+  {
+   "name": "SPENDABLE",
+   "edits": [
+    [
+     "SPENDABLE_BYTES : Nat := 41",
+     "SPENDABLE_BYTES : Nat := 40"
+    ]
+   ]
+  },
+  {
+   "name": "BURN_FIXED",
+   "edits": [
+    [
+     "BURN_FIXED_BYTES : Nat := 10",
+     "BURN_FIXED_BYTES : Nat := 11"
+    ]
+   ]
+  },
+  {
+   "name": "MAX_BURN",
+   "edits": [
+    [
+     "MAX_BURN_PAYLOAD : Nat := 80",
+     "MAX_BURN_PAYLOAD : Nat := 81"
+    ]
+   ]
+  },
+  {
+   "name": "MAX_TAG",
+   "edits": [
+    [
+     "MAX_MINER_TAG : Nat := 100",
+     "MAX_MINER_TAG : Nat := 101"
+    ]
+   ]
+  },
+  {
+   "name": "MAX_ITEMS",
+   "edits": [
+    [
+     "MAX_TX_ITEMS : Nat := 1024",
+     "MAX_TX_ITEMS : Nat := 1023"
+    ]
+   ]
+  },
+  {
+   "name": "MAX_TXS",
+   "edits": [
+    [
+     "MAX_BLOCK_TXS : Nat := 4096",
+     "MAX_BLOCK_TXS : Nat := 4095"
+    ]
+   ]
+  },
+  {
+   "name": "extra sha2",
+   "edits": [
+    [
+     "| .slhDsaSha2_128s => 0",
+     "| .slhDsaSha2_128s => 1"
+    ]
+   ]
+  },
+  {
+   "name": "extra shake",
+   "edits": [
+    [
+     "| .slhDsaShake_128s => 0",
+     "| .slhDsaShake_128s => 1"
+    ]
+   ]
+  },
+  {
+   "name": "cs 2^16",
+   "edits": [
+    [
+     "n < 2 ^ 16 then 3",
+     "n < 2 ^ 17 then 3"
+    ]
+   ]
+  },
+  {
+   "name": "cs 2^32",
+   "edits": [
+    [
+     "n < 2 ^ 32 then 5",
+     "n < 2 ^ 33 then 5"
+    ]
+   ]
+  },
+  {
+   "name": "cs 9",
+   "edits": [
+    [
+     "then 5 else 9",
+     "then 5 else 8"
+    ]
+   ]
+  },
+  {
+   "name": "cs 253",
+   "edits": [
+    [
+     "n < 253 then 1",
+     "n < 254 then 1"
+    ]
+   ]
+  },
+  {
+   "name": "burn len",
+   "edits": [
+    [
+     "| .burnData n => BURN_FIXED_BYTES + n",
+     "| .burnData _ => BURN_FIXED_BYTES"
+    ]
+   ]
+  },
+  {
+   "name": "isSpendable",
+   "edits": [
+    [
+     "| .burnData _ => false",
+     "| .burnData _ => true"
+    ]
+   ]
+  },
+  {
+   "name": "tag len",
+   "edits": [
+    [
+     "(compactSizeBytes tagLen + tagLen)",
+     "(compactSizeBytes tagLen)"
+    ]
+   ]
+  },
+  {
+   "name": "tag cs",
+   "edits": [
+    [
+     "(compactSizeBytes tagLen + tagLen)",
+     "(1 + tagLen)"
+    ]
+   ]
+  },
+  {
+   "name": "cb outs cs",
+   "edits": [
+    [
+     "(compactSizeBytes outs + SPENDABLE_BYTES * outs) + 1",
+     "(1 + SPENDABLE_BYTES * outs) + 1"
+    ]
+   ]
+  },
+  {
+   "name": "spend out cs",
+   "edits": [
+    [
+     "(compactSizeBytes outs.length + ",
+     "(1 + "
+    ]
+   ]
+  },
+  {
+   "name": "spend fixed",
+   "edits": [
+    [
+     "1 + 4 + 8 +",
+     "1 + 4 + 7 +"
+    ]
+   ]
+  },
+  {
+   "name": "measure schemes",
+   "edits": [
+    [
+     "| .spend ins _ => ins",
+     "| .spend ins _ => ins.map fun _ => .slhDsaSha2_128s"
+    ]
+   ]
+  },
+  {
+   "name": "measure cb schemes",
+   "edits": [
+    [
+     "| .coinbase _ _ => []",
+     "| .coinbase _ _ => [.slhDsaSha2_128s]"
+    ]
+   ]
+  },
+  {
+   "name": "measure cb outs",
+   "edits": [
+    [
+     "| .coinbase _ outs => outs\n",
+     "| .coinbase _ outs => outs - 1\n"
+    ]
+   ]
+  },
+  {
+   "name": "framed burn",
+   "edits": [
+    [
+     "decide (n ≤ MAX_BURN_PAYLOAD)",
+     "true"
+    ]
+   ]
+  },
+  {
+   "name": "framed tag",
+   "edits": [
+    [
+     "decide (tagLen ≤ MAX_MINER_TAG) && ",
+     ""
+    ]
+   ]
+  },
+  {
+   "name": "framed cb outs",
+   "edits": [
+    [
+     " && decide (outs ≤ MAX_TX_ITEMS)",
+     ""
+    ]
+   ]
+  },
+  {
+   "name": "framed in max",
+   "edits": [
+    [
+     "decide (ins.length ≤ MAX_TX_ITEMS) &&",
+     "true &&"
+    ]
+   ]
+  },
+  {
+   "name": "framed in min",
+   "edits": [
+    [
+     "decide (1 ≤ ins.length) &&",
+     "true &&"
+    ]
+   ]
+  },
+  {
+   "name": "framed out min",
+   "edits": [
+    [
+     "decide (1 ≤ outs.length) &&",
+     "true &&"
+    ]
+   ]
+  },
+  {
+   "name": "framed out max",
+   "edits": [
+    [
+     "decide (outs.length ≤ MAX_TX_ITEMS) && outs",
+     "true && outs"
+    ]
+   ]
+  },
+  {
+   "name": "framed out all",
+   "edits": [
+    [
+     " && outs.all OutShape.framed",
+     ""
+    ]
+   ]
+  },
+  {
+   "name": "framed count",
+   "edits": [
+    [
+     " &&\n      decide (spends.length + 1 ≤ MAX_BLOCK_TXS)",
+     ""
+    ]
+   ]
+  },
+  {
+   "name": "block wire count",
+   "edits": [
+    [
+     "HEADER_BYTES + compactSizeBytes txs.length + (txs.map TxMeasure.wireBytes)",
+     "HEADER_BYTES + 1 + (txs.map TxMeasure.wireBytes)"
+    ]
+   ]
+  },
+  {
+   "name": "block weight count",
+   "edits": [
+    [
+     "HEADER_BYTES + compactSizeBytes txs.length + (txs.map (txWeight",
+     "HEADER_BYTES + 1 + (txs.map (txWeight"
+    ]
+   ]
+  },
+  {
+   "name": "spendables sum",
+   "edits": [
+    [
+     "(txs.map TxMeasure.spendables).sum",
+     "(txs.tail.map TxMeasure.spendables).sum"
+    ]
+   ]
+  },
+  {
+   "name": "schemes tail",
+   "edits": [
+    [
+     "txs.flatMap TxMeasure.schemes",
+     "txs.tail.flatMap TxMeasure.schemes"
+    ]
+   ]
+  },
+  {
+   "name": "INPUT",
+   "edits": [
+    [
+     "INPUT_BYTES : Nat := 7930",
+     "INPUT_BYTES : Nat := 7931"
+    ]
+   ]
+  },
+  {
+   "name": "spend in cs",
+   "edits": [
+    [
+     "(compactSizeBytes ins.length + compactSizeBytes ins.length)",
+     "(1 + compactSizeBytes ins.length)"
+    ]
+   ]
+  },
+  {
+   "name": "spend both cs",
+   "edits": [
+    [
+     "(compactSizeBytes ins.length + compactSizeBytes ins.length)",
+     "2"
+    ]
+   ]
+  },
+  {
+   "name": "measures scheme",
+   "edits": [
+    [
+     "List TxMeasure := txs.map TxShape.measure",
+     "List TxMeasure := txs.map fun tx => { tx.measure with schemes := tx.measure.schemes.map fun _ => .slhDsaSha2_128s }"
+    ]
+   ]
+  },
+  {
+   "name": "measures rev",
+   "edits": [
+    [
+     "List TxMeasure := txs.map TxShape.measure",
+     "List TxMeasure := (txs.map TxShape.measure).reverse"
+    ]
+   ]
+  },
+  {
+   "name": "W-1 same size",
+   "edits": [
+    [
+     "List TxShape := .coinbase 0 1 :: List.replicate 247 oneInOneOut",
+     "List TxShape := .coinbase 16 1 :: .spend [.slhDsaSha2_128s, .slhDsaSha2_128s] [.spendable, .spendable] :: List.replicate 245 oneInOneOut"
+    ]
+   ]
+  },
+  {
+   "name": "W-1 scheme",
+   "edits": [
+    [
+     "oneInOneOut : TxShape := .spend [.slhDsaSha2_128s]",
+     "oneInOneOut : TxShape := .spend [.slhDsaShake_128s]"
+    ]
+   ]
+  },
+  {
+   "name": "W-3 split",
+   "edits": [
+    [
+     "(List.replicate 977 .spendable)]\n\n/-- `W-1`, `W-2`",
+     "(List.replicate 977 .spendable)].reverse.reverse.tail\n\n/-- `W-1`, `W-2`"
+    ]
+   ]
+  },
+  {
+   "name": "wt-limit-strict",
+   "edits": [
+    [
+     "decide (blockWeight extra txs ≤ W_MAX)",
+     "decide (blockWeight extra txs < W_MAX)"
+    ]
+   ]
+  },
+  {
+   "name": "wt-wire-only",
+   "edits": [
+    [
+     "decide (blockWeight extra txs ≤ W_MAX)",
+     "decide (blockWireBytes txs ≤ W_MAX)"
+    ]
+   ]
+  },
+  {
+   "name": "wt-cs-252",
+   "edits": [
+    [
+     "if n < 253 then 1",
+     "if n < 252 then 1"
+    ]
+   ]
+  },
+  {
+   "name": "wt-items-1025",
+   "edits": [
+    [
+     "MAX_TX_ITEMS : Nat := 1024",
+     "MAX_TX_ITEMS : Nat := 1025"
+    ]
+   ]
+  },
+  {
+   "name": "wt-txs-4097",
+   "edits": [
+    [
+     "MAX_BLOCK_TXS : Nat := 4096",
+     "MAX_BLOCK_TXS : Nat := 4097"
+    ]
+   ]
+  },
+  {
+   "name": "wt-noinput-ok",
+   "edits": [
+    [
+     "decide (1 ≤ ins.length) && ",
+     ""
+    ]
+   ]
+  }
+ ]
+}
