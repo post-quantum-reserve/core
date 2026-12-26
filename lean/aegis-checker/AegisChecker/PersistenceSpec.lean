@@ -41,7 +41,7 @@ structure RawApprovalEntry where
   txid : Txid
   confirmedAt : Nat
   debit : Nat
-  paid : List (String × Nat)
+  paid : List Paid
   reserved : List Bytes
   inputs : List OutPoint
   statusName : String
@@ -122,7 +122,7 @@ def verifyExposure (txid : Txid) (st : Status) (hold : Option HoldRecord)
 instruction's payee and amount, and a requested script is one of the stored
 PSBT's outputs with that amount. -/
 def intentMatches (r : RawApprovalEntry) (x : RawExtraEntry) (i : Intended) : Bool :=
-  r.paid == [(i.payee, i.amount)] &&
+  r.paid.map (fun q => (q.payee, q.amount)) == [(i.payee, i.amount)] &&
     match i.script with
     | none => true
     | some s => x.psbtOutputs.any (fun o => o.script == s && o.value == i.amount)
@@ -354,7 +354,7 @@ def vaultStep (v0 : VaultState) (act : VaultAction) : VaultState × VaultResult 
 /-- The instruction `i` describes the stored payment: its only payee and amount,
 and a requested script is an output of the stored PSBT with that amount. -/
 def Describes (r : RawApprovalEntry) (x : RawExtraEntry) (i : Intended) : Prop :=
-  r.paid = [(i.payee, i.amount)] ∧
+  r.paid.map (fun q => (q.payee, q.amount)) = [(i.payee, i.amount)] ∧
   ∀ s, i.script = some s → ∃ o ∈ x.psbtOutputs, o.script = s ∧ o.value = i.amount
 
 /-- The decoded pair `a`, `e` says what the stored pair `r`, `x` does. -/

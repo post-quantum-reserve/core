@@ -553,6 +553,12 @@ packages:
         scope: decoded_psbt
         vector_samples: []
         status: verified
+      - id: aegis_match_address_caps
+        symbol: Aegis.Checker.match_address_caps
+        statement_def: Aegis.Checker.MatchAddressCapsStmt
+        scope: decoded_psbt
+        vector_samples: []
+        status: verified
       - id: aegis_match_silent_fields
         symbol: Aegis.Checker.match_silent_fields
         statement_def: Aegis.Checker.MatchSilentFieldsStmt

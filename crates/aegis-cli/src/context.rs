@@ -4,7 +4,7 @@ use aegis_check::address::Network;
 use aegis_check::bip32::{Enrollment, Xpub};
 use aegis_check::rules::{
     Account, Approval, CapKind, Chain, ChainState, Context, DerivedKey, HoldRecord, Intended,
-    KeyOrigin, OutPoint, Payee, PerChain, Rules, ScriptKind, TxOut,
+    KeyOrigin, OutPoint, Paid, Payee, PerChain, Rules, ScriptKind, TxOut,
 };
 use aegis_check::state::{PayeeEntry, MAX_WINDOW};
 use aegis_check::tx::{self, Tx};
@@ -666,6 +666,32 @@ fn parse_rules(val: &Value) -> Result<Rules, CliError> {
     })
 }
 
+/// What an approval paid to a payee: `[name, script, sats]`, or an object with
+/// `payee`, `script` and `amount`. Without a script, as in files written before
+/// scripts were kept, the payment counts by the payee's name alone.
+pub(crate) fn parse_paid(entry: &Value) -> Result<Paid, CliError> {
+    let bad = |what: &str| CliError::Config(format!("approval 'paid' {what}"));
+    let (payee, script, amount) = match entry.as_array().map(Vec::as_slice) {
+        Some([n, a]) => (n, None, a),
+        Some([n, s, a]) => (n, Some(s), a),
+        Some(_) => return Err(bad("entry must be [name, script, sats]")),
+        None => (&entry["payee"], entry.get("script"), &entry["amount"]),
+    };
+    Ok(Paid {
+        payee: payee
+            .as_str()
+            .ok_or_else(|| bad("payee name must be a string"))?
+            .to_string(),
+        script: match script {
+            None => Vec::new(),
+            Some(s) => hex_decode(s.as_str().ok_or_else(|| bad("script must be hex"))?)?,
+        },
+        amount: amount
+            .as_u64()
+            .ok_or_else(|| bad("amount must be u64"))?,
+    })
+}
+
 fn parse_history(val: Option<&Value>) -> Result<Vec<Approval>, CliError> {
     let Some(v) = val else {
         return Ok(Vec::new());
@@ -694,25 +720,7 @@ fn parse_history(val: Option<&Value>) -> Result<Vec<Approval>, CliError> {
                     .as_array()
                     .ok_or_else(|| CliError::Config("approval 'paid' must be an array".into()))?;
                 for entry in p_arr {
-                    if let Some(pair) = entry.as_array() {
-                        if pair.len() != 2 {
-                            return Err(CliError::Config(
-                                "approval 'paid' tuple must have [name, sats]".into(),
-                            ));
-                        }
-                        let n = pair[0].as_str().ok_or_else(|| {
-                            CliError::Config("approval 'paid' payee name must be a string".into())
-                        })?;
-                        let amt = pair[1].as_u64().ok_or_else(|| {
-                            CliError::Config("approval 'paid' amount must be u64".into())
-                        })?;
-                        paid.push((n.to_string(), amt));
-                    } else {
-                        paid.push((
-                            req_str(entry, "payee")?.to_string(),
-                            req_u64(entry, "amount")?,
-                        ));
-                    }
+                    paid.push(parse_paid(entry)?);
                 }
             }
         }

@@ -35,8 +35,8 @@ use aegis_check::rules::{
 };
 use aegis_check::signed::{check_signed_with_history, unsigned_tx, Approved, SignedFinding, SignedNonce};
 use aegis_check::state::{
-    ApprovalRecord, Confirmed, Error as StateError, External, Method, Setting, State, Status, Store,
-    LOOSEN_DELAY,
+    ApprovalRecord, Confirmed, Error as StateError, External, Method, PayeeEntry, Setting, State, Status,
+    Store, LOOSEN_DELAY,
 };
 use aegis_check::summary::{summarize, Role, Summary};
 use aegis_check::timer::Timer;
@@ -523,11 +523,8 @@ fn brief(s: &Summary) -> Vec<BriefLine> {
 /// spends a coin of `p` is left out: only one of the two can confirm.
 /// Information only: no decision reads it.
 fn with_earlier(mut v: Value, st: &State, p: &Psbt, now: u64) -> Value {
-    let pays = |name: &str| {
-        p.outputs.iter().any(|o| {
-            st.payees.iter().any(|e| e.name == name && e.addresses.iter().any(|a| a.script == o.txout.script))
-        })
-    };
+    let pays = |e: &&PayeeEntry| p.outputs.iter().any(|o| e.addresses.iter().any(|a| a.script == o.txout.script));
+    let payees: Vec<_> = st.payees.iter().filter(pays).collect();
     v["earlier"] = st
         .approvals
         .iter()
@@ -536,7 +533,8 @@ fn with_earlier(mut v: Value, st: &State, p: &Psbt, now: u64) -> Value {
                 && (!a.status.settled() || a.status == Status::Mined && (now < a.confirmed_at.max(a.release_at).saturating_add(DAY) || !st.waited_a_day(&a.txid)))
                 && !a.inputs.iter().any(|i| p.inputs.iter().any(|j| j.prevout == *i))
         })
-        .flat_map(|a| a.paid.iter().filter(|(name, _)| pays(name)).map(move |(name, sats)| (a, name, sats)))
+        .flat_map(|a| payees.iter().map(move |e| (a, e.name.as_str(), a.paid_to(e))))
+        .filter(|(_, _, sats)| *sats > 0)
         .map(|(a, name, sats)| json!({"name": name, "sats": sats, "confirmed_at": a.confirmed_at}))
         .collect();
     v
@@ -1185,7 +1183,7 @@ impl App {
         picked
             .map(|a| {
                 let x = self.extras.iter().find(|e| e.txid == a.txid);
-                let paid = a.paid.iter().fold(0u64, |t, (_, sats)| t.saturating_add(*sats));
+                let paid = a.paid.iter().fold(0u64, |t, q| t.saturating_add(q.amount));
                 json!({
                     "txid": txid_display(&a.txid),
                     "status": codec::status_name(a.status),
@@ -1273,24 +1271,20 @@ impl App {
             Ok(x) => x,
             Err(e) => return error(&e),
         };
-        let enrolled = |s: &Bytes| {
-            let payee = self.state.payees.iter().find(|e| e.name == intended.payee);
-            payee.is_some_and(|e| e.addresses.iter().any(|a| a.script == *s))
-        };
-        let Some(script) = intended.script.clone().filter(enrolled) else {
+        let payee = self.state.payees.iter().find(|e| e.name == intended.payee);
+        let enrolled = |e: &&PayeeEntry| e.addresses.iter().any(|a| Some(&a.script) == intended.script.as_ref());
+        let (Some(payee), Some(script)) = (payee.filter(enrolled), intended.script.clone()) else {
             return error("This address is not in your payee book.");
         };
-        let same = (intended.payee.clone(), intended.amount);
         let this = [BriefLine {
             name: intended.payee.clone(),
             sats: intended.amount,
             address: address(self.network(), &script).map(|a| grouped(&a)).unwrap_or_default(),
         }];
-        // `paid` is a total per name. The address can also have been paid under
-        // another name, or together with the payee's other addresses.
-        let pays = |b: &BriefLine| (b.sats, &b.address) == (this[0].sats, &this[0].address);
+        // This much to the payee in total, or to this address beside its others.
         let mut already = self.in_force(|a| {
-            a.paid.contains(&same) || self.extras.iter().any(|x| x.txid == a.txid && x.brief.iter().any(pays))
+            a.paid_to(payee) == intended.amount
+                || a.paid.iter().any(|q| (&q.script, q.amount) == (&script, intended.amount))
         });
         if !already.is_empty() && !again {
             // It is this payment only if it pays this address this amount and
