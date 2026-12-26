@@ -23,6 +23,7 @@ An earlier draft listed twelve "agent-readiness" items as a roadmap of their own
 | --- | --- | --- |
 | Release reproducibility (old item 6) | #99, #71 | There is no release binary yet. Pinning the toolchain can happen under #99. |
 | RPC and endpoint commitments (old item 7) | #86 owns the node RPC schema. #96 deliverable 2 aligns with it | Any schema written before a node exists would be redesigned. Integer units and typed errors are notes for #86. |
+| One-command mining for agents | [Roadmap](./roadmap.md#testnet-work-list), item T13 | It needs the node, the GPU miner and the pool on a public testnet. It is a program the owner runs, separate from the read-only MCP adapter below. |
 | Custody guidance (old item 11) | None yet. Needs a reference wallet or signer first | Guidance about software nobody has built goes stale or misleads. #96 has no custody-guidance deliverable. |
 
 ## Research only, with no project defaults

@@ -55,7 +55,7 @@ Proposed slices for #86, so work can start before every specification locks:
 
 ### Testnet work list
 
-These items come from the [study of other chains on 2026-12-23](./comparative-chain-canvass.md#part-iii--study-of-2026-12-23). They are planned node and wallet work, not consensus rules. T6, T9 to T11, T1 for the mempool, block templates and blocks, and T3 without relay are built. Except for T12's launch condition, the maintainer has not decided them one by one, so each slice can change the details.
+These items come from the [study of other chains on 2026-12-23](./comparative-chain-canvass.md#part-iii--study-of-2026-12-23). They are planned node and wallet work, not consensus rules. T6, T9 to T11, T1 for the mempool, block templates and blocks, and T3 without relay are built. Except for T12's launch condition and T13, the maintainer has not decided them one by one, so each slice can change the details.
 
 | # | Work | Slice | Done when |
 | --- | --- | --- | --- |
@@ -71,6 +71,7 @@ These items come from the [study of other chains on 2026-12-23](./comparative-ch
 | T10 | `getchainspec`: prints the genesis ID, limits, emission constants and accepted types that the validator really uses. [Built](./node-rpc.md#getchainspec), except the limits of the spending rules | N3 | Changing any constant fails a comparison test |
 | T11 | Work above a payment, as raw work and an equivalent number of blocks, without advice. [Built](./node-rpc.md#getworkabove-block_id) | N3 | The RPC returns both values, checked against hand-worked chains |
 | T12 | Mining that is ready and never stops: the GPU miner, FPGA design and pool of the launch gate (#95), and no node warning ever stops mining | N3, #95 | The conditions of the launch gate in section 3 are met, and a testnet node mines on a tip that is several days old |
+| T13 | One-command mining for AI agents and people, asked for by the maintainer on 2026-12-26. One command checks the release, makes a wallet, starts a node and mines, alone or through the pool. It reports in JSON, and its instructions are in [`llms.txt`](../llms.txt). It starts only after the computer's owner has agreed to mining and set limits on power and hours. It tells the user not to mine where the host's terms forbid it, and it promises no income | After N4 and T12 | Fresh sessions of agents from three AI vendors, each given only the repository address and a computer whose owner has agreed, mine a block or a pool share on the public testnet with no other human help. Nothing starts without the owner's consent |
 
 ## 3. Pre-Mainnet gates
 
@@ -141,3 +142,25 @@ Open: the length of the red-team window and its restart rule. One proposal from 
 - **Parked research PRs:** #186, #187, #192, #194, #197.
 - **Verified-toolchain evaluation:** #274 asks whether Anthropic's Rattle (a research preview that proves an x86-64 Linux process down to its executable bytes, including inline SIMD; unmaintained and not security audited) is worth an experiment on the public-input §8(b) verification workloads: `SLH-DSA` verification for the #65 benchmark, `BLAKE3` and `SHA3-256`. No secret is handled there, and proved SIMD code is where Rattle is strongest. Any result is a benchmark reference or a differential oracle outside consensus, starting no earlier than node slice N0. It changes no §8 admission rule, and Lean 4 stays the gate. The 2026-12-25 trial in [`verification/slh-verify-aeneas`](../verification/slh-verify-aeneas/README.md) took another route: a small Rust verifier, translated to Lean and proved to follow FIPS 205, given SHA-256 and SHAKE256. No node code uses it, and proving the primitive stays optional.
 - **Research and tracking issues with no code due:** #68, #71, #94, #99, #104, #105, #108, #110, #127, #132, #141, #144, #149, #151, #154–#158, #161–#163, #165, #167, #169, #174, #176, #177, #180, #183, #184, #189, #190, #195, #198.
+
+## 7. Research horizon: 12 to 24 months
+
+**The aim is a chain that AI agents choose to earn, hold and use, because they can check every claim themselves.** Some of what that needs does not exist yet. This section names the capabilities the project wants to help invent. The maintainer asked for it on 2026-12-26 and wants these directions kept open, witness encryption (also called WKEM) included.
+
+These are research goals, not promises. None delays Testnet v0 or Mainnet, and none is a feature until it works and has been reviewed.
+
+| # | Capability we want | Where it stands (December 2026) | First result to aim for |
+| --- | --- | --- | --- |
+| H1 | **Money that unlocks when a fact is proved.** Witness encryption locks a secret, such as a spending key, so that only a valid proof opens it, with no custodian | Moving fast, not ready. General schemes: [Praxis](https://eprint.iacr.org/2026/2971) needs 7.88 GiB per lock but rests on pairings and an honest setup, so it is not quantum-safe. [EPOQUE](https://eprint.iacr.org/2026/3547) is a new candidate that may be; its paper's estimate is 0.80 TB with a pairing-based verifier, and [about 390 TB is reported](https://unchainedcrypto.com/bitcoin-cryptography-firm-says-new-witness-encryption-scheme-shrinks-ciphertexts-420x) with a hash-based one. Its predecessors were broken in August 2026. Narrow schemes are far smaller: [PQ-WOMBAT](https://eprint.iacr.org/2026/3366) locks to one entry of a lattice-based Merkle tree in 488 KB, in milliseconds, from Module-LWE | Find the smallest useful statement about this chain, such as "this payment has this much work above it", that a quantum-safe scheme can lock to. Publish its size and assumptions, or show why it fails |
+| H2 | **Pay for a proof.** An agent solves a problem, proves it without revealing the answer, and is paid when it reveals it | Research (#184). The planned `0x03` coin can hold the payment. The buyer still has to come back once to fund it | A working trade on a test network: one Lean theorem, one buyer, one seller, with each side trying to cheat |
+| H3 | **Check the whole chain from one small proof**, so that an agent with little memory can verify supply and payments itself | Research (#103, #104, #157) | One measured proof over real testnet blocks, stating exactly what it leaves out |
+| H4 | **An agent that can spend, but only within its owner's limits**, enforced by keys and not by the agent's good behaviour | The planned `0x01` shared-custody coin is the base (#105). Limits on amounts would come from a co-signer the owner controls | A test wallet that a hostile prompt cannot push past its limit |
+
+**How research becomes real**
+
+1. **Outside the frozen rules.** The base layer does not change after launch (Constitution §1.3), so each capability has to work with ordinary keys, hash locks and time locks. If one needs something from the base layer, that has to be shown before the freeze in section 4. After it, the answer is a separate system on top.
+2. **Same standard as everything else.** A result that people's money depends on must be quantum-safe and have no trusted setup (Constitution §2). Work that does not meet this can still be studied and published, labelled as such.
+3. **Attack it first.** New cryptography is published with its assumptions, code and a public request to break it, and holds no real money until it has survived outside review.
+4. **Look again every six months.** Each row is continued, changed or stopped on the evidence, and negative results are published too. The first review is due in June 2027.
+
+In public text, call these research goals. "We are working on money that unlocks when a fact is proved" is accurate. "PQR has witness encryption" is not.
