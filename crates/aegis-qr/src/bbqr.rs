@@ -187,6 +187,38 @@ fn decode_part(encoding: Encoding, data: &str) -> Result<Vec<u8>, BbqrError> {
     .map_err(BbqrError::Text)
 }
 
+/// Inflate one raw deflate stream of at most [`MAX_MESSAGE_LEN`] bytes. The
+/// stream must fill `data`: bytes after its end would be shown to nobody.
+fn inflate(data: &[u8]) -> Option<Vec<u8>> {
+    use miniz_oxide::inflate::core::{decompress, inflate_flags, DecompressorOxide};
+    use miniz_oxide::inflate::TINFLStatus;
+    let mut state = DecompressorOxide::new();
+    let mut out = alloc::vec![0u8; data.len().saturating_mul(2).clamp(64, MAX_MESSAGE_LEN)];
+    let (mut read, mut written) = (0usize, 0usize);
+    loop {
+        let (status, used, made) = decompress(
+            &mut state,
+            data.get(read..)?,
+            &mut out,
+            written,
+            inflate_flags::TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF,
+        );
+        read += used;
+        written += made;
+        match status {
+            TINFLStatus::Done => {
+                out.truncate(written);
+                return (read == data.len()).then_some(out);
+            }
+            TINFLStatus::HasMoreOutput if out.len() < MAX_MESSAGE_LEN => {
+                let len = out.len().saturating_mul(2).min(MAX_MESSAGE_LEN);
+                out.resize(len, 0);
+            }
+            _ => return None,
+        }
+    }
+}
+
 /// Accumulates BBQr frames until the series is complete.
 ///
 /// BBQr frames carry no series id and no checksum of the whole file: frames
@@ -315,8 +347,7 @@ impl BbqrDecoder {
             }
         }
         if encoding == Encoding::Zlib {
-            raw = miniz_oxide::inflate::decompress_to_vec_with_limit(&raw, MAX_MESSAGE_LEN)
-                .map_err(|_| BbqrError::Inflate)?;
+            raw = inflate(&raw).ok_or(BbqrError::Inflate)?;
         }
         self.result = Some((file_type, raw));
         Ok(())

@@ -1742,18 +1742,16 @@ theorem listMax?_le {l : List Nat} (t : Nat) : (listMax? l).getD 0 ≤ t ↔ ∀
   | nil => simp [listMax?]
   | cons x xs => simp [listMax?, (foldl_max_spec xs x).2]
 
-theorem coolingEndForPaid_le (ctx : Context) (paid : List (String × Nat)) (t : Nat) :
+theorem coolingEndForPaid_le (ctx : Context) (paid : List Paid) (t : Nat) :
     coolingEndForPaid ctx paid ≤ t ↔
-      ∀ e ∈ ctx.payees, (∃ v, (e.name, v) ∈ paid) → e.enrolledAt + max e.coolingOff day ≤ t := by
+      ∀ e ∈ ctx.payees, (∃ q ∈ paid, q.payee = e.name) → e.enrolledAt + max e.coolingOff day ≤ t := by
   simp only [coolingEndForPaid, listMax?_le, List.mem_map, List.mem_filter, List.any_eq_true,
     beq_iff_eq, forall_exists_index, and_imp]
   constructor
-  · intro h e he v hv
-    exact h _ e he (e.name, v) hv rfl rfl
-  · rintro h _ e he ⟨n, v⟩ hq hn rfl
-    dsimp only at hn
-    subst hn
-    exact h e he v hq
+  · intro h e he q hq hn
+    exact h _ e he q hq hn rfl
+  · rintro h _ e he q hq hn rfl
+    exact h e he q hq hn
 
 theorem approval?_of_mem {st : State} (hwf : st.WF) {a : ApprovalRecord} (ha : a ∈ st.approvals) :
     st.approval? a.txid = some a := by
@@ -1767,7 +1765,7 @@ theorem releaseTime_le {st : State} (ctx : Context) {a : ApprovalRecord} (hwf : 
     (ha : a ∈ st.approvals) (t : Nat) :
     st.releaseTime ctx a.txid ≤ t ↔
       ((∃ h, a.hold = some h ∧ h.caps ≠ []) → a.confirmedAt + day ≤ t) ∧
-      ∀ e ∈ ctx.payees, (∃ v, (e.name, v) ∈ a.paid) →
+      ∀ e ∈ ctx.payees, (∃ q ∈ a.paid, q.payee = e.name) →
         e.enrolledAt + max e.coolingOff day ≤ t := by
   simp only [State.releaseTime, approval?_of_mem hwf ha, Nat.max_le, coolingEndForPaid_le]
   refine and_congr ?_ Iff.rfl
@@ -1906,75 +1904,34 @@ theorem context_faithful : ContextFaithful State.context := by
     refine ⟨rfl, ?_⟩
     cases h : a.status <;> simp [h, Status.settled]
 
-theorem paidTo_congr (ctx : Context) (p : Psbt) {e f : Payee} (h : e.name = f.name) :
-    paidTo ctx p e = paidTo ctx p f := by
-  simp only [paidTo, h]
+theorem payeeOf_isSome (ctx : Context) (s : Bytes) :
+    (payeeOf ctx s).isSome = ctx.payees.any (fun e => e.scripts.contains s) := by
+  rw [Bool.eq_iff_iff]
+  simp [payeeOf, List.find?_isSome]
 
-theorem dedupPayeeAmounts_spec (ctx : Context) (p : Psbt) : ∀ (l : List Payee) (seen : List String),
-    ((dedupPayeeAmounts ctx p l seen).map Prod.fst).Nodup ∧
-    ∀ n v, (n, v) ∈ dedupPayeeAmounts ctx p l seen ↔
-      n ∉ seen ∧ 0 < v ∧ ∃ e ∈ l, e.name = n ∧ paidTo ctx p e = v
-  | [], seen => by simp [dedupPayeeAmounts]
-  | e :: es, seen => by
-    simp only [dedupPayeeAmounts]
-    split
-    · rename_i hc
-      have hc := List.contains_iff_mem.mp hc
-      obtain ⟨h1, h2⟩ := dedupPayeeAmounts_spec ctx p es seen
-      refine ⟨h1, fun n v => (h2 n v).trans ⟨?_, ?_⟩⟩
-      · rintro ⟨a, b, f, hf, h⟩
-        exact ⟨a, b, f, List.mem_cons_of_mem _ hf, h⟩
-      · rintro ⟨a, b, f, hf, h, hv⟩
-        rcases List.mem_cons.mp hf with rfl | hf
-        · exact absurd (h ▸ hc) a
-        · exact ⟨a, b, f, hf, h, hv⟩
-    · rename_i hc
-      have hc : e.name ∉ seen := fun h => hc (List.contains_iff_mem.mpr h)
-      obtain ⟨h1, h2⟩ := dedupPayeeAmounts_spec ctx p es (e.name :: seen)
-      have hrest : ∀ n v, n ≠ e.name → ((n, v) ∈ dedupPayeeAmounts ctx p es (e.name :: seen) ↔
-          n ∉ seen ∧ 0 < v ∧ ∃ f ∈ e :: es, f.name = n ∧ paidTo ctx p f = v) := by
-        intro n v hn
-        rw [h2]
-        constructor
-        · rintro ⟨a, b, f, hf, h⟩
-          exact ⟨fun h => a (List.mem_cons_of_mem _ h), b, f, List.mem_cons_of_mem _ hf, h⟩
-        · rintro ⟨a, b, f, hf, h, hv⟩
-          rcases List.mem_cons.mp hf with rfl | hf
-          · exact absurd h.symm hn
-          · exact ⟨by simp [hn, a], b, f, hf, h, hv⟩
-      have hsame : ∀ v, (∃ f ∈ e :: es, f.name = e.name ∧ paidTo ctx p f = v) ↔
-          paidTo ctx p e = v := by
-        intro v
-        constructor
-        · rintro ⟨f, -, hf, hv⟩; rw [← hv]; exact paidTo_congr ctx p hf.symm
-        · exact fun hv => ⟨e, List.mem_cons_self, rfl, hv⟩
-      split
-      · rename_i hpos
-        refine ⟨?_, fun n v => ?_⟩
-        · simp only [List.map_cons, List.nodup_cons]
-          refine ⟨fun h => ?_, h1⟩
-          obtain ⟨⟨m, v⟩, hm, hme⟩ := List.mem_map.mp h
-          dsimp only at hme
-          subst hme
-          exact ((h2 _ _).mp hm).1 List.mem_cons_self
-        · by_cases hn : n = e.name
-          · subst hn
-            rw [hsame]
-            simp only [List.mem_cons, Prod.mk.injEq, true_and, h2, not_true_eq_false,
-              false_and, or_false, hc, not_false_eq_true]
-            constructor
-            · rintro rfl; exact ⟨hpos, rfl⟩
-            · exact fun h => h.2.symm
-          · rw [← hrest n v hn]; simp [hn]
-      · rename_i hpos
-        refine ⟨h1, fun n v => ?_⟩
-        by_cases hn : n = e.name
-        · subst hn
-          rw [hsame, h2]
-          simp only [List.mem_cons, true_or, not_true_eq_false, false_and, false_iff, not_and]
-          intro _ hv h
-          exact hpos (h ▸ hv)
-        · exact hrest n v hn
+theorem payeeOutputs_scripts (ctx : Context) (p : Psbt) :
+    (payeeOutputs ctx p).map (fun q => (q.script, q.amount)) =
+      (p.outputs.filter (fun o =>
+        ctx.payees.any (fun e => e.scripts.contains o.txout.script))).map
+        (fun o => (o.txout.script, o.txout.value)) := by
+  simp only [payeeOutputs]
+  induction p.outputs with
+  | nil => rfl
+  | cons o os ih =>
+    have h := payeeOf_isSome ctx o.txout.script
+    cases hp : payeeOf ctx o.txout.script with
+    | none => rw [hp] at h; simp only [List.filterMap_cons, hp, Option.map_none, ih,
+        List.filter_cons, ← h, Option.isSome_none, Bool.false_eq_true, ite_false]
+    | some e => rw [hp] at h; simp only [List.filterMap_cons, hp, Option.map_some, List.map_cons,
+        ih, List.filter_cons, ← h, Option.isSome_some, ite_true]
+
+theorem payeeOutputs_named (ctx : Context) (p : Psbt) :
+    ∀ q ∈ payeeOutputs ctx p, ∃ e ∈ ctx.payees, e.name = q.payee ∧ q.script ∈ e.scripts := by
+  intro q hq
+  simp only [payeeOutputs, List.mem_filterMap, Option.map_eq_some_iff] at hq
+  obtain ⟨o, -, e, he, rfl⟩ := hq
+  obtain ⟨h1, h2⟩ := payeeOf_some he
+  exact ⟨e, h1, rfl, h2⟩
 
 theorem tally_faithful : TallyFaithful tally := by
   intro ctx p t h
@@ -1987,8 +1944,8 @@ theorem tally_faithful : TallyFaithful tally := by
     · rename_i hc
       simp only [Option.some.injEq] at h
       subst h
-      obtain ⟨h1, h2⟩ := dedupPayeeAmounts_spec ctx p ctx.payees []
-      refine ⟨fs, rfl, hc.1, hc.2, rfl, h1, fun n v => by simp [h2], fun sc => ?_⟩
+      refine ⟨fs, rfl, hc.1, hc.2, rfl, payeeOutputs_scripts ctx p, payeeOutputs_named ctx p,
+        fun sc => ?_⟩
       simp only [List.mem_map, List.mem_filter, and_assoc]
     · cases h
 
@@ -2143,7 +2100,7 @@ def runRemoveUnchecked : Runner := fun store st op =>
     if st.payees.any (fun e => e.name == name) then stepOp store st op
     else
       let ends (a : ApprovalRecord) : Bool :=
-        a.status == .held && a.paid.any (fun q => q.1 == name)
+        a.status == .held && a.paid.any (fun q => q.payee == name)
       commitWith store st
         { st with pending := st.pending.filter (fun q => q.2.payee? != some name)
                   approvals := st.approvals.filter (fun a => !ends a) }
@@ -2456,6 +2413,10 @@ def withBackdatedHold : Protections :=
           { h with confirmedAt := 0 }) } }
 def withoutDebit : Protections :=
   { protections with tally := fun ctx p => (tally ctx p).map (fun t => { t with debit := 0 }) }
+/-- Records whom a payment paid by name only, so its address would not count later. -/
+def withoutPaidScripts : Protections :=
+  { protections with tally := fun ctx p => (tally ctx p).map (fun t =>
+      { t with paid := t.paid.map (fun q => { q with script := [] }) }) }
 def withoutWait : Protections := { protections with releaseTime := fun _ _ _ => 0 }
 def withAnyScript : Protections := { protections with newScript := fun _ _ _ => none }
 /-- Enrolls a script that no payment may have. -/
@@ -2521,6 +2482,21 @@ theorem with_backdated_hold_refuted : ¬ ProtectionsFor withBackdatedHold := by
   have hc := congrArg (Option.map HoldRecord.confirmedAt)
     (hh hwf heldRecord List.mem_cons_self rfl).2
   exact absurd hc (by decide +kernel)
+
+theorem without_paid_scripts_refuted : ¬ ProtectionsFor withoutPaidScripts := by
+  intro h
+  have hsome : ((withoutPaidScripts.tally (baseState.context baseExt baseline) baseline).map
+      (fun t => t.paid.map (fun q => (q.script, q.amount)))) = some [([], 50000)] := by
+    decide +kernel
+  cases ht : withoutPaidScripts.tally (baseState.context baseExt baseline) baseline with
+  | none => rw [ht] at hsome; cases hsome
+  | some t =>
+    rw [ht] at hsome
+    obtain ⟨fs, -, -, -, -, hp, -⟩ := h.2.2.2.2.2.1 _ _ t ht
+    have hz : t.paid.map (fun q => (q.script, q.amount)) = [([], 50000)] := by simpa using hsome
+    rw [hz] at hp
+    revert hp
+    decide +kernel
 
 theorem without_debit_refuted : ¬ ProtectionsFor withoutDebit := by
   intro h
@@ -2615,6 +2591,7 @@ theorem accounting_statements_nonvacuous :
     ¬ ProtectionsFor withoutCoolingOff ∧
     ¬ ProtectionsFor withBackdatedHold ∧
     ¬ ProtectionsFor withoutDebit ∧
+    ¬ ProtectionsFor withoutPaidScripts ∧
     ¬ ProtectionsFor withoutWait ∧
     ¬ ProtectionsFor withAnyScript ∧
     ¬ ProtectionsFor withNonStandardScript :=
@@ -2629,6 +2606,7 @@ theorem accounting_statements_nonvacuous :
    without_loosening_refuted, with_everything_due_refuted, without_replacing_refuted, without_cap_kinds_refuted,
    without_history_refuted, without_reservations_refuted, without_payee_caps_refuted,
    without_cooling_off_refuted, with_backdated_hold_refuted, without_debit_refuted,
+   without_paid_scripts_refuted,
    without_wait_refuted, with_any_script_refuted, with_non_standard_script_refuted⟩
 
 end NonVacuity

@@ -1,0 +1,13 @@
+{
+  "id": "L-261225-8rns",
+  "date": "2026-12-25",
+  "origin": "Review of #694: approvals gained the paid scripts, and the tests opened an old record but never released it.",
+  "mistake": "A stored format gained a field. The test opened a file from the previous version and read it, but did not use it, so an exact comparison with freshly computed data refused every payment approved before the update.",
+  "rule": "A change to a stored format has a test that takes a file as the previous version wrote it through every action the owner can still take on it, not only through reading.",
+  "checks": [
+    "crates/aegis-jni/tests/app_flow.rs",
+    "crates/aegis-cli/tests/qr_enrollment_and_bip21.rs"
+  ],
+  "coverage": "one",
+  "gap": "The tests rewrite the changed field to its old form instead of using a file saved by the previous release, and nothing makes a later format change add such a test."
+}

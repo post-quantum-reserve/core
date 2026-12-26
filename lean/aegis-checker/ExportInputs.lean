@@ -1,5 +1,5 @@
 import Lean
-import AegisChecker
+import AegisChecker.Vectors
 import AegisChecker.ExportJson
 
 /-!

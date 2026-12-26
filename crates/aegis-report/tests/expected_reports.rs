@@ -45,7 +45,7 @@ use aegis_check::psbt::{decode, DecodeResult, Malformed, Map};
 use aegis_check::relay::{write_psbt_v0, Field};
 use aegis_check::rules::{
     Approval, CapKind, ChainState, Context, Derivation, GlobalKey, HoldRecord, Input, InputKey,
-    Intended, KeyOrigin, OutPoint, Output, OutputKey, Payee, PerChain, PrevTx, Psbt, Rules,
+    Intended, KeyOrigin, OutPoint, Output, OutputKey, Paid, Payee, PerChain, PrevTx, Psbt, Rules,
     ScriptKind, TxOut, DAY, MAX_MONEY,
 };
 use aegis_check::signed::{
@@ -83,6 +83,15 @@ fn unhex(s: &str) -> Vec<u8> {
         .step_by(2)
         .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
         .collect()
+}
+
+/// An earlier payment to the payee, at an address nobody has now.
+fn tea_house(amount: u64) -> Paid {
+    Paid {
+        payee: "River Tea House".into(),
+        script: unhex("00141111111111111111111111111111111111111111"),
+        amount,
+    }
 }
 
 fn display_hex_to_internal(s: &str) -> [u8; 32] {
@@ -880,21 +889,21 @@ fn every_pre_sign_finding_variant_reports_hand_worked_position_expected_and_actu
             time: 1_464_303_000, // age 3,500s < 86,400s (24h & 30d)
             debit: 30_000,
             voided: false,
-            paid: vec![("River Tea House".into(), 25_000)],
+            paid: vec![tea_house(25_000)],
         },
         Approval {
             txid: [0xa2; 32],
             time: 1_464_133_700, // age 172,800s (30d only)
             debit: 90_000,
             voided: false,
-            paid: vec![("River Tea House".into(), 85_000)],
+            paid: vec![tea_house(85_000)],
         },
         Approval {
             txid: [0xa3; 32],
             time: 1_464_305_000,
             debit: 999_999,
             voided: true,
-            paid: vec![("River Tea House".into(), 999_999)],
+            paid: vec![tea_house(999_999)],
         },
     ];
     let op_b = OutPoint {
@@ -1174,8 +1183,10 @@ fn every_pre_sign_finding_variant_reports_hand_worked_position_expected_and_actu
         ("intended_amount_mismatch", json!(40_000), json!(45_000)),
         ("intended_output_count", json!(1), json!(2)),
         (
+            // The payment does not pay it, so the default report leaves out
+            // where the owner meant to pay (#686, F-38).
             "intended_script_mismatch",
-            json!("bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu"),
+            Value::Null,
             json!(["bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4", harbor_addr]),
         ),
     ] {
@@ -1187,6 +1198,11 @@ fn every_pre_sign_finding_variant_reports_hand_worked_position_expected_and_actu
         assert_eq!(f["expected"], exp, "{rule}");
         assert_eq!(f["actual"], act, "{rule}");
     }
+
+    assert_eq!(
+        find_rule(&vc_acc, "intended_script_mismatch")["expected"],
+        "bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu"
+    );
 
     let f_unint_def = find_rule(&vc_def, "unintended_payee");
     assert_eq!(f_unint_def["severity"], "REJECT");

@@ -9,6 +9,7 @@
     "lean/mersenne31/Axioms.lean",
     "lean/monetary-invariants/Axioms.lean",
     "scripts/test_repo_lint.py",
+    "scripts/test_axiom_audits.py",
     "aegis/payments/pilot/replay.sh"
   ],
   "coverage": "one",
