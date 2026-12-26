@@ -191,18 +191,34 @@ class RequiredFamilyTests(unittest.TestCase):
         "muse": "via OpenRouter (meta/muse-ember-1.1), session gen-4e5f6a7b",
         "human": "(human)",
         "human2": "(human)",
+        "maintainer": "via Gemini app (Gemini 4 Carbon), session gemini-app-4e5f6a7b",
         "gemma": "via OpenRouter (google/gemma-3-27b-it), session gen-8c9d0e1f",
         "gpt-oss": "via Antigravity (GPT-OSS 120B), session agy-8c9d0e1f",
         "gpt-neox": "via OpenRouter (EleutherAI/gpt-neox-20b), session gen-2a3b4c5d",
+        "maintainer-deepseek": "via OpenRouter (deepseek/deepseek-v4.1-flash), session gen-9a8b7c6d",
+        "maintainer-gemma": "via Antigravity (Gemma 3 27B), session agy-9a8b7c6d",
+        "maintainer-gpt-oss": "via Antigravity (GPT-OSS 120B), session agy-5e4f3a2b",
+        "gpt4all": "via OpenRouter (GPT4All Falcon), session gen-6b7c8d9e",
         "glm": "via Codex CLI (GLM-5 in Codex CLI), session codex-8c9d0e1f",
+        "falcon": "via Codex CLI (Falcon 3 in Codex CLI), session codex-6b7c8d9e",
+        "codex-cli-glm": "via Codex CLI (Codex CLI running GLM-5), session codex-3b4c5d6e",
+        "gemini-api-gemma": "via Gemini API (Gemini API: Gemma 3 27B), session gem-3b4c5d6e",
+        "gpt-2-7b": "via OpenRouter (GPT-2.7B), session gen-3b4c5d6e",
+        "codex-in-gemini-session": "via Codex CLI (GPT-6), session gemini-app-0a1b2c3d",
+        "gemini-operator": "(human)",
     }
+    # Reviewers that post from another one's account.
+    ACCOUNTS = {"gemini-operator": "gemini"}
 
     def count(self, assisted_by, reviewers, files=("AGENTS.md",), codex_app=False, sha=HEAD_SHA, verdict="APPROVE"):
         """sha and verdict are those of the last reviewer."""
         models = self.MODELS
+        account = {name: "r-" + self.ACCOUNTS.get(name, name) for name in reviewers}
 
         class Reviewed(_FakeGitHub):
             def request(self, method, path, body=None):
+                if "/collaborators/r-maintainer" in path:
+                    return {"role_name": "maintain"}
                 data = super().request(method, path, body)
                 if "head" in data:
                     data["body"] = "Learning: none | Fixture.\n" + assisted_by
@@ -213,9 +229,9 @@ class RequiredFamilyTests(unittest.TestCase):
                     return [{"author": {"login": "alice"}, "committer": {"login": "alice"},
                              "commit": {"message": "chore: test"}}]
                 if path.endswith("/issues/1/comments"):
-                    out = [{"user": {"login": f"r-{name}"}, "html_url": "https://example.org/" + name,
+                    out = [{"user": {"login": account[name]}, "html_url": "https://example.org/" + name,
                             "created_at": "2026-12-25T00:00:00Z",
-                            "body": (f"Reviewer: @r-{name} {models[name]} — non-author\n"
+                            "body": (f"Reviewer: @{account[name]} {models[name]} — non-author\n"
                                      f"Commit Reviewed: {sha if name == reviewers[-1] else HEAD_SHA}\n"
                                      f"Verdict: {verdict if name == reviewers[-1] else 'APPROVE'}")}
                            for name in reviewers]
@@ -265,7 +281,8 @@ class RequiredFamilyTests(unittest.TestCase):
         self.assertEqual((blocked["state"], blocked["description"]), ("failure", "1 pass(es) on head request changes"))
 
     def test_other_models_of_the_two_families_do_not_replace_it(self) -> None:
-        for name in ("gemma", "gpt-oss", "gpt-neox", "glm"):
+        for name in ("gemma", "gpt-oss", "gpt-neox", "gpt4all", "glm", "falcon", "codex-cli-glm",
+                     "gemini-api-gemma", "gpt-2-7b"):
             with self.subTest(name=name):
                 result = self.count(self.CLAUDE, ("deepseek", name))
                 self.assertEqual(len(result["counted"]), 2)
@@ -277,9 +294,66 @@ class RequiredFamilyTests(unittest.TestCase):
     def test_names_that_codex_and_gemini_passes_use(self) -> None:
         for name in ("GPT-6", "GPT-6.2 Sol", "gpt-6-codex", "openai/gpt-6", "GPT, version not shown", "ChatGPT 6 Pro",
                      "Codex", "Codex GitHub App", "Gemini 4 Carbon", "Gemini, version not shown",
-                     "google/gemini-3.1-pro-preview", "Google Gemini 3 Pro"):
+                     "google/gemini-3.1-pro-preview", "Google Gemini 3 Pro", "`gpt-6.2-sol`, `high` reasoning effort",
+                     "**Gemini 3 Pro**", "OpenAI: GPT-6", "GPT\u20116", "GPT-4o",
+                     "_Gemini 3 Pro_", "__GPT-6__", "`GPT`, version not shown",
+                     "gpt-4o-mini", "models/gemini-2.5-pro", "vertex_ai/gemini-3.1-pro", "openrouter/openai/gpt-6"):
             with self.subTest(name=name):
-                self.assertTrue(check_review_passes.REQUIRED_MODEL.match(name))
+                self.MODELS = {**self.MODELS, "named": f"via Some CLI ({name}), session some-0a1b2c3d"}
+                result = self.count(self.CLAUDE, ("deepseek", "named"))
+                self.assertEqual(result["state"], "success", result["description"])
+
+    def test_a_family_that_wrote_the_change_cannot_hide_behind_marks(self) -> None:
+        """GPT on #684: "_Gemini 3 Pro_ in Codex CLI" was filed as OpenAI, yet met the rule as Gemini."""
+        for name in ("_Gemini 3 Pro_ in Codex CLI", "__Gemini 3 Pro__ in Codex CLI", "*Gemini 3 Pro* in Codex CLI",
+                     "Gemini_3_Pro in Codex CLI", "Gem\u0131ni 3 Pro in Codex CLI"):  # (?i) lets a dotless i match
+            with self.subTest(name=name):
+                self.MODELS = {**self.MODELS, "mixed": f"via Codex CLI ({name}), session review-8c9d0e1f"}
+                self.assertEqual(self.count(self.GEMINI, ("deepseek", "mixed"))["state"], "failure")
+        # The same marks in a disclosure do not hide who helped write the change.
+        self.assertEqual(self.count("Assisted-by: Codex CLI (_Gemini 3 Pro_)", ("deepseek", "gemini"))["state"], "failure")
+
+    def test_a_maintainers_open_model_pass_does_not_hide_the_required_one(self) -> None:
+        """Gemini and DeepSeek on #678: a choice of passes that meets every rule must be found."""
+        gate = ("scripts/public_api.py",)
+        for reviewers, codex_app in ((("maintainer-deepseek", "maintainer-gemma", "gemini"), False),
+                                     (("maintainer-deepseek", "maintainer-gpt-oss"), True),
+                                     # One of the last two must stand for its family, a maintainer's pass for the other.
+                                     (("maintainer-gpt-oss", "maintainer-gemma", "gemini", "codex"), False)):
+            with self.subTest(reviewers=reviewers):
+                result = self.count(self.CLAUDE, reviewers, files=gate, codex_app=codex_app)
+                self.assertEqual(result["state"], "success", result["description"])
+        # No valid choice: the maintainer's only pass and the only Gemini pass are of one family.
+        result = self.count(self.CLAUDE, ("maintainer-gemma", "gemini", "deepseek"), files=gate)
+        self.assertEqual((result["state"], result["description"]),
+                         ("failure", f"No counted Codex or Gemini pass on head {HEAD_SHA[:7]}"))
+
+    def test_the_maintainers_pass_stands_for_its_family(self) -> None:
+        """On a gate file, the maintainer's Gemini pass counts, whichever of two came first."""
+        for reviewers in (("gemini", "maintainer", "deepseek"), ("maintainer", "gemini", "deepseek")):
+            with self.subTest(reviewers=reviewers):
+                result = self.count(self.CLAUDE, reviewers, files=("scripts/public_api.py",))
+                self.assertEqual(result["state"], "success", result["description"])
+
+    def test_one_session_or_one_account_is_one_pass(self) -> None:
+        for reviewers in (("gemini", "codex-in-gemini-session"), ("gemini", "gemini-operator")):
+            with self.subTest(reviewers=reviewers):
+                result = self.count(self.CLAUDE, reviewers)
+                self.assertEqual((result["state"], result["description"]),
+                                 ("failure", f"1/2 independent passes on head {HEAD_SHA[:7]}"))
+
+    def test_the_same_session_note_is_put_only_on_a_pass_left_out(self) -> None:
+        """Gemini on #684: a choice that was tried and dropped must leave no note on a counted pass."""
+        self.MODELS = {**self.MODELS,
+                       "maintainer-shared": "via OpenRouter (deepseek/deepseek-v4.1-flash), session shared-0a1b2c3d",
+                       "gemini-shared": "via Gemini app (Gemini 4 Carbon), session shared-0a1b2c3d",
+                       "maintainer-muse": "via OpenRouter (meta/muse-ember-1.1), session gen-5d6e7f8a"}
+        result = self.count(self.CLAUDE, ("maintainer-shared", "gemini-shared", "maintainer-muse"),
+                            files=("scripts/public_api.py",))
+        self.assertEqual(result["state"], "success", result["description"])
+        self.assertEqual([p["problems"] for p in result["counted"]], [[], []])
+        self.assertEqual([(p["handle"], p["problems"]) for p in result["not_counted"]],
+                         [("r-maintainer-shared", ["same session as another counted pass"])])
 
     def test_no_exemption_when_both_families_helped_write_it(self) -> None:
         result = self.count(self.GEMINI + "\n" + self.GPT, ("deepseek", "muse", "gemini", "codex"))

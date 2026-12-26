@@ -117,8 +117,12 @@ FAMILY_PATTERNS = [
 REQUIRED_FAMILIES = {"openai", "google"}
 # FAMILY_PATTERNS match broadly, which is safe for disclosures but not here: Gemma, GPT-OSS
 # (which Antigravity also offers), GPT-NeoX or "GLM-5 in Codex CLI" are neither Codex nor Gemini.
+# The name must come first, but vendor or API prefixes and a non-breaking hyphen are fine.
+# A harness before another model ("Codex CLI running GLM-5", "Gemini API: Gemma 3") does not count.
 REQUIRED_MODEL = re.compile(
-    r"(?i)(?:(?:openai|google)[/ ])?(?:gemini\b|codex\b|chatgpt\b|gpt(?:[- ]?\d[\d.]*(?!\w)|(?=,|$)))")
+    r"(?i)(?!.*(?:\bgemma|\bgpt[- ]?oss|\bglm|\bminimax))"
+    r"(?:(?:openai|google|models|vertex ai|google-vertex|azure|github-copilot|openrouter)[/: ]+)*"
+    r"(?:gemini\b|codex\b|chatgpt\b|gpt(?:[-\u2011 ]?\d+(?:\.\d+)*o?(?!\.?\w)|(?=,|$)))")
 
 AI_LINE = re.compile(
     r"^Reviewer:\s*@(?P<handle>[A-Za-z0-9][A-Za-z0-9-]*(?:\[bot\])?)\s+via\s+(?P<harness>.+?)\s+"
@@ -148,8 +152,13 @@ CODEX_STATE = re.compile(r"<!--\s*codex-review-state:v1\s+(.+?)\s*-->", re.S)
 NON_AUTHOR_ACCOUNTS = {"web-flow", "github-actions[bot]"}
 
 
+def plain(text: str) -> str:
+    """text without Markdown marks. "_" is a word character, so "_Gemini_" would hide a family from \\b."""
+    return re.sub(r"\s+(?=[\s,]|$)", "", re.sub(r"[`*_]", " ", text)).strip()
+
+
 def families_in(text: str) -> set[str]:
-    lower = text.lower()
+    lower = plain(text).lower()
     return {fam for fam, pat in FAMILY_PATTERNS if re.search(pat, lower)}
 
 
@@ -221,7 +230,7 @@ def parse_pass(body: str, url: str, poster: str, at: str) -> Pass | None:
     first = lines[0]
     m = AI_LINE.match(first)
     if m:
-        p = Pass(url, poster, at, "ai", m["handle"], model=m["model"].strip(), session=m["session"])
+        p = Pass(url, poster, at, "ai", m["handle"], model=plain(m["model"]), session=m["session"])
         fams = families_in(p.model)
         if len(fams) == 1:
             p.family = fams.pop()
@@ -472,30 +481,40 @@ def evaluate(gh: GitHub, repo: str, number: int) -> dict:
         if p.dismissed and p.verdict != "REQUEST CHANGES":
             p.problems.append("GitHub review was dismissed")
     standing = [p for p in standing if not p.dismissed]
-    # Prefer a maintainer's pass as the family's representative, so the G1
-    # maintainer requirement is met whenever some valid selection meets it, then a
-    # Codex or Gemini pass over one from another model of the same family.
-    standing.sort(key=lambda p: (needs_maintainer and not is_maintainer(p.poster),
-                                 not REQUIRED_MODEL.match(p.model), p.at))
+
+    def names_required_model(p: Pass) -> bool:
+        # The name found must be of the family that the authoring check used (GPT review of #684).
+        m = REQUIRED_MODEL.match(p.model)
+        return bool(m) and p.family in REQUIRED_FAMILIES and families_in(m[0]) == {p.family}
 
     # Counting: one pass per model family and one per review session (AI), one per
     # account (human); a human pass does not add to an AI pass from the same account.
-    counted: list[Pass] = []
-    families: set[str] = set()
-    sessions: set[str] = set()
-    for p in standing:
-        if p.kind != "ai":
-            continue
-        if p.family in families:
-            continue
-        if p.session in sessions:
-            p.problems.append("same session as another counted pass")
-            continue
-        families.add(p.family)
-        sessions.add(p.session)
-        counted.append(p)
-    ai_handles = {p.handle.lower() for p in counted}
-    counted += [p for p in standing if p.kind == "human" and p.handle.lower() not in ai_handles]
+    # A maintainer's pass is preferred as its family's representative.
+    def select(first: Pass | None) -> tuple[list[Pass], list[Pass]]:
+        chosen: list[Pass] = []
+        same_session: list[Pass] = []
+        for p in sorted(standing, key=lambda p: (p is not first, needs_maintainer and not is_maintainer(p.poster),
+                                                 not names_required_model(p), p.at)):
+            if p.kind != "ai" or p.family in {c.family for c in chosen}:
+                continue
+            if p.session in {c.session for c in chosen}:
+                same_session.append(p)
+                continue
+            chosen.append(p)
+        ai_handles = {p.handle.lower() for p in chosen}
+        chosen += [p for p in standing if p.kind == "human" and p.handle.lower() not in ai_handles]
+        return chosen, same_session
+
+    def meets_all(chosen: list[Pass]) -> bool:
+        return (len(chosen) >= 2 and any(map(names_required_model, chosen))
+                and (not needs_maintainer or any(is_maintainer(p.poster) for p in chosen)))
+
+    # A maintainer's Gemma pass must not hide the Codex or Gemini pass that the rule asks for, so
+    # try each such pass as its family's representative: any valid choice is found (review of #678).
+    options = [select(first) for first in (None, *filter(names_required_model, standing))]
+    counted, same_session = next((o for o in options if meets_all(o[0])), options[0])
+    for p in same_session:
+        p.problems.append("same session as another counted pass")
 
     maintainers = {p.poster for p in counted if needs_maintainer and is_maintainer(p.poster)}
 
@@ -508,7 +527,7 @@ def evaluate(gh: GitHub, repo: str, number: int) -> dict:
     elif needs_maintainer and not maintainers:
         where = "G1-locked paths" if touches_g1 else "maintainer-reviewed gate files"
         state, desc = "failure", f"{where}: no counted pass from a maintainer"
-    elif not any(p.family in REQUIRED_FAMILIES and REQUIRED_MODEL.match(p.model) for p in counted):
+    elif not any(map(names_required_model, counted)):
         state = "failure"
         if REQUIRED_FAMILIES <= authoring_families:
             desc = "OpenAI and Google models both helped write this; the owner decides"
