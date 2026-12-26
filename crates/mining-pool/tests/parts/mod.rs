@@ -2,15 +2,20 @@
 
 #![allow(dead_code)]
 
-use crate::common::{quick_rules, NOW};
+use crate::common::{created, owner, quick_rules, spend, target, Twist, FEE, NOW};
+use core_types::codec::{Block, Transaction, Wire};
 use core_types::Hash32;
 use devnet::genesis::{genesis_block, GENESIS_ID};
 use node::chain::ChainStore;
 use node::fs::DirFs;
 use node::index::MemoryIndex;
+use node_rpc::client::call;
+use node_rpc::hex::Hex;
 use node_rpc::jsonrpc::Service;
+use node_rpc::mining::solve;
 use node_rpc::server::Server;
 use node_rpc::service::Node;
+use serde_json::{json, Value};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -31,6 +36,33 @@ impl Place {
 impl Drop for Place {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The node's own block, with its proof of work.
+pub fn mine_alone(node: SocketAddr) -> Block {
+    let params = json!({ "locking_digest": Hex(owner()) });
+    let template: Value = call(node, "getblocktemplate", params).unwrap();
+    let mut bytes = serde_json::from_value::<Hex<Vec<u8>>>(template["block"].clone())
+        .unwrap()
+        .0;
+    assert!(solve(&mut bytes, &target(&template), 100_000));
+    Block::decode(&bytes).unwrap()
+}
+
+/// Puts eight payments of weight 262,232 each on the node's waiting list. Seven fit into a block.
+pub fn fill(node: SocketAddr) {
+    let mut coins = Vec::new();
+    for _ in 0..(720 + 264) {
+        let block = mine_alone(node);
+        coins.extend(created(&block.txs.as_slice()[0]));
+        let params = json!({ "block": Hex(block.encode()) });
+        let _: Value = call(node, "submitblock", params).unwrap();
+    }
+    for part in coins[..264].chunks(33) {
+        let tx: Transaction = spend(part, 20 * FEE, 1, Twist::default());
+        let params = json!({ "transaction": Hex(tx.encode()) });
+        let _: Value = call(node, "sendtransaction", params).unwrap();
     }
 }
 

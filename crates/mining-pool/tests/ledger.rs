@@ -80,6 +80,7 @@ fn name(genesis_id: Hash32, rules: Rules) -> Entry {
         genesis_id: Hex(genesis_id),
         rules,
         random: Hex([5; 16]),
+        key: None,
     }
 }
 
