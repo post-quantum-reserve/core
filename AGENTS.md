@@ -1,6 +1,6 @@
 # AGENTS.md — Autonomous Agent & Multi-Account Contribution Rules
 
-**Repository:** `post-quantum-reserve/core`  
+**Repository:** `continuon-org/core`  
 **Mission:** Post-Quantum, AI-Safe, Censorship-Resistant Decentralized Store of Value  
 **Canonical Values:** [`CONSTITUTION.md`](./CONSTITUTION.md)  
 **Working Architecture Baseline:** [`ARCHITECTURE.md`](./ARCHITECTURE.md)  

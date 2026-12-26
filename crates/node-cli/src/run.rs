@@ -162,6 +162,10 @@ impl Parts {
         let mut mempool = Mempool::new(store.tip());
         let path = dir.join("waiting");
         mempool.keep_in(&path).map_err(at(path.display()))?;
+        // Otherwise they would wait for the next block or call before peers can hear of them.
+        mempool
+            .follow(&store, now.unix)
+            .map_err(at(dir.display()))?;
         let tip = headers.tree().header(&store.tip());
         let is_recent = tip.is_some_and(|tip| now.unix < tip.timestamp.get() + RECENT)
             && dir.join(SYNCED_FILE).exists();
