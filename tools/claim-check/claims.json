@@ -453,7 +453,7 @@
       },
       {
         "path": "verification/rules-aeneas/README.md",
-        "text": "`BlockHeader::read` in `codec.rs` | `headerCodec` in `CodecSpec.lean`: accepts the same bytes, reads the same fields, leaves the same bytes unread"
+        "text": "`Wire::read` for `BlockHeader` in `codec.rs` | `headerCodec` in `CodecSpec.lean`: accepts the same bytes, reads the same fields, leaves the same bytes unread"
       },
       {
         "path": "verification/rules-aeneas/README.md",
@@ -464,41 +464,27 @@
         "text": "`expand` and `compress` in `asert.rs`, which the header reader uses | `expand`, `canonicalNBits` and `compress` in `CodecSpec.lean`"
       },
       {
-        "path": "verification/emission-aeneas/README.md",
-        "text": "`EmissionAeneas/Equivalence.lean` then proves that for every `u64` height the translated `scheduled_supply_after` and `subsidy_at_height`:"
-      },
-      {
-        "path": "verification/emission-aeneas/README.md",
-        "text": "return a value, so they never overflow, underflow or divide by zero, and"
-      },
-      {
-        "path": "verification/emission-aeneas/README.md",
-        "text": "return the value that `EmissionSpec.lean` defines."
+        "path": "verification/rules-aeneas/README.md",
+        "text": "`scheduled_supply_after` and `subsidy_at_height` in `emission.rs` | `scheduledSupplyAfter` and `subsidyAtHeight` in `EmissionSpec.lean`, for every `u64` height"
       }
     ],
     "caution": "This covers only the functions named below, not the whole node.",
     "run": [
       "bash verification/rules-aeneas/install.sh /tmp/rules-tools  # downloads about 5 GB",
-      "PATH=/tmp/rules-tools/bin:$PATH bash verification/rules-aeneas/check.sh",
-      "bash verification/emission-aeneas/install.sh /tmp/emission-tools  # downloads about 5 GB",
-      "PATH=/tmp/emission-tools/bin:$PATH bash verification/emission-aeneas/check.sh"
+      "PATH=/tmp/rules-tools/bin:$PATH bash verification/rules-aeneas/check.sh"
     ],
     "limits": [
       {
         "path": "verification/rules-aeneas/README.md",
-        "text": "**No CI job runs this yet**, so `Generated.lean` can fall behind the Rust."
+        "text": "`merkle_root_matches` assumes that the hash and the leaf encoding always return, and give the same answer for the same input"
+      },
+      {
+        "path": "verification/rules-aeneas/README.md",
+        "text": "The proofs trust Charon, Aeneas, the compilers, and Aeneas's Lean models of the standard library"
       },
       {
         "path": "verification/rules-aeneas/README.md",
         "text": "It does not admit this code to consensus use (`ARCHITECTURE.md` §8(a))."
-      },
-      {
-        "path": "verification/rules-aeneas/README.md",
-        "text": "The statements are not under the G1 lock."
-      },
-      {
-        "path": "verification/emission-aeneas/README.md",
-        "text": "The theorem's statement and `Axioms.lean` are not under the G1 lock."
       }
     ]
   },

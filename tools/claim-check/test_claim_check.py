@@ -109,7 +109,7 @@ class Answers(unittest.TestCase):
         # crypto-diff never calls the code that sets the signed message and the empty context.
         self.assertIn("cargo test --locked -p node --test spending", self.checker.check("signatures")["check"])
         code = cc.render(self.checker.check("rust-code-proof"))
-        for part in ("not the whole node", "No CI job runs this yet", "BlockHeader::read"):
+        for part in ("not the whole node", "to consensus use", "trust Charon, Aeneas", "`BlockHeader`"):
             self.assertIn(part, code)
 
     def test_showing_a_sentence_again_is_not_called_a_check(self):
@@ -194,7 +194,7 @@ class ChangedSources(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
         for path in ("CONSTITUTION.md", "ARCHITECTURE.md", "README.md", "docs", "rfcs/specs",
-                     "verification/rules-aeneas/README.md", "verification/emission-aeneas/README.md"):
+                     "verification/rules-aeneas/README.md"):
             (self.root / path).parent.mkdir(parents=True, exist_ok=True)
             (shutil.copytree if (ROOT / path).is_dir() else shutil.copy)(ROOT / path, self.root / path)
         for test in {t for topic in TOPICS for t in topic.get("tests", [])}:

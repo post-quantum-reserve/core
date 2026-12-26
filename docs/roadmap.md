@@ -120,8 +120,6 @@ After Mainnet there is no later ([`ARCHITECTURE.md`](../ARCHITECTURE.md) §1), s
 
 ### Proofs of the Rust rule code
 
-*This section is from 2026-12-24 and is updated with #600 and the PR after it. Merged since then: #541 (step 1), #642 (more Kani checks for steps 3 and 4) and #639 (the node methods of step 6 are written; their proofs are missing).*
-
 The maintainer made this a launch requirement on 2026-12-24. It replaces the 2026-12-23 plan on #528, which stopped translating Rust to Lean after `emission.rs` and accepted random comparison where a proof was hard. It adds work before launch. The trial in step 2 puts the rest at 8 to 11 pull requests ([estimate](../verification/rules-aeneas/README.md#what-the-rest-will-cost)).
 
 Translation alone proves nothing. The axiom counts below are standard-library functions that the translator has no model for; each must go, usually by a small change to the Rust. They come from trial runs with the tool versions in [`install.sh`](../verification/rules-aeneas/install.sh), the latest on 2026-12-24, with each rule function named as the start. Naming a whole file also brings in its derived `Hash`, which adds 2.
