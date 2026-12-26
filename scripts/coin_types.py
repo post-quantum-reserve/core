@@ -13,7 +13,6 @@ Signature checks are abstract: a "signature" here is only its 7,856 bytes, and
 from __future__ import annotations
 
 import hashlib
-import math
 from typing import NamedTuple
 
 SIG = 7856
@@ -342,66 +341,6 @@ def spendables_with_open_inputs() -> int:
     return min(room // SPENDABLE, 4 * 1024)
 
 
-ATTACK_WORK = 4_320  # RFC §6.2: 3 times the usual hashrate for two days, in normal blocks
-FUNDING_DEPTH = ATTACK_WORK  # rule 3: work on top of the funding
-REFUND_BLOCKS = 6_000  # rule 4: blocks left when the secret is first shown, at usual difficulty
-SLOW = 0.4  # lowest row of rule 4, and the hashrate that the other chain's lock allows for
-SLOW_SWAP = 0.7  # a swap can still finish if hashrate falls to this share of normal
-SWAP_BLOCKS = 15_000  # rule 4: from the funding to `refund_height`
-
-
-def private_blocks(work: float, difficulty: float = 1, hashrate: float = 1) -> int:
-    """The most blocks an attacker gets on a private branch from `work` normal
-    blocks of work, if the branch must still win (smooth ASERT, two-day half-life).
-
-    They may stop mining and hold the branch until the public chain has done the
-    same work, `work / 1,440 / hashrate` half-lives after the fork. Every block
-    carries the publication time, so the branch starts at `difficulty` times
-    2^-(that number). `difficulty` at the fork and the public `hashrate` after it are
-    shares of the usual ones."""
-    w = work / 1440
-    return round(1440 * math.log2(1 + math.log(2) * w * 2 ** (w / hashrate) / difficulty))
-
-
-def refund_limit(difficulty: float, hashrate: float) -> float:
-    """Rule 4: blocks that must be left when the secret is first shown at these shares
-    of the usual difficulty and, over the last day, the usual hashrate. The lower one
-    counts, because difficulty needs days to follow a fall in hashrate. It is rounded
-    down to one of the rows 100 %, 90 %, ... 40 %. Below 40 % the answer is never."""
-    share = math.floor(min(difficulty, hashrate, 1) * 10 + 1e-9) / 10
-    if share < SLOW:
-        return math.inf
-    return math.ceil(private_blocks(ATTACK_WORK, share, share) / 100) * 100
-
-
-def blocks_in_days(days: float, speed: float) -> float:
-    """Blocks mined after hashrate changes to `speed` times normal (smooth ASERT)."""
-    t = 720 * days
-    return t + 1440 * math.log2(speed + (1 - speed) * 2 ** (-t / 1440))
-
-
-def days_for_work(work: float, speed: float) -> float:
-    """Wall time for `work` normal blocks of work. Unlike the time for a number of
-    blocks, it does not depend on difficulty."""
-    return work / speed / 720
-
-
-def days_for_blocks(blocks: int, speed: float) -> float:
-    """The inverse of `blocks_in_days`."""
-    lo, hi = 0.0, 1e5
-    for _ in range(200):
-        t = (lo + hi) / 2
-        lo, hi = (t, hi) if blocks_in_days(t, speed) < blocks else (lo, t)
-    return lo
-
-
-def other_lock_days(speed: float) -> float:
-    """From our funding until a refund at `refund_height` is buried like the funding.
-    Until then a private branch can replace the refund by a claim, so the maker of the
-    secret must not get the other coin back earlier (RFC §6.2)."""
-    return days_for_blocks(SWAP_BLOCKS, speed) + days_for_work(FUNDING_DEPTH, speed)
-
-
 # --- wallet rules, not consensus ---------------------------------------------
 
 
@@ -457,9 +396,6 @@ def quotes() -> list[str]:
     preimage = 2 + 32 + 2 + 33 * MAX_KEYS + 6 * MAX_BRANCHES
     swap_params = len(EX_SWAP.params())
     checks = max_signatures_per_block()
-    slow_days = days_for_work(FUNDING_DEPTH, SLOW)
-    late = 2 ** (blocks_in_days(2, 0.45) / 1440 - 1)  # difficulty two days after a fall to 45 %
-    settled_blocks = -(-FUNDING_DEPTH // SLOW_SWAP)  # each holds SLOW_SWAP of the usual work
     return [
         f"| `key_count` = `n` | 1 | `1..={MAX_KEYS}` |",
         f"| `branch_count` = `m` | 1 | `1..={MAX_BRANCHES}` |",
@@ -488,39 +424,6 @@ def quotes() -> list[str]:
         f"`locking_digest = {EX_SWAP.digest().hex()}`",
         f"`salt = {wallet_salt(EX_SALT_SECRET, 1, 0, 7).hex()}`",
         f"`policy_code = {policy_code(EX_SALT_SECRET, 1, EX_CUSTODY).hex()}`",
-        f"under the work of at least **{n(FUNDING_DEPTH)} normal blocks**",
-        f"At least **{n(REFUND_BLOCKS)} blocks** are left before `refund_height`",
-        *(
-            f"| {share} % | {n(private_blocks(ATTACK_WORK, share / 100, share / 100))} "
-            f"| {n(refund_limit(share / 100, share / 100))} |"
-            for share in (100, 90, 80, 70, 60, 50, 40)
-        ),
-        f"Two days after a fall to 45 %, difficulty is still at about {late * 100:.0f} %. That row "
-        f"asks for {n(refund_limit(late, 1))} blocks, but a branch can reach about "
-        f"{round(private_blocks(ATTACK_WORK, late, 0.45), -2):,}",
-        f"falls to {SLOW * 100:.0f} % just after the secret is shown, "
-        f"such a branch can reach about "
-        f"{round(private_blocks(ATTACK_WORK, 1, SLOW), -2):,} blocks",
-        f"3 times the hashrate for two days is the work of {n(3 * 1440)} normal blocks",
-        *(
-            f"| {speed} times, two days | {n(speed * 1440)} | {n(private_blocks(speed * 1440))} |"
-            for speed in (1, 2, 3, 10)
-        ),
-        f"The limit is rounded up to {n(REFUND_BLOCKS)}",
-        f"limits** of {n(FUNDING_DEPTH)} blocks of work on the funding, "
-        f"{n(REFUND_BLOCKS)} blocks before the refund and {n(SWAP_BLOCKS)} blocks in all",
-        f"At least **{n(SWAP_BLOCKS)} blocks** lie between the funding and `refund_height`",
-        f"At {SLOW_SWAP * 100:.0f} % of the usual hashrate and difficulty, "
-        f"burying the funding takes "
-        f"{n(int(settled_blocks))} blocks",
-        f"With the {n(refund_limit(SLOW_SWAP, SLOW_SWAP))} blocks of rule 4 that makes "
-        f"{n(int(settled_blocks) + refund_limit(SLOW_SWAP, SLOW_SWAP))}, rounded up to {n(SWAP_BLOCKS)}",
-        f"At the normal rate, {n(SWAP_BLOCKS)} blocks take about "
-        f"{days_for_blocks(SWAP_BLOCKS, 1):.0f} days. At {SLOW * 100:.0f} % they take "
-        f"about {days_for_blocks(SWAP_BLOCKS, SLOW):.1f} days",
-        f"Burying the refund takes {days_for_work(FUNDING_DEPTH, 1):.0f} more days, "
-        f"or {slow_days:.0f} at {SLOW * 100:.0f} %. That makes about {other_lock_days(1):.0f} days, "
-        f"or about {other_lock_days(SLOW):.1f} at {SLOW * 100:.0f} %",
         f"`params` is {32 + 33 + 8} bytes",
         f"sweep_height(8)`, which is {UNFOLD_WITNESS} bytes",
         f"The digest of the empty list is `{outputs_digest([]).hex()}`",

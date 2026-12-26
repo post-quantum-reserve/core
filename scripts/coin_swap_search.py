@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exhaustive search of a small swap model, for rule 6 of RFC 003-coin-types §6.2.
+"""Exhaustive search of a small swap model, for rule 3 of RFC 003-coin-types §6.2.
 
     python3 scripts/coin_swap_search.py
 
@@ -11,7 +11,7 @@ claimed by R with the secret or taken back late by C.
 The honest side follows the wallet rules and misses no deadline. The other side
 does whatever both chains allow. A loss is an end in which it holds both coins.
 Heights are abstract. Reorganizations, blocked claims and fees are not modelled:
-rules 3 and 4 of §6.2 are about those.
+the timing of a swap (#715) is about those.
 """
 
 from __future__ import annotations
@@ -49,7 +49,7 @@ def _sign_when_safe(who: str, maker: str, s: State) -> bool:
 
 
 FIRST_DRAFT = Rule("FIRST_DRAFT", _sign_until_known, True)
-JOINT_RULE = Rule("JOINT_RULE", _sign_when_safe, False)  # RFC §6.2 rule 6
+JOINT_RULE = Rule("JOINT_RULE", _sign_when_safe, False)  # RFC §6.2 rule 3
 
 
 def find_loss(honest: str, maker: str, rule: Rule) -> list[str] | None:

@@ -36,7 +36,7 @@ One signature for several coins of the same key (`#63`) is not part of this RFC.
 | Branches as "any `k` of these keys, after this wait", at most 16 of them, over at most 8 keys. Signing devices, not nodes, refuse useless branches | Decided, 2026-12-24 |
 | A joint path in the swap, with the claim key different from the refund key | Decided, 2026-12-24. It may be dropped if it delays this RFC. It does not |
 | Payout list `0x04`: specify now, try on the testnet, decide later | Decided, 2026-12-24 |
-| Wallets refuse swaps with a short refund time | [Decided](https://github.com/post-quantum-reserve/core/issues/105#issuecomment-7999432108), 2026-12-23. The numbers in §6.2 are proposed |
+| Wallets refuse swaps with a short refund time | [Decided](https://github.com/post-quantum-reserve/core/issues/105#issuecomment-7999432108), 2026-12-23. The shortest time, which that decision asked this RFC to settle, moved to [#715](https://github.com/continuon-org/core/issues/715) |
 | A 32-byte salt in every `0x01` address (§4.4) | Decided, 2026-12-25, after a [second opinion](https://github.com/post-quantum-reserve/core/issues/629). The derivation is proposed |
 | Byte layouts, branch order, error cases | Proposed |
 
@@ -134,7 +134,7 @@ The keys are **not** sorted. Position gives each key its role.
 - The claim path never expires. From `refund_height` on, claim and refund are both possible and the first one mined wins.
 - `refund_height` is a height, not a wait. A wait would start when the funding confirms, so a late confirmation could push the refund past the other chain's deadline.
 - The two keys must differ. Otherwise the holder of that one key could use the joint path without the secret and without waiting.
-- The joint path can end a failed swap before `refund_height`. It is safe only in the order that §6.2 rule 6 gives. If the refund side made the secret, the claim side must first have its own coin on the other chain back.
+- The joint path can end a failed swap before `refund_height`. It is safe only in the order that §6.2 rule 3 gives. If the refund side made the secret, the claim side must first have its own coin on the other chain back.
 
 ### 4.4 The salt in `0x01`
 
@@ -255,57 +255,26 @@ The digests are computed. The keys are filler bytes, not real public keys.
 
 ### 6.2 Swaps
 
+> **Wallets must not offer swaps with real value yet.** How long each side must wait is not settled. [#715](https://github.com/continuon-org/core/issues/715) does that, and it is due before the public testnet. The layouts and spending rules of `0x03` do not depend on the answer, because the wallets choose `refund_height` and nodes accept any.
+
 1. **Use a new secret and new keys for every swap.**
 2. **Check the secret's length on the Bitcoin side** with `OP_SIZE 32 OP_EQUALVERIFY`. Otherwise a 33-byte secret could claim the bitcoins while our side rejects it, and one party could take both.
-3. **Wait until the funding is buried.** Whoever funds second first waits until the other funding is buried. Whoever made the secret waits until the second funding is buried before showing it. On our chain, "buried" means under the work of at least **4,320 normal blocks**, about six days. A normal block is one at the difficulty that fits the usual hashrate. A wallet may accept less only if it names the weaker assumption, such as "nobody will rent more hashrate than the network has for one hour to take this amount".
-4. **Require a long refund time.** At least **6,000 blocks** are left before `refund_height` when the secret is first shown. If difficulty at that moment or the hashrate of the last day is below its usual level, more are needed, as the table below shows. If too few are left, do not show it. At least **15,000 blocks** lie between the funding and `refund_height`, so that both waits still fit when hashrate falls to 70 %. The lock on the other chain ends only when a refund at `refund_height` is buried as in rule 3.
-5. **Claim as soon as rules 3 and 4 allow it,** and treat `refund_height` as a hard stop.
-6. **A joint signature counts as used once you hand it over.** Nothing on the chain shows that the other side holds it.
+3. **A joint signature counts as used once you hand it over.** Nothing on the chain shows that the other side holds it.
    - Give up the claim only if you made the secret, nobody else knows it and you will never show it, or after your own coin on the other chain is back and buried.
    - Give up the refund only after the other coin is yours and buried.
-7. **Save several signed refunds with rising fees** before funding. The signature fixes the fee, so a single refund could get stuck.
-8. **Show the terms on the signing device:** both roles, the amount and `refund_height`. The device recomputes the digest from the terms.
-9. **Do not use swaps for savings** (§8.2).
-10. **No swap in which our coin has the longer lock** until hashrate is steady. A large jump in hashrate makes our blocks arrive too fast, and the longer lock runs out early.
+4. **Save several signed refunds with rising fees** before funding. The signature fixes the fee, so a single refund could get stuck.
+5. **Show the terms on the signing device:** both roles, the amount and `refund_height`. The device recomputes the digest from the terms.
+6. **Do not use swaps for savings** (§8.2).
 
-**Where 4,320 and 6,000 come from.** Someone with most of the hashrate has two attacks. Cost gives no safe number against either, since the attacker also earns the block rewards. So both rules rest on time. The longest documented case we use is Ethereum Classic on 29 August 2020: a reorganization of over 7,000 blocks, [about two days of mining](https://www.theblock.co/linked/76431/). The proposal is to withstand 3 times the hashrate that the difficulty was set for, during two days. 3 times the hashrate for two days is the work of 4,320 normal blocks. Both limits follow from that one amount of work.
+**Why timing matters.** Someone who can outmine the public chain for a while can mine a private branch, hold it back and publish it later. Cost gives no safe number against this, since the attacker also earns the block rewards. The other side can lose both coins in three ways:
 
-*Removing the funding (rule 3).* The funder mines a private branch that starts before the funding and spends the same money elsewhere. They publish it once the secret is shown. The claim is then worthless, and the secret still opens the other coin. This needs a majority only for as long as it takes to outwork the blocks on top of the funding. With 3 times the hashrate and a funding 30 blocks deep, that is about 20 minutes. So the funding needs all 4,320 blocks of work on top.
+- *Removing the funding.* The branch starts before the funding and spends the same money elsewhere. It is published once the secret is shown. The claim is then worthless, and the secret still opens the other coin.
+- *Blocking the claim.* The branch leaves the claim out until the refund opens. The attacker takes the refund here and uses the secret on the other chain. More confirmations of the funding do not help, because the refund height is fixed.
+- *Replacing the refund by a late claim.* A claim never expires. The side that made the secret takes back its coin on the other chain when the lock there ends. It then publishes a branch in which its claim replaces the refund.
 
-*Blocking the claim (rule 4).* The attacker keeps the claim out of the chain until the refund opens. They then take the refund here and use the secret on the other chain. More confirmations of the funding do not help against this one, because the refund height is fixed. The attacker mines a private branch without the claim. They can stop mining, hold the finished branch and publish it later. It still wins as long as it holds more work than the public chain. They can also give almost every block a time within minutes of publication, because wave 2 §3.2 lets up to six blocks share one second. The later that time, the lower the difficulty, and the more blocks the same work gives. The worst case is a branch published just before the public chain has caught up. With `w` = work / 1,440, it has about `1,440 × log₂(1 + ln 2 × w × 2^w)` blocks:
+So the funding must be buried before the secret is shown, enough time must be left before the refund, and the lock on the other chain must last until the refund is buried. How much is enough depends on hashrate, difficulty and luck. Earlier drafts of this RFC gave numbers, and reviews found states of the chain in which each version fails. The issue lists them.
 
-| Attacker's hashrate | Work in normal blocks | Most blocks on the branch |
-| --- | --- | --- |
-| 1 times, two days | 1,440 | 1,807 |
-| 2 times, two days | 2,880 | 3,903 |
-| 3 times, two days | 4,320 | 5,962 |
-| 10 times, two days | 14,400 | 18,422 |
-
-The limit is rounded up to 6,000. At the normal rate that takes a little over eight days.
-
-*When difficulty has fallen.* The same work then gives more blocks, and the slower public chain takes longer to catch up. When a wallet is about to show the secret, it looks up the difficulty and measures the hashrate of the last day: the work of the blocks mined in that day, divided by 720 normal blocks. It takes the lower share and rounds it down to a row. Below 40 % it does not show the secret:
-
-| Difficulty or hashrate, share of the usual | Most blocks on the branch | Blocks that must be left |
-| --- | --- | --- |
-| 100 % | 5,962 | 6,000 |
-| 90 % | 6,627 | 6,700 |
-| 80 % | 7,443 | 7,500 |
-| 70 % | 8,469 | 8,500 |
-| 60 % | 9,801 | 9,900 |
-| 50 % | 11,609 | 11,700 |
-| 40 % | 14,227 | 14,300 |
-
-Difficulty alone is not enough, because it needs days to follow a fall in hashrate. Two days after a fall to 45 %, difficulty is still at about 73 %. That row asks for 8,500 blocks, but a branch can reach about 11,800.
-
-`[estimate]`: one historical case and a smooth model of difficulty do not bound what an attacker could do. The table also assumes that hashrate has not just fallen below the chosen row, and does not do so afterwards. If it does, a held branch wins for longer. If it falls to 40 % just after the secret is shown, such a branch can reach about 12,300 blocks. The side with the refund can cause part of such a fall by switching off their own miners. An attacker with 10 times the hashrate, or one who lasts longer than two days, defeats both limits.
-
-**Where 15,000 comes from.** Rule 3 counts work and rule 4 counts blocks, so the two numbers cannot simply be added. At 70 % of the usual hashrate and difficulty, burying the funding takes 6,172 blocks. With the 8,500 blocks of rule 4 that makes 14,672, rounded up to 15,000. If hashrate falls further, the swap stops: too few blocks are left, and rule 4 forbids showing the secret. Both sides then take their coins back. A longer lock would let a swap finish at a lower hashrate, but it would also hold the coins for longer when a swap fails.
-
-**The lock on the other chain must be longer still.** If it ends before `refund_height`, the side that made the secret can take back its coin there and still claim here. A claim never expires, so they can also do this later, with a private branch that replaces the refund by their claim. It wins until the work on top of the refund exceeds theirs. So the refund must be buried like the funding before that lock ends. At the normal rate, 15,000 blocks take about 21 days. At 40 % they take about 23.5 days. Burying the refund takes 6 more days, or 15 at 40 %. That makes about 27 days, or about 38.5 at 40 %. Added to that come a Bitcoin chain that runs fast, the time until our funding is mined and the time to claim there. If our hashrate falls below 40 % for long, this margin can run out. The maker of the secret can cause part of such a fall by switching off their own miners. `[estimate]`: 40 % is an assumption.
-
-**Where rule 6 comes from.** [`scripts/coin_swap_search.py`](../../scripts/coin_swap_search.py) tries every order of moves in a small model of both chains. An earlier form of the rule only forbade joint signatures once the secret was known. It loses both coins in all four cases (each side honest, each side as maker of the secret). With the rule above, the search finds no loss. The model leaves out reorganizations, blocked claims and fees.
-
-The earlier values of 144 blocks here and 228 on Bitcoin remain useful for testnet trials, where the coins have no value.
+**Where rule 3 comes from.** [`scripts/coin_swap_search.py`](../../scripts/coin_swap_search.py) tries every order of moves in a small model of both chains. An earlier form of the rule only forbade joint signatures once the secret was known. It loses both coins in all four cases (each side honest, each side as maker of the secret). With the rule above, the search finds no loss. The model leaves out reorganizations, blocked claims and fees.
 
 ## 7. Trial Type: `0x04` Payout List
 
@@ -366,9 +335,9 @@ The digest of the empty list is `eed2545078b627e612d6f58033d7433229902a799af2ca5
 | Moving a signature to another path, coin or type | The message covers the path number and every coin's conditions | — |
 | A computer that swaps a cosigner's key | Devices compare the policy once, in full, and store it | Setup is the critical moment |
 | A computer that withholds a salt | The device derives every salt itself (§6.1) | A device that skips this rule |
-| Removing a swap's funding with majority hashrate | A deep funding (§6.2) | A stronger or longer attack than assumed |
-| Blocking a swap claim with majority hashrate | A long refund time (§6.2) | A stronger or longer attack than assumed |
-| Replacing a swap's refund by a late claim with majority hashrate | A lock on the other chain that outlasts the burial of the refund (§6.2) | A stronger or longer attack than assumed |
+| Removing a swap's funding with majority hashrate | A deep funding (§6.2) | Not settled ([#715](https://github.com/continuon-org/core/issues/715)) |
+| Blocking a swap claim with majority hashrate | A long refund time (§6.2) | Not settled ([#715](https://github.com/continuon-org/core/issues/715)) |
+| Replacing a swap's refund by a late claim with majority hashrate | A lock on the other chain that outlasts the burial of the refund (§6.2) | Not settled ([#715](https://github.com/continuon-org/core/issues/715)) |
 | A block full of costly signature checks | Weight. At most 265 checks | The `#65` benchmark is still open |
 | Larger unspent-coin set | None needed: every type is a 41-byte output with the same surcharge | — |
 
@@ -424,12 +393,12 @@ This RFC makes none of these changes. They come in one re-lock. The whole-block 
 
 ## 10. Verification Artifacts
 
-- [`scripts/coin_types.py`](../../scripts/coin_types.py) is a small reference model of the layouts and conditions, with signature checks left abstract. It computes the digests, the sizes and weights, and the limits of §6.2.
-- [`scripts/test_coin_types.py`](../../scripts/test_coin_types.py) runs in CI. It requires the table rows and sentences that hold those values to be in this text word for word. It builds the three address digests from bytes written out by hand, tests the reject cases that need no real signature, and tries every 1- and 2-branch policy over three keys. It also runs the attack of §6.2 rule 4 block by block with the exact difficulty rule, for eight publication times, the length of a swap at four hashrates, and that attack after hashrate fell to five levels at three moments before the secret is shown. Signatures in the wrong order, or moved to another branch or coin, need real signatures, so the model cannot reject them. Other numbers here, such as the branch counts in §4.2 and §5, are not checked by CI.
-- [`scripts/coin_swap_search.py`](../../scripts/coin_swap_search.py) is the search behind §6.2 rule 6. The same tests run it.
+- [`scripts/coin_types.py`](../../scripts/coin_types.py) is a small reference model of the layouts and conditions, with signature checks left abstract. It computes the digests, sizes and weights.
+- [`scripts/test_coin_types.py`](../../scripts/test_coin_types.py) runs in CI. It requires the table rows and sentences that hold those values to be in this text word for word. It builds the three address digests from bytes written out by hand, tests the reject cases that need no real signature, and tries every 1- and 2-branch policy over three keys. Signatures in the wrong order, or moved to another branch or coin, need real signatures, so the model cannot reject them. Other numbers here, such as the branch counts in §4.2 and §5, are not checked by CI.
+- [`scripts/coin_swap_search.py`](../../scripts/coin_swap_search.py) is the search behind §6.2 rule 3. The same tests run it.
 
 **These are tests, not proofs.** The draft Lean model mentioned in §5 covered an earlier form that listed exact groups of signers and had no joint path. It does not cover this version. There is no Rust code yet.
 
 ## 11. Open Question
 
-**The three swap limits** of 4,320 blocks of work on the funding, 6,000 blocks before the refund and 15,000 blocks in all (§6.2). When difficulty or hashrate is low, the second one rises. They are advice, so they can be changed at any time, also after launch.
+**How long each side of a swap must wait** ([#715](https://github.com/continuon-org/core/issues/715)). This is advice, so it can change at any time, also after launch. But it should be settled before `0x03` is admitted: if no waiting time is both safe and useful, the type is not worth a permanent rule.
