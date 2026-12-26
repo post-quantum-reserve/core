@@ -28,6 +28,7 @@ use aegis_check::signed::{Approved, SignedNonce};
 use aegis_check::state::{
     ApprovalRecord, Method, PayeeAddress, PayeeEntry, Setting, State, Status,
 };
+use aegis_check::timer::Timer;
 use aegis_check::tx::{parse_tx, Tx};
 use serde_json::{json, Map, Value};
 
@@ -861,8 +862,9 @@ pub fn ledger_encode(
     public_keys: &[Bytes],
     signed_nonces: &[SignedNonce],
     latest_seen: u64,
+    timer: Option<&Timer>,
 ) -> Vec<u8> {
-    json!({
+    let mut v = json!({
         "v": LEDGER_VERSION,
         "approvals": approvals.iter().map(|a| {
             let blocked = extras.iter().any(|x| x.txid == a.txid && x.cancel_only);
@@ -875,9 +877,51 @@ pub fn ledger_encode(
         "proven_keys": public_keys.iter().map(|s| hex(s)).collect::<Vec<_>>(),
         "signed_nonces": signed_nonces.iter().map(|n| hex(&[n.nonce, n.digest].concat())).collect::<Vec<_>>(),
         "latest_seen": latest_seen,
+    });
+    if let Some(t) = timer {
+        v["timer"] = timer_json(t);
+    }
+    v.to_string().into_bytes()
+}
+
+fn timer_json(t: &Timer) -> Value {
+    json!({
+        "count": t.count,
+        "uptime": t.uptime,
+        "payees": t.payees.iter().map(|(s, n)| json!({"script": hex(s), "at": n})).collect::<Vec<_>>(),
+        "approvals": t.approvals.iter().map(|(x, n)| json!({"txid": txid_display(x), "at": n})).collect::<Vec<_>>(),
+        "loosenings": t.loosenings.iter()
+            .map(|((due, s), n)| json!({"due": due, "setting": setting_json(s), "at": n})).collect::<Vec<_>>(),
     })
-    .to_string()
-    .into_bytes()
+}
+
+/// The phone's running timer (§3.1). A ledger written before it was kept has no
+/// such field, and every record in it waits its full length once more.
+pub fn ledger_timer(b: &[u8]) -> R<Option<Timer>> {
+    let v: Value = serde_json::from_slice(b).map_err(|e| format!("ledger: {e}"))?;
+    let Some(t) = obj(&v, "ledger")?.get("timer") else {
+        return Ok(None);
+    };
+    let t = obj(t, "timer")?;
+    let count = u64_of(t, "count")?;
+    let at = |o| match u64_of(o, "at")? {
+        n if n <= count => Ok(n),
+        _ => Err("timer: a record from after the count".to_string()),
+    };
+    let list = |k| arr_of(t, k)?.iter().map(|x| obj(x, "timer")).collect::<R<Vec<_>>>();
+    Ok(Some(Timer {
+        count,
+        uptime: u64_of(t, "uptime")?,
+        payees: list("payees")?.into_iter().map(|o| Ok((unhex(str_of(o, "script")?)?, at(o)?))).collect::<R<_>>()?,
+        approvals: list("approvals")?.into_iter().map(|o| Ok((txid_parse(str_of(o, "txid")?)?, at(o)?))).collect::<R<_>>()?,
+        loosenings: list("loosenings")?
+            .into_iter()
+            .map(|o| {
+                let s = setting_parse(o.get("setting").ok_or("timer: no setting")?)?;
+                Ok(((u64_of(o, "due")?, s), at(o)?))
+            })
+            .collect::<R<_>>()?,
+    }))
 }
 
 /// Approvals, txids of forgotten voided or mined approvals, scripts given out

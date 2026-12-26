@@ -55,7 +55,7 @@ Input payloads (`--psbt`, `--approved-psbt`, `--signed`, or `-` for `stdin`) acc
 
 **State file.** `confirm`, `release`, `cancel`, `sync-chain --state`, `sync-spends`, `add-payee`, `add-payee-address`, `remove-payee`, `set-rule`, and `show-state` hold an exclusive lock on `<state>.lock`, and each mutating commit writes a new temp file (`0o600` on Unix), syncs it, renames it over the state file and syncs the directory before returning. The file keeps `given_out`, the receive scripts the phone has given out (§4.4), but no CLI command gives one out.
 
-**Trust boundary.** The CLI trusts its context file, state file, chain cache, and `--now`: it is a reference driver and test harness for `aegis-check`, not the phone's security boundary.
+**Trust boundary.** The CLI trusts its context file, state file, chain cache, and `--now`: it is a reference driver and test harness for `aegis-check`, not the phone's security boundary. It also keeps no running timer as the app does (§3.1): only `--now` and the chain's median time past end a wait.
 
 ## Context JSON Schema
 

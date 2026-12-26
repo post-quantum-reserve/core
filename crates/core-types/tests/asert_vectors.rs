@@ -1,9 +1,10 @@
 //! Rust↔Lean differential vector replay for parent-anchored ASERT-2d and compact `n_bits`
 //! (`#86` section 3, `vectors/asert_vectors.json` emitted from `AsertSpec.lean`).
 //!
-//! Replays the `asert`, `nbits` and `compress` tables and asserts exact row counts (`560`, `22`,
-//! `22`). The `asert` rows whose anchor has an exact `n_bits` also go through
-//! `core_types::block::expected_n_bits`. The `timestamps` table belongs to a separate task and is intentionally not replayed here.
+//! Replays the `asert`, `nbits`, `compress` and `header_nbits` tables and asserts exact row counts
+//! (`564`, `24`, `22`, `13`). The `asert` rows whose anchor has an exact `n_bits` also go through
+//! `core_types::block::expected_n_bits`, as do the `header_nbits` rows. The `timestamps`,
+//! `histories` and `templates` tables are replayed by `timestamp_vectors.rs`.
 
 use core_types::asert::{asert_next_target, compress, expand};
 use core_types::block::expected_n_bits;
@@ -225,7 +226,7 @@ fn lean_asert_and_nbits_vectors_match_rust() {
     assert_eq!(doc.get("schema").as_str(), "asert_vectors/v1");
 
     let asert_rows = doc.get("asert").as_arr();
-    assert_eq!(asert_rows.len(), 560, "expected exactly 560 asert rows");
+    assert_eq!(asert_rows.len(), 564, "expected exactly 564 asert rows");
     let mut genesis_rows = 0;
     for (idx, row) in asert_rows.iter().enumerate() {
         let anchor = parse_u256_hex(row.get("anchor").as_str());
@@ -248,10 +249,10 @@ fn lean_asert_and_nbits_vectors_match_rust() {
             genesis_rows += 1;
         }
     }
-    assert_eq!(genesis_rows, 468, "rows whose anchor a genesis can have");
+    assert_eq!(genesis_rows, 472, "rows whose anchor a genesis can have");
 
     let nbits_rows = doc.get("nbits").as_arr();
-    assert_eq!(nbits_rows.len(), 22, "expected exactly 22 nbits rows");
+    assert_eq!(nbits_rows.len(), 24, "expected exactly 24 nbits rows");
     for (idx, row) in nbits_rows.iter().enumerate() {
         let n_bits = row.get("n_bits").as_u32();
         let canonical = row.get("canonical").as_bool();
@@ -286,6 +287,22 @@ fn lean_asert_and_nbits_vectors_match_rust() {
             expand(actual_nbits),
             Some(expected_expand),
             "compress->expand row {idx} mismatch for n_bits {actual_nbits:#010x}"
+        );
+    }
+
+    let header_rows = doc.get("header_nbits").as_arr();
+    assert_eq!(header_rows.len(), 13, "expected exactly 13 header rows");
+    for (idx, row) in header_rows.iter().enumerate() {
+        let required = expected_n_bits(
+            row.get("genesis_n_bits").as_u32(),
+            row.get("genesis_timestamp").as_u64(),
+            row.get("parent_timestamp").as_u64(),
+            row.get("height").as_u64(),
+        );
+        assert_eq!(
+            required == Some(row.get("n_bits").as_u32()),
+            row.get("valid").as_bool(),
+            "header_nbits row {idx} mismatch: {row:?}"
         );
     }
 }

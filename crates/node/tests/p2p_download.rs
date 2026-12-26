@@ -195,7 +195,9 @@ impl Node {
         self.most_waiting = self.most_waiting.max(waiting);
         // One more for the stall rule.
         assert!(self.blocks.asked() <= MAX_ASKED + 1, "G6");
-        assert!(waiting <= 1_023, "G28: {waiting}");
+        // One more while the store checks it.
+        let most = 1_023 + usize::from(self.busy_store);
+        assert!(waiting <= most, "G28: {waiting}");
     }
 
     /// What a store does: it follows the chain with the most work, whose blocks it has.
@@ -332,14 +334,55 @@ fn blocks_are_requested_in_order_from_all_peers() {
     // G6 is full. Another peer gets nothing.
     node.full(11, 0);
     assert_eq!(node.asked(), []);
-    // Each block that arrives makes room for the next one, also if its parent is missing.
+    // Eight blocks that arrive make room for the next eight, also if their parent is missing.
     let (first, second) = (asked[0].0, asked[1].0);
-    node.deliver(PeerId(second), chain.ids[17]);
-    assert_eq!(node.asked(), [(second, vec![chain.ids[161]])]);
-    assert_eq!((node.height(), node.blocks.waiting()), (0, 1));
+    (17..=23).for_each(|h| node.deliver(PeerId(second), chain.ids[h]));
+    assert_eq!(node.asked(), []);
+    node.deliver(PeerId(second), chain.ids[24]);
+    assert_eq!(node.asked(), [(second, chain.ids[161..=168].to_vec())]);
+    assert_eq!((node.height(), node.blocks.waiting()), (0, 8));
     (1..=16).for_each(|h| node.deliver(PeerId(first), chain.ids[h]));
-    assert_eq!((node.height(), node.blocks.waiting()), (17, 0));
+    assert_eq!((node.height(), node.blocks.waiting()), (24, 0));
     assert!(node.bodies.is_empty());
+}
+
+/// The peer counts each request as a frame that it did not ask for, and reads only 50 a second after
+/// the first 1,000 (C7). So a request must name several blocks, also when the store is the slow part
+/// and each block that it has checked moves the window by one.
+#[test]
+fn requests_name_several_blocks() {
+    let chain = chain(3_000);
+    let mut node = Node::new(vec![chain.clone()]);
+    node.busy_store = true;
+    node.full(1, 0);
+    let mut requests = Vec::new();
+    let mut take = |node: &mut Node| {
+        let asked = node.asked();
+        requests.extend(asked.iter().map(|(_, ids)| ids.len()));
+        let ids = asked.into_iter().flat_map(|(_, ids)| ids);
+        ids.collect::<VecDeque<_>>()
+    };
+    let mut todo = take(&mut node);
+    while node.height() < 3_000 {
+        // All that the peer was asked for arrives before the store has checked the next block.
+        while let Some(id) = todo.pop_front() {
+            node.deliver(PeerId(1), id);
+            todo.extend(take(&mut node));
+        }
+        let at = node.acts.iter().position(|a| matches!(a, Action::Add(..)));
+        let Action::Add(id, _) = node.acts.swap_remove(at.expect("a block to check")) else {
+            panic!()
+        };
+        let outcome = node.add(id);
+        let now = node.now();
+        node.blocks
+            .added(&mut node.headers, id, Some(outcome), false, now);
+        node.go_on();
+        todo.extend(take(&mut node));
+    }
+    assert_eq!(requests.iter().sum::<usize>(), 3_000);
+    // All but the last one name at least 8: 3,000 / 8 = 375.
+    assert!(requests.len() <= 375, "{}", requests.len());
 }
 
 #[test]
@@ -948,6 +991,32 @@ fn a_failing_disk() {
     node.busy_store = false;
     node.deliver(PeerId(1), chain.ids[1]);
     assert_eq!(node.height(), 3);
+}
+
+/// A miner sends this node a block while a peer sends the same one. The store may be about to read
+/// the peer's one, which therefore stays. A missing file would count as a failure of the disk.
+#[test]
+fn the_same_block_from_a_miner() {
+    let (mut node, chain) = two_peers();
+    node.busy_store = true;
+    node.deliver(PeerId(1), chain.ids[1]);
+    let Some(Action::Add(id, body)) = node.acts.pop() else {
+        panic!()
+    };
+    let active = |tip| Outcome {
+        added: Added::Active,
+        tip,
+        invalid: None,
+    };
+    let now = node.now();
+    node.blocks.stored(&mut node.headers, id, active(id), now);
+    node.go_on();
+    assert_eq!(node.height(), 1);
+    assert!(node.bodies.contains(&u64::from(body.length)));
+    node.blocks
+        .added(&mut node.headers, id, Some(active(id)), false, now);
+    node.go_on();
+    assert!(node.bodies.is_empty());
 }
 
 /// The store has lost a block of a side branch that it had before.

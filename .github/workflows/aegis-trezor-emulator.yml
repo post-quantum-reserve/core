@@ -13,6 +13,9 @@ on:
       - 'crates/aegis-check/**'
       - 'Cargo.lock'
       - 'Cargo.toml'
+      - '.cargo'
+      - '.cargo/**'
+      - '**/.gitattributes'
       - '.github/workflows/aegis-trezor-emulator.yml'
       - '.github/workflows/aegis-inputs.yml'
   workflow_dispatch:

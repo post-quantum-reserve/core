@@ -28,12 +28,11 @@ An entry is a debt, not an excuse: add one only for a break that is reported in 
 
 ## What it does not cover
 
-- The screens, notifications, reminders and reports. For promise 6 it compares only the summary's data, before a screen draws it.
+- The screens, notifications, reminders, alarms and reports. The machine makes the hourly save itself, in some histories and not in others. For promise 6 it compares only the summary's data, before a screen draws it.
 - `MainActivity.kt`. The machine repeats the order of its calls (sync, check, unlock, act) by hand.
 - Taproot accounts: the account here is a P2WPKH one, on regtest.
 - The Trezor path, promise 11, a real phone, a real Keystore and the fingerprint prompt.
 - Moving coins, payment requests, reorganisations of the chain, files of an older app version and server data padded to the size limit (#695).
 - The check that the newest block is recent. It is off on regtest.
-- A Keystore that fails to read in random histories. `KEYLOST` in `Breaks.kt` has it. One such failure can also freeze the app until its owner recovers it.
 - Blocks from the future in random histories. They need real proof of work outside regtest. `Breaks.kt` has them.
 - A history that keeps every promise proves nothing about the others.

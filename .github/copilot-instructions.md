@@ -1,4 +1,4 @@
-# GitHub Copilot Instructions — `post-quantum-reserve/core`
+# GitHub Copilot Instructions — `continuon-org/core`
 
 Before answering architecture questions, reviewing pull requests, or writing code in this repository, read these canonical files in full:
 

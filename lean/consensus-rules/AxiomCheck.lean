@@ -5,6 +5,7 @@ import ConsensusRules
 #print axioms ConsensusRules.compress_canonical
 #print axioms ConsensusRules.compress_monotone
 #print axioms ConsensusRules.expected_nbits_canonical
+#print axioms ConsensusRules.nbits_valid
 #print axioms ConsensusRules.asert_range
 #print axioms ConsensusRules.asert_schedule_fixed_point
 #print axioms ConsensusRules.asert_half_life
@@ -13,12 +14,18 @@ import ConsensusRules
 #print axioms ConsensusRules.timestamps_monotone
 #print axioms ConsensusRules.template_timestamp_valid
 #print axioms ConsensusRules.no_seven_equal_timestamps
+#print axioms ConsensusRules.timestamps_iff
+#print axioms ConsensusRules.template_timestamp_least
+#print axioms ConsensusRules.no_genesis_ceiling_fails_timestamps_iff
+#print axioms ConsensusRules.no_clock_fails_template_least
+#print axioms ConsensusRules.template_least_needs_clock
 -- A wrong candidate fails each locked statement (required by Axioms.lean, L-261216-qzii)
 #print axioms ConsensusRules.any_u32_fails_expand_range
 #print axioms ConsensusRules.any_u32_fails_injective
 #print axioms ConsensusRules.constant_fails_compress_canonical
 #print axioms ConsensusRules.low_bytes_fail_compress_monotone
 #print axioms ConsensusRules.unclamped_fails_expected_nbits
+#print axioms ConsensusRules.any_canonical_fails_nbits_valid
 #print axioms ConsensusRules.unclamped_fails_range
 #print axioms ConsensusRules.no_height_fails_fixed_point
 #print axioms ConsensusRules.unclamped_fails_half_life
