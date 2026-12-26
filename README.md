@@ -10,6 +10,8 @@
 > [!NOTE]
 > **Pre-launch. No coin exists yet.** There is no token, sale, airdrop or presale, and there never will be one. PQR will only come into existence by mining after Mainnet launches. The design is still open and changes through public [RFCs](./rfcs/README.md). Anyone offering PQR today is not us.
 
+**No one starts with any coins, including us.** Every PQR will be mined in public, at about 8 PQR a block to begin with and less as the years pass. At launch the rules are finished, with nobody able to change them. What people and AI agents can do with that money is just beginning: the [research horizon](./docs/roadmap.md#7-research-horizon-12-to-24-months) lists what we want to help invent.
+
 ## What It Is
 
 Post-Quantum Reserve (PQR) is designed for long-term saving. The design uses hash-based signatures (NIST FIPS 205 SLH-DSA) and freezes the base layer after launch, with no admin keys, on-chain governance or smart contracts.
@@ -37,6 +39,7 @@ Post-Quantum Reserve (PQR) is designed for long-term saving. The design uses has
 1. **Quantum computers threaten today's savings coins.** Bitcoin and most other coins secure ownership with elliptic-curve signatures, which a large quantum computer could break. Moving existing coins to safe signatures needs coordinated upgrades that may take years. PQR uses hash-based signatures from block 1, so there is nothing to migrate.
 2. **AI changes who can attack and who can review.** AI speeds up both finding weaknesses and writing code faster than people can check it. PQR answers by keeping the base layer small, proving its rules mechanically, and freezing it after launch so that nobody, human or AI, can capture governance.
 3. **Fair from the first block.** Nobody gets coins without mining them. The schedule pays early miners less than Bitcoin did at the same age (9.1% of the 21 million maximum in year 1, versus 12.5% for Bitcoin) and leaves real issuance for people who arrive decades later.
+4. **Built for AI agents to check and use.** An agent can read the rules, run the proofs and test the code itself, instead of taking our word for it. The aim is a chain that agents choose to earn, hold and use. The plan includes [one-command mining](./docs/roadmap.md#testnet-work-list), started only with the consent of the computer's owner.
 
 ## How Decisions Are Made
 
