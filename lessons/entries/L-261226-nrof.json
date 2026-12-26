@@ -1,0 +1,13 @@
+{
+  "id": "L-261226-nrof",
+  "date": "2026-12-26",
+  "origin": "#733: scripts/check_dependency_zones.py on main accepted unsafe code in core-types behind a lone carriage return. The reviews of #600 found the same in its check of release-toolchain.env. Another form of L-261216-7tvl (#89, #193, #237).",
+  "mistake": "A check read a file with Python's read_text(), which ends a line at a lone carriage return, while the compiler or shell that uses the file does not. One line was a comment for one of them and code for the other.",
+  "rule": "No tracked text file holds a control character or space other than tab, line feed and plain space, or a character that shows nothing, and no Python file declares another encoding, so every program finds the same lines and spaces.",
+  "checks": [
+    "scripts/repo_lint.py",
+    "scripts/test_text_characters.py",
+    "scripts/test_dependency_zones.py"
+  ],
+  "coverage": "every"
+}

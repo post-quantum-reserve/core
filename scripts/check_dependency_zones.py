@@ -185,7 +185,8 @@ def read_text(root: Path, rel_path: str) -> str:
         raise FirewallError(f"missing required file {show(rel_path)}")
     if path.resolve() != path:
         raise FirewallError(f"{show(rel_path)} must not be a symlink or lie behind one")
-    return path.read_text(encoding="utf-8")
+    # From the bytes: read_text() ends a line at a lone carriage return, and Rust does not (#733).
+    return path.read_bytes().decode("utf-8")
 
 
 def load_toml(root: Path, rel_path: str) -> dict:
@@ -200,7 +201,8 @@ def forbids_unsafe_code(source: str) -> bool:
     pos = 0
     while True:
         forbid = FORBID_RE.match(source, pos)
-        if forbid and "unsafe_code" in re.split(r"[\s,]+", forbid.group(1)):
+        # Only a comma ends a name: Rust reads `clippy:: unsafe_code` as one name, of another lint.
+        if forbid and "unsafe_code" in (name.strip() for name in forbid.group(1).split(",")):
             return True
         preamble = LIB_PREAMBLE_RE.match(source, pos)
         if preamble is None:

@@ -10,8 +10,10 @@ import os
 from pathlib import Path
 import re
 import stat
+import subprocess
 import sys
 import tomllib
+import unicodedata
 
 
 CODE_ROOT = Path(__file__).resolve().parent.parent
@@ -2656,6 +2658,102 @@ def check_skills_and_bridge(files_root: Path) -> list[LintFinding]:
     return findings
 
 
+# Published by others and checked by its SHA-256, so its CRLF line ends stay.
+CRLF_FILES = frozenset({"crates/aegis-check/tests/data/bip340_test_vectors.csv"})
+# Formats that are not text. Such a file passes only if it is not valid UTF-8 either.
+BINARY_SUFFIXES = (".gif", ".ico", ".jpeg", ".jpg", ".pdf", ".png", ".webp", ".woff2")
+HIDDEN_CATEGORIES = frozenset({"Cc", "Cf", "Zl", "Zp", "Zs"})
+# Letters and marks that show nothing (Unicode's Default_Ignorable_Code_Point), and the blank U+2800.
+INVISIBLE_RE = re.compile(
+    "[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2060-\u206f\u2800\u3164\ufe00-\ufe0f\uffa0\ufff0-\ufff8"
+    "\U000e0000-\U000e0fff]"
+)
+# U+FE0F shows a symbol, or a key such as 1 in a box, as an emoji.
+EMOJI_RE = re.compile("([^\x00-\x7f\u2800])\ufe0f|[0-9#*]\ufe0f\u20e3")
+# Python reads such a file in another encoding than every check does (PEP 263).
+PYTHON_CODING_RE = re.compile(r"(?:[^\n]*\n)?[^\n]*#[^\n]*coding[:=]")
+
+
+def _tracked_files(root: Path) -> list[Path]:
+    """Every regular file that git tracks, or without a git checkout every file but build output."""
+    if os.path.lexists(root / ".git"):
+        listed = subprocess.run(["git", "-C", str(root), "ls-files", "-z"], capture_output=True, check=True).stdout
+        paths = {root / os.fsdecode(name) for name in listed.split(b"\0") if name}
+    else:
+        paths = set()
+        for folder, folders, names in os.walk(root):
+            folders[:] = [d for d in folders if d not in {".lake", "__pycache__", "node_modules", "target"}]
+            paths.update(Path(folder, name) for name in names)
+    return sorted(paths)
+
+
+def _hidden_characters(text: str) -> dict[str, int]:
+    """Where each refused character first stands in text."""
+
+    def blank_emoji(match: re.Match[str]) -> str:
+        symbol = match.group(1) is None or unicodedata.category(match.group(1)).startswith("S")
+        return "x" * len(match.group()) if symbol else match.group()
+
+    text = EMOJI_RE.sub(blank_emoji, text)
+    hidden = (c for c in set(text) if unicodedata.category(c) in HIDDEN_CATEGORIES or INVISIBLE_RE.match(c))
+    return {c: text.index(c) for c in sorted(hidden) if c != " "}
+
+
+def _is_python(rel: str, text: str) -> bool:
+    return rel.endswith((".py", ".pyi", ".pyw")) or (text.startswith("#!") and "python" in text.split("\n", 1)[0])
+
+
+def check_text_characters(files_root: Path) -> list[LintFinding]:
+    """TEXT: no character that two programs can read differently (#733).
+
+    Python ends a line at a lone carriage return and Rust, bash and Lean do not, so one line can be
+    a comment for a check and code for the program. The only control character or space allowed
+    in a text file is a tab, a line feed or a plain space. Characters that show nothing or change
+    the direction of the text are refused too, and in file names a tab and a line feed as well.
+    """
+    root = files_root.resolve()
+    try:
+        paths = _tracked_files(root)
+    except (OSError, subprocess.CalledProcessError) as exc:
+        return [LintFinding("TEXT", ".", 0, f"Cannot list the files that git tracks: {exc}")]
+    findings: list[LintFinding] = []
+    for path in paths:
+        rel = path.relative_to(root).as_posix()
+        if _hidden_characters(rel):
+            findings.append(LintFinding("TEXT", ascii(rel), 0, "The file's name contains a hidden character."))
+        if path.is_symlink():
+            continue
+        data, read_finding = _read_contained_regular_bytes(root, path, "TEXT")
+        if read_finding is not None:
+            findings.append(read_finding)
+        if data is None:
+            continue
+        try:
+            text = data.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            if not rel.endswith(BINARY_SUFFIXES):
+                findings.append(LintFinding("TEXT", rel, data.count(b"\n", 0, exc.start) + 1, "Not valid UTF-8."))
+            continue
+        if rel in CRLF_FILES:
+            text = text.replace("\r\n", "\n")
+        if _is_python(rel, text) and PYTHON_CODING_RE.match(text):
+            findings.append(LintFinding("TEXT", rel, 1, "Remove the encoding declaration. Python reads UTF-8 without it."))
+        bad = {c: place for c, place in _hidden_characters(text).items() if c not in "\t\n"}
+        if bad:
+            first = min(bad.values())
+            names = ", ".join(f"U+{ord(c):04X}" for c in bad)
+            findings.append(
+                LintFinding(
+                    "TEXT",
+                    rel,
+                    text.count("\n", 0, first) + 1,
+                    f"Contains {names}, which programs or people can read differently. Use LF line ends and plain "
+                    "spaces, and write such a character as an escape.",
+                )
+            )
+    return findings
+
+
 def _load_trusted_leaderboard_module(code_root: Path):
     """Load generate_leaderboard.py strictly from CODE_ROOT (never from untrusted FILES_ROOT)."""
     gen_path = code_root / "scripts" / "generate_leaderboard.py"
@@ -3542,6 +3640,7 @@ def run_lints(
     findings.extend(check_rust_consensus_rules(files_root))
     findings.extend(check_lean_rules(files_root))
     findings.extend(check_skills_and_bridge(files_root))
+    findings.extend(check_text_characters(files_root))
     findings.extend(check_leaderboard_parity(files_root, code_root=code_root, skip_leaderboard=skip_leaderboard))
     findings.extend(check_lessons_register(files_root, code_root=code_root))
     findings.extend(check_discovery_manifests(files_root))
@@ -3629,6 +3728,7 @@ def main(argv: list[str] | None = None) -> int:
         ("L001-L003 (Rust consensus bounds, panics & float ban)", check_rust_consensus_rules(files_root)),
         ("L005,L007 (Lean safety & Gate G2 package completeness)", check_lean_rules(files_root)),
         ("L006 (Skills portability, symlinks & CLAUDE.md bridge)", check_skills_and_bridge(files_root)),
+        ("TEXT (No hidden characters, odd line ends or other encodings in any file)", check_text_characters(files_root)),
         (
             "L010 (LEDGER.json & LEADERBOARD.md parity)",
             check_leaderboard_parity(files_root, code_root=CODE_ROOT, skip_leaderboard=skip_leaderboard),
