@@ -441,6 +441,7 @@ packages:
         spec_locked: false
         scope: extraction
         vector_samples: []
+        status: verified
       - id: domain_merkle_cross_depth_soundness_stmt
         symbol: DomainMerkle.cross_depth_soundness_stmt
         statement_def: DomainMerkle.CrossDepthSoundnessStmt

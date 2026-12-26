@@ -17,7 +17,8 @@ use crate::describe;
 /// Whether a build request, or the instruction of a check, is for a move. The
 /// request's `move` is the address's script and the instruction's is `true`.
 pub(super) fn is_move(text: &str) -> bool {
-    serde_json::from_str::<Value>(text).is_ok_and(|v| v.get("move").is_some())
+    let v = serde_json::from_str::<Value>(text).unwrap_or_default();
+    matches!(v.get("move"), Some(Value::String(_) | Value::Bool(true)))
 }
 
 /// The coins a PSBT spends.
@@ -130,5 +131,26 @@ impl App {
             return Err(describe::MOVE_ADDRESS_TAKEN);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_move;
+
+    /// #686, F-38: `"move": false` was read as a move, which drops the typed
+    /// payee and amount from the check.
+    #[test]
+    fn only_a_script_or_true_is_a_move() {
+        for (text, want) in [
+            (r#"{"move": true}"#, true),
+            (r#"{"move": "0014", "fee_rate": "2"}"#, true),
+            (r#"{"payee": "Alice", "sats": 1, "move": false}"#, false),
+            (r#"{"move": null}"#, false),
+            (r#"{"payee": "Alice", "sats": 1}"#, false),
+            ("not JSON", false),
+        ] {
+            assert_eq!(is_move(text), want, "{text}");
+        }
     }
 }

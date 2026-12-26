@@ -29,9 +29,6 @@ RUST_CONSENSUS_CRATE_DIRS = ("crates/core-types", "crates/node")
 RUST_CONSENSUS_SRC_DIRS = ("crates/core-types/src", "crates/node/src")
 
 LEAN_TOOLCHAIN_PIN_RE = re.compile(r"^leanprover/lean4:v\d+\.\d+\.\d+$")
-G2_AXIOMS_EXE_GREP_ERE = (
-    r'^[[:space:]]*lean_exe[[:space:]]+axioms([[:space:]]|$)|^[[:space:]]*name[[:space:]]*=[[:space:]]*"axioms"'
-)
 G2_AXIOMS_EXE_LINE_RE = re.compile(
     r'^[ \t\r\f\v]*lean_exe[ \t\r\f\v]+axioms(?:[ \t\r\f\v]|$)|^[ \t\r\f\v]*name[ \t\r\f\v]*=[ \t\r\f\v]*"axioms"'
 )
@@ -1165,7 +1162,7 @@ DISCOVERY_TREE_MAIN_PREFIX = "https://github.com/continuon-org/core/tree/main/"
 
 
 def has_g2_axioms_exe(lake_text: str) -> bool:
-    """Match Gate G2's exact line-oriented grep -qE check in .github/workflows/ci-gates.yml."""
+    """Whether a lakefile declares the `axioms` executable that AGENTS.md §2 requires, on one line."""
     return any(G2_AXIOMS_EXE_LINE_RE.search(line) is not None for line in lake_text.split("\n"))
 
 

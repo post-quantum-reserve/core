@@ -3676,6 +3676,10 @@ fn a_payment_whose_change_address_another_approved_payment_used_blames_no_comput
         let altered = unhex(&format!("{}{wrong}{}", &h[..at], &h[at + right.len()..])).unwrap();
         let s = app.check(&altered, &c, t, None);
         assert_eq!((&s["decision"], s["findings"].to_string().contains("does not match your account")), (&json!("REJECT"), shared), "{s}");
+        // The shared address does not explain wrong key data (#686, F-09).
+        assert_eq!(s["tampering"], true, "{s}");
+        let report: Value = serde_json::from_str(s["report"]["default"].as_str().unwrap()).unwrap();
+        assert!(report["findings"].as_array().unwrap().iter().any(|f| f["tampering"] == true), "{report}");
         // A cap between the two is not reported as exceeded, one below both is.
         // The second payment, 31,500 with its fee, counts for the day and the month.
         for (kind, text, between, below) in [
@@ -4035,4 +4039,35 @@ fn the_timer_is_stored_whole_and_read_strictly() {
         assert!(ledger_timer(v.to_string().as_bytes()).is_err(), "{key}");
         assert!(App::open_at(Some(&m.last().0), Some(v.to_string().as_bytes()), 1).is_err(), "{key}");
     }
+}
+
+/// F-15 of #686: an amount that only the wallet claims (a Taproot input with
+/// nothing but `WITNESS_UTXO`) is marked, so that the screen can say so.
+#[test]
+fn an_amount_that_only_the_wallet_claims_is_marked() {
+    let verified = |v: &Value| v["inputs"].as_array().unwrap().iter().map(|i| (i["sats"].as_u64(), i["verified"].as_bool())).collect::<Vec<_>>();
+    let (app, _) = enrolled();
+    let v = app.check(&wallet_psbt_with(ALICE_SCRIPT, 50_000, 0, true, 0).0, &chain(NOW), NOW, None);
+    assert_eq!(verified(&v), [(Some(60_000), Some(true)), (Some(40_000), Some(true))], "{v}");
+
+    let mut app = App::open(None, None).unwrap();
+    assert_eq!(app.enroll(&mut Mem::authed(), TR_DESCRIPTOR, Network::Mainnet, NOW)["result"], "ok");
+    let unsigned = Tx {
+        version: 2,
+        inputs: vec![TxIn { prevout: OutPoint { txid: [7; 32], vout: 0 }, script_sig: vec![], sequence: 0xffff_fffd, witness: vec![] }],
+        outputs: vec![TxOut { value: 90_000, script: unhex(ALICE_SCRIPT).unwrap() }],
+        locktime: 0,
+    };
+    let mut wu = Vec::new();
+    tx::write_txout(&mut wu, &TxOut { value: 100_000, script: address_script(Network::Mainnet, TR_RECEIVE0).unwrap() });
+    let mut psbt = b"psbt\xff".to_vec();
+    for (k, v) in [([0x00], unsigned.serialize_no_witness()), ([0x01], wu)] {
+        tx::write_var_bytes(&mut psbt, &k);
+        tx::write_var_bytes(&mut psbt, &v);
+        psbt.push(0);
+    }
+    psbt.push(0);
+    let v = app.check(&psbt, &chain(NOW), NOW, None);
+    assert_eq!(verified(&v), [(Some(100_000), Some(false))], "{v}");
+    assert_eq!(v["fee"], 10_000, "{v}");
 }

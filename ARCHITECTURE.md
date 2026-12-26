@@ -154,7 +154,7 @@ Design inputs (not yet ratified): Draft RFCs #38/#39 (`@Seraphimchyk`), #35 (`@k
 | Orbit/LEO orphan rate, DAA partition recovery, rental-attack cost | `[tested: crates/adversary-sim]` deterministic harnesses (#59); hardware and link inputs remain `[estimate]` pending sourced telemetry |
 | Throughput `≈ 1.94 tx/s` (`233` `1`-in/`2`-out `SingleSig` spends/block) to `≈ 2.06 tx/s` (`247` `1`-in/`1`-out spends/block) | `[estimate]` — exact wire/weight arithmetic in §4.3 |
 
-CI note: G2 auto-discovers every `lean/<pkg>/` Lake package and **fails closed**. Every package must run `lake exe axioms` unless it is explicitly allowlisted as statement-only (today only `lean/open-challenges`). G2 also replays every package through the kernel and Lean's five bundled external checkers (`scripts/lean_check.py`, #83). G3 runs the Rust tests in both debug and `--release` (#53).
+CI note: G2 auto-discovers every `lean/<pkg>/` Lake package and **fails closed**. It replays every package through the kernel and Lean's five bundled external checkers (`scripts/lean_check.py`, #83), and then runs the package's `Axioms.lean` on the replayed files (`lake exe axioms` runs the same check locally). Every package must have one unless it is explicitly allowlisted as statement-only (today only `lean/open-challenges`). G3 runs the Rust tests in both debug and `--release` (#53).
 
 ### Minimum proofs
 
