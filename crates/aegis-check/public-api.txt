@@ -1113,6 +1113,7 @@ pub aegis_check::state::State::payees: alloc::vec::Vec<aegis_check::state::Payee
 pub aegis_check::state::State::pending: alloc::vec::Vec<(u64, aegis_check::state::Setting)>
 pub aegis_check::state::State::rules: aegis_check::rules::Rules
 pub aegis_check::state::State::spent: alloc::vec::Vec<aegis_check::rules::Txid>
+pub aegis_check::state::State::timer: core::option::Option<aegis_check::timer::Timer>
 pub aegis_check::state::State::window: aegis_check::rules::PerChain<u32>
 impl aegis_check::state::State
 pub fn aegis_check::state::State::add_address<S: aegis_check::state::Store>(&mut self, &mut S, &aegis_check::rules::Account, &str, aegis_check::rules::Bytes, aegis_check::state::Method, aegis_check::time::Clocks) -> core::result::Result<(), aegis_check::state::Error<<S as aegis_check::state::Store>::Error>>
@@ -1122,13 +1123,20 @@ pub fn aegis_check::state::State::approval(&self, &aegis_check::rules::Txid) -> 
 pub fn aegis_check::state::State::cancel<S: aegis_check::state::Store>(&mut self, &mut S, &aegis_check::rules::Txid) -> core::result::Result<(), aegis_check::state::Error<<S as aegis_check::state::Store>::Error>>
 pub fn aegis_check::state::State::confirm<S: aegis_check::state::Store>(&mut self, &mut S, aegis_check::state::External, &aegis_check::rules::Psbt) -> core::result::Result<aegis_check::state::Confirmed, aegis_check::state::Error<<S as aegis_check::state::Store>::Error>>
 pub fn aegis_check::state::State::context(&self, aegis_check::state::External, &aegis_check::rules::Psbt) -> aegis_check::rules::Context
+pub fn aegis_check::state::State::cooling_until(&self, &aegis_check::state::PayeeEntry, &aegis_check::state::PayeeAddress, aegis_check::time::Clocks) -> u64
+pub fn aegis_check::state::State::counting(&self) -> bool
+pub fn aegis_check::state::State::hold_timer(&self, &aegis_check::rules::Psbt) -> core::option::Option<(u64, u64)>
 pub fn aegis_check::state::State::new(aegis_check::rules::Rules) -> aegis_check::state::State
 pub fn aegis_check::state::State::observe_spends<S: aegis_check::state::Store>(&mut self, &mut S, &[(aegis_check::rules::OutPoint, aegis_check::rules::Txid, u64)], aegis_check::time::Clocks) -> core::result::Result<(), aegis_check::state::Error<<S as aegis_check::state::Store>::Error>>
 pub fn aegis_check::state::State::own_payee(&self, &aegis_check::rules::Account) -> core::option::Option<&str>
+pub fn aegis_check::state::State::pending_from(&self, aegis_check::time::Clocks) -> alloc::vec::Vec<(u64, &aegis_check::state::Setting)>
 pub fn aegis_check::state::State::release<S: aegis_check::state::Store>(&mut self, &mut S, aegis_check::state::External, &aegis_check::rules::Psbt) -> core::result::Result<aegis_check::state::ShowQr, aegis_check::state::Error<<S as aegis_check::state::Store>::Error>>
 pub fn aegis_check::state::State::remove_payee<S: aegis_check::state::Store>(&mut self, &mut S, &str) -> core::result::Result<alloc::vec::Vec<aegis_check::rules::Txid>, aegis_check::state::Error<<S as aegis_check::state::Store>::Error>>
 pub fn aegis_check::state::State::set<S: aegis_check::state::Store>(&mut self, &mut S, aegis_check::state::Setting, aegis_check::time::Clocks) -> core::result::Result<u64, aegis_check::state::Error<<S as aegis_check::state::Store>::Error>>
 pub fn aegis_check::state::State::settled(&self, aegis_check::time::Clocks) -> aegis_check::state::State
+pub fn aegis_check::state::State::wait_end(&self, &aegis_check::rules::Psbt, u64, aegis_check::time::Clocks) -> u64
+pub fn aegis_check::state::State::waited_a_day(&self, &aegis_check::rules::Txid) -> bool
+pub fn aegis_check::state::State::waiting(&self) -> bool
 impl aegis_check::state::State
 pub fn aegis_check::state::State::fresh_receive<'a>(&self, &'a aegis_check::rules::Account, &[aegis_check::rules::Bytes]) -> core::option::Option<&'a aegis_check::rules::DerivedKey>
 pub fn aegis_check::state::State::give_out<S: aegis_check::state::Store>(&mut self, &mut S, &aegis_check::rules::Account, &[aegis_check::rules::Bytes], aegis_check::time::Clocks) -> core::result::Result<aegis_check::receive::Receive, aegis_check::state::Error<<S as aegis_check::state::Store>::Error>>
@@ -1273,6 +1281,26 @@ pub fn aegis_check::time::RuleTime::fmt(&self, &mut core::fmt::Formatter<'_>) ->
 impl core::marker::Copy for aegis_check::time::RuleTime
 impl core::marker::StructuralPartialEq for aegis_check::time::RuleTime
 pub const aegis_check::time::MAX_CLOCK_AHEAD: u64
+pub mod aegis_check::timer
+pub struct aegis_check::timer::Timer
+pub aegis_check::timer::Timer::approvals: alloc::vec::Vec<(aegis_check::rules::Txid, u64)>
+pub aegis_check::timer::Timer::count: u64
+pub aegis_check::timer::Timer::loosenings: alloc::vec::Vec<((u64, aegis_check::state::Setting), u64)>
+pub aegis_check::timer::Timer::payees: alloc::vec::Vec<(aegis_check::rules::Bytes, u64)>
+pub aegis_check::timer::Timer::uptime: u64
+impl aegis_check::timer::Timer
+pub fn aegis_check::timer::Timer::advance(&mut self, u64)
+pub fn aegis_check::timer::Timer::new(u64) -> aegis_check::timer::Timer
+impl core::clone::Clone for aegis_check::timer::Timer
+pub fn aegis_check::timer::Timer::clone(&self) -> Self
+impl core::cmp::Eq for aegis_check::timer::Timer
+impl core::cmp::PartialEq for aegis_check::timer::Timer
+pub fn aegis_check::timer::Timer::eq(&self, &Self) -> bool
+impl core::default::Default for aegis_check::timer::Timer
+pub fn aegis_check::timer::Timer::default() -> Self
+impl core::fmt::Debug for aegis_check::timer::Timer
+pub fn aegis_check::timer::Timer::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for aegis_check::timer::Timer
 pub mod aegis_check::tx
 pub enum aegis_check::tx::ParseError
 pub aegis_check::tx::ParseError::BadWitness
