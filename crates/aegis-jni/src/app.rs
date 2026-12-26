@@ -1821,6 +1821,8 @@ impl App {
     /// The signer's return (§5.4), against the stored approval of `txid`.
     /// A MATCH also records the keys its witnesses carry as public (§4.6): the
     /// phone knows the transaction from here on, even if no server lists it.
+    /// Without that record and the one of its nonces, saved, there is no MATCH
+    /// and no transaction in the answer: `"saved": false`.
     ///
     /// Nonces are also compared with those of earlier checks on this phone and
     /// with the account's earlier signatures in `chain` (§5.4 step 6),
@@ -1879,6 +1881,15 @@ impl App {
             self.signed_nonces.truncate(had.1);
         }
         let mut r = describe::signed_report(&c.findings);
+        r["saved"] = json!(saved);
+        if c.decision == Decision::Matched && !saved {
+            // Passed on without this record, a later repeat of its nonces could
+            // go unnoticed. The signer's result can be scanned again.
+            r["decision"] = json!("HOLD");
+            r["findings"] = json!([describe::SIGNATURE_NOT_RECORDED]);
+            r["advice"] = json!(describe::SIGNATURE_NOT_RECORDED_ADVICE);
+            return r;
+        }
         r["decision"] = json!(describe::decision_name(c.decision));
         if c.decision != Decision::Matched {
             r["report"] = json!(chain.and_then(|chain| self.signed_refusal(&txid, chain, now, &c.findings)));
@@ -1886,11 +1897,8 @@ impl App {
         r["tx"] = json!(c.tx.as_ref().map(|t| hex(t)));
         r["history_note"] = json!(describe::earlier(c.earlier, old));
         r["history_gap"] = json!(old || c.earlier.is_none_or(|e| e.unverified > 0));
-        // Not a reason to withhold a payment that checks out.
-        r["saved"] = json!(saved);
         // The app offers to send only what it built (§3.5).
         r["built"] = json!(self.extras.iter().any(|e| e.txid == txid && e.built));
-        r["unsaved_note"] = json!((!saved).then_some(describe::KEYS_NOT_RECORDED));
         r
     }
 
