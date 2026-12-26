@@ -44,7 +44,8 @@ jobs:
           from pathlib import Path
 
           # Cargo and Git look for these, so there they work in any spelling.
-          special = {".cargo", ".gitattributes", "build.rs", "rust-toolchain", "rust-toolchain.toml"}
+          special = {n.lower(): n for n in (".cargo", ".gitattributes", "build.rs", "Cargo.toml", "Cargo.lock",
+                                            "rust-toolchain", "rust-toolchain.toml")}
           seen = {}
           for path in Path(sys.argv[1]).read_text("utf-8", "replace").split("\0")[:-1]:
               for end in re.finditer(r"/|$", path):
@@ -52,8 +53,8 @@ jobs:
                   name = part.rpartition("/")[2]
                   if not re.fullmatch(r"[\w.@+-]*[\w@+-]", name, re.ASCII):
                       sys.exit(f"error: {part!r} has a character other than letters, digits and _ . @ + -, or a dot at the end")
-                  if name not in special and name.lower() in special:
-                      sys.exit(f"error: on macOS and Windows, {part} works like {name.lower()}")
+                  if name != (meant := special.get(name.lower(), name)):
+                      sys.exit(f"error: on macOS and Windows, {part} works like {meant}")
                   if (other := seen.setdefault(part.lower(), part)) != part:
                       sys.exit(f"error: on macOS and Windows, {part} and {other} are the same")
           PY
@@ -65,10 +66,10 @@ jobs:
           # HEAD is the pull request merged into main, or the one commit of a queue entry. Its first
           # parent is what it lands on. If the comparison itself fails, the proofs run.
           if [ "$GITHUB_EVENT_NAME" != workflow_dispatch ] && git diff --quiet --ignore-submodules=none HEAD^1 HEAD -- \
-            crates/core-types lean verification Cargo.toml Cargo.lock \
+            crates/core-types lean verification Cargo.toml Cargo.lock crates/Cargo.toml \
             ':(glob)**/.cargo' ':(glob)**/.cargo/**' ':(glob)**/rust-toolchain*' \
             ':(glob)**/.gitattributes' .github/workflows/rules-aeneas.yml \
-            scripts/test_rules_aeneas_check.py
+            scripts/release-toolchain.env scripts/test_rules_aeneas_check.py
           then
             echo "::notice::No input of the rule code proofs changed, so they were not run again."
             echo "changed=false" >> "$GITHUB_OUTPUT"

@@ -74,7 +74,8 @@ class Steps(unittest.TestCase):
                 "crates/core-types/src/emission.rs.", "crates/core-types/src/emission.rs ",
                 "crates/core-types/src/EMISSI~1.RS", "crates/core-types/src/emission.rs::$DATA",
                 "crates\\core-types\\src\\emission.rs", "crates/core-types/src/emi\u017f\u017fion.rs"],
-            "works like": ["crates/node/Build.rs", ".CARGO/config.toml", "Rust-Toolchain.toml", "docs/.GitAttributes"],
+            "works like": ["crates/node/Build.rs", ".CARGO/config.toml", "Rust-Toolchain.toml", "docs/.GitAttributes",
+                           "crates/cargo.toml"],
         }.items():
             for path in paths:
                 with self.subTest(path=path):
@@ -100,6 +101,7 @@ class Steps(unittest.TestCase):
             "rust-toolchain.toml", ".gitattributes", "crates/.gitattributes", "verification/rules-aeneas/check.sh",
             "verification/rules-aeneas/RulesAeneas/Generated.lean",
             ".github/workflows/rules-aeneas.yml", "scripts/test_rules_aeneas_check.py",
+            "scripts/release-toolchain.env", "crates/Cargo.toml",
         ]:
             with self.subTest(path=path):
                 self.commit(path, "changed")

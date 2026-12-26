@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Installs the pinned tools for check.sh on x86_64 Linux: Aeneas with its bundled Charon, the Rust
-# nightly Charon needs, and Lean. Needs curl, rustup, tar and unzip.
+# nightly Charon needs, the Rust of the released programs, and Lean. Needs curl, rustup, tar and unzip.
 #
 # usage: install.sh <new directory>      then add <directory>/bin to PATH
 #
@@ -32,6 +32,9 @@ unzip -q "$dir/lean.zip" -d "$dir"
 rm "$dir/aeneas.tar.gz" "$dir/lean.zip"
 rustup toolchain install "$RUST_NIGHTLY" --profile minimal \
   -c rustc-dev -c llvm-tools -c rust-src -c miri
+# The compiler of the released programs. Read the file as text, because it is not locked.
+released() { sed -n "s/^$1=\([a-z0-9_.-]*\)\$/\1/p" "$(dirname "$0")/../../scripts/release-toolchain.env"; }
+rustup toolchain install "$(released RUST_VERSION)" --profile minimal --target "$(released RUST_TARGET)"
 
 # Charon starts charon-driver from its own directory, so link the programs instead of copying them.
 for tool in aeneas charon charon-driver; do ln -s "$dir/aeneas/$tool" "$dir/bin/$tool"; done

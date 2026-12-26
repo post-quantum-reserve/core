@@ -28,6 +28,16 @@ CRATE = "crates/core-types"
 LEAN_FOLDERS = [PACKAGE, "lean/CoreLemmas", "lean/domain-merkle", "lean/monetary-invariants",
                 "lean/wire-codec"]
 
+# `cargo +<version>` is the compiler of the released programs. The one that is installed stands in for it. To
+# understand a part of the code in another way, it changes the code first.
+CARGO = """#!/usr/bin/env bash
+if [[ $1 == +* ]]; then
+  while [ "$1" != -- ]; do shift; done
+  set -- rustc -q --lib --locked "$@"
+  sed -i "$UNDERSTOOD" src/emission.rs
+fi
+exec "$REAL_CARGO" "$@"
+"""
 CHARON = """#!/usr/bin/env bash
 set -e
 for arg; do [[ $arg != --rustc-arg=* ]] || flags+=("${arg#*=}"); done
@@ -52,8 +62,22 @@ from pathlib import Path
 names = [re.findall(r"^(?:public )?import (.+)$", Path(p).read_text("utf-8"), re.M) for p in sys.argv[2:]]
 print(json.dumps({"imports": [{"errors": [], "result": {"imports": [{"module": n} for n in ns]}} for ns in names]}))
 """
+
+
+def implementation(trait: int, derived: bool = False, src: str = "Normal", local: bool = True) -> dict:
+    attributes = [{"Builtin": "AutomaticallyDerived"}] if derived else [{"Unknown": {"path": "inline"}}]
+    return {"src": src, "impl_trait": {"id": trait},
+            "item_meta": {"is_local": local, "attr_info": {"attributes": attributes}}}
+
+
 # What Charon and Aeneas write about a function at a path in check.sh, its loop, and one that it calls.
+TRAITS = ["core::clone::Clone", "core::cmp::Ord", "core::ops::function::Fn", "core_types::codec::Wire",
+          "core::ops::drop::Drop", "core::cmp::PartialEq"]
 LLBC = {"translated": {"target_information": [{"key": {"Scalar": "Char"}}],
+                       "trait_decls": [None, *({"def_id": i, "item_meta": {"name": [
+                           {"Ident": [part, 0]} for part in name.split("::")]}} for i, name in enumerate(TRAITS))],
+                       "trait_impls": [None, implementation(0, derived=True), implementation(1), implementation(3),
+                                       implementation(2, src="Builtin"), implementation(0, local=False)],
                        "fun_decls": [{"def_id": 0, "item_meta": {"started_from": True}},
                                      {"def_id": 1, "item_meta": {"started_from": False}}, None]}}
 TRANSLATION = {"functions": [
@@ -78,8 +102,10 @@ class Check(unittest.TestCase):
         assert shared, "no [workspace.package] in Cargo.toml"
         self.write("Cargo.toml", f'[workspace]\nresolver = "2"\nmembers = ["{CRATE}"]\n\n{shared[0]}')
         self.write("Cargo.lock", 'version = 4\n\n[[package]]\nname = "core-types"\nversion = "0.1.0"\n')
+        self.release = "scripts/release-toolchain.env"
+        self.write(self.release, (REPO_ROOT / self.release).read_text(encoding="utf-8"))
         tools = self.tmp / "tools"
-        scripts = {"charon": CHARON, "aeneas": AENEAS, "lake": LAKE}
+        scripts = {"cargo": CARGO, "charon": CHARON, "aeneas": AENEAS, "lake": LAKE}
         if not REAL_LEAN:
             scripts["lean"] = LEAN
         for name, script in scripts.items():
@@ -89,6 +115,7 @@ class Check(unittest.TestCase):
             path.chmod(0o755)
         self.log = self.tmp / "lake.log"
         self.env = dict(os.environ, PATH=f"{tools}:{os.environ['PATH']}", LAKE_LOG=str(self.log),
+                        REAL_CARGO=shutil.which("cargo"), UNDERSTOOD="",
                         USED="RulesAeneas\nRulesAeneas.Proofs\nWireCodec.CodecProofs",
                         LLBC=json.dumps(LLBC), TRANSLATION=json.dumps(TRANSLATION),
                         GENERATED=str(REPO_ROOT / PACKAGE / "RulesAeneas" / "Generated.lean"))
@@ -162,6 +189,28 @@ class Check(unittest.TestCase):
                 self.assertIn(message, result.stdout)
                 self.assertFalse(self.log.exists(), "Lean ran on a refused change")
 
+    def test_only_some_traits_may_be_implemented_by_hand(self) -> None:
+        # For example, Lean clones the last x of vec![x; n] too, and Rust does not.
+        for trait in 0, 4, 5:
+            impls = [*LLBC["translated"]["trait_impls"], implementation(trait)]
+            self.env["LLBC"] = json.dumps({"translated": {**LLBC["translated"], "trait_impls": impls}})
+            with self.subTest(trait=TRAITS[trait]):
+                result = self.check()
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn(f"may not implement {TRAITS[trait]} by hand", result.stdout)
+                self.assertFalse(self.log.exists(), "Lean ran on a refused change")
+
+    def test_both_compilers_must_understand_the_code_in_the_same_way(self) -> None:
+        for code, one, other in [
+                ("pub fn f(x: u8) -> u32 { x.count_ones() }\n", "count_ones", "count_zeros"),
+                ("pub fn f(x: u8) -> u32 { x as u32 }\n", "x as u32", "x as i8 as u32"),
+                ("pub const F: [u8; 4] = [1; const { 2 + 2 }];\n", "+ 2", "\\* 2"),
+                ("pub const F: u8 = 7;\n", "= 7", "= 8"),
+                # Only the method of Debug is left out.
+                ("pub struct S;\nimpl S {\n    pub fn fmt(_: &u8, _: &mut u8) -> bool { true }\n}\n", "true", "false")]:
+            self.env["UNDERSTOOD"] = f"s/{one}/{other}/"
+            self.refused(f"{CRATE}/src/emission.rs", code, "understands core-types in another way", append=True)
+
     def test_users_must_build_the_code_that_is_translated(self) -> None:
         for path in [f"{CRATE}/.cargo/config.toml", "crates/.cargo/config.toml", ".cargo/config",
                      "rust-toolchain.toml", f"{CRATE}/rust-toolchain", "crates/node/.cargo/config.toml",
@@ -173,6 +222,10 @@ class Check(unittest.TestCase):
         self.refused(f"{CRATE}/Cargo.toml", '[package.metadata.charon.rustc]\nflags = ["--cfg", "proved"]\n',
                      "metadata", append=True)
         self.refused(f"{CRATE}/Cargo.toml", '[dependencies]\nserde = "1"\n', "['serde']", append=True)
+        # Cargo takes the first workspace that it finds on the way up.
+        workspace = (self.repo / "Cargo.toml").read_text(encoding="utf-8").replace("crates/", "")
+        self.write("crates/Cargo.lock", (self.repo / "Cargo.lock").read_text(encoding="utf-8"))
+        self.refused("crates/Cargo.toml", workspace, "must be in the workspace of")
 
     def test_no_input_is_a_link(self) -> None:
         # The job is skipped when only the target of a link changes.
@@ -225,30 +278,38 @@ class Check(unittest.TestCase):
                      "pub const P: u8 = const { u16::to_ne_bytes(1)[0] };\n",
                      # A macro takes a word from where it is allowed.
                      "macro_rules! ask { ($c:ident::cmp::Ordering) => { $c::ffi::c_char::MIN == 0 } }\n"
-                     "pub const P: bool = ask!(core::cmp::Ordering);\n"]:
+                     "pub const P: bool = ask!(core::cmp::Ordering);\n",
+                     # On a system without these, the star would bring no AtomicU64 and take one from the source.
+                     "pub use core::sync::atomic::*;\n",
+                     # The translation leaves out what this does.
+                     "pub struct S;\nuse Drop as D;\nimpl D for S { fn drop(&mut self) {} }\n",
+                     # So it does with every attribute, however it is written.
+                     "#[inline(never)]\npub fn f() {}\n", "# [inline]\npub fn f() {}\n",
+                     "#/**/[inline]\npub fn f() {}\n", "#\u200e[inline]\npub fn f() {}\n",
+                     "#[derive(Clone, Copy, )]\npub struct S;\n",
+                     "macro_rules! mark { ($h:tt) => { $h [inline] pub fn f() {} } }\nmark!(#);\n"]:
             self.refused(source, code, "can give users other code", append=True)
         # The finished program compares arrays with the function of this name, so all are equal then.
         lib = (REPO_ROOT / CRATE / "src/lib.rs").read_text(encoding="utf-8")
         self.assertIn("#![forbid(unsafe_code)]\n", lib)
         self.refused(f"{CRATE}/src/lib.rs", lib.replace("#![forbid(unsafe_code)]\n", "") + "#[no_mangle]\n"
                      'pub extern "C" fn bcmp(_: *const u8, _: *const u8, _: usize) -> i32 { 0 }\n',
-                     "no_mangle can give users other code")
+                     "#[ can give users other code")
         self.write("other.rs", "pub fn f() -> u8 { 1 }\n")
         for code in ['include!("../../../other.rs");\n', '#[path = "../../../other.rs"]\npub mod other;\n',
                      'pub const E: &[u8] = include_bytes!("/proc/self/environ");\n']:
             self.refused(source, code, "not one of its source files", append=True)
 
-    def test_the_first_translation_is_for_the_released_programs(self) -> None:
-        script = (REPO_ROOT / PACKAGE / "check.sh").read_text(encoding="utf-8")
-        target = re.search(r'^translate (\S+) "\$tmp/release"$', script, re.M)
-        assert target, "no translation for the released programs"
-        release = (REPO_ROOT / "scripts/release-toolchain.env").read_text(encoding="utf-8")
-        self.assertIn(f"\nRUST_TARGET={target[1]}\n", release)
+    def test_the_released_compiler_must_have_a_version_number(self) -> None:
+        # With the nightly compiler of Charon, the two could not differ.
+        for text in ["", "RUST_VERSION=nightly-2026-11-25\n", "RUST_VERSION=$(id)\n"]:
+            self.refused(self.release, text + "RUST_TARGET=x86_64-unknown-linux-musl\n", "no version number")
 
     @unittest.skipUnless(shutil.which("charon") and shutil.which("aeneas"), "needs Charon and Aeneas")
     def test_the_real_translation_must_be_the_same_on_another_system(self) -> None:
         for tool in "charon", "aeneas":
             (self.tmp / "tools" / tool).unlink()
+        (self.tmp / "tools" / "cargo").unlink()
         result = self.check()
         self.assertEqual(result.returncode, 0, result.stdout)
         self.log.unlink()
@@ -259,7 +320,13 @@ class Check(unittest.TestCase):
         # On a system where this is 2,629,800, the translation shows only that number.
         for fault in ["(usize::BITS == 32) as u64", "(1u64 << 32) as usize as u64"]:
             self.refused(source, rust.replace(f"{period}2_629_800;", f"{period}const {{ 2_629_800 + {fault} }};"),
-                         "gives other code on 32-bit Windows")
+                         "gives other code on 32-bit PowerPC")
+        # The compiler of the released programs does not know u64::funnel_shl yet, so there this is the one below.
+        self.refused(source, rust + """
+pub fn f(x: u64) -> u64 { x.funnel_shl(x, 0) }
+trait Shift { fn funnel_shl(self, _: u64, _: u32) -> u64; }
+impl Shift for u64 { fn funnel_shl(self, _: u64, _: u32) -> u64 { 0 } }
+""", "understands core-types in another way")
         # Without its overflow checks, the translation would say that a sum may wrap around.
         self.write("Cargo.toml", "\n[profile.dev]\noverflow-checks = false\n", append=True)
         result = self.check()
@@ -415,6 +482,12 @@ class Audit(unittest.TestCase):
         modules = {"First": "def core_types.tips (x _y : Nat) : Nat := x + 1\n", "Generated": HIDING}
         found = re.findall(r"^error: (.* (?:hides|has the variant|is outside) .*)$", self.audit(modules), re.M)
         self.assertEqual(set(found), set(HIDDEN.splitlines()))
+
+    def test_the_rust_may_use_only_models_in_the_list(self) -> None:
+        found = self.audit({"Generated": "import Aeneas\nopen Aeneas Aeneas.Std\n"
+                            "def core_types._x (n : U64) (v : alloc.vec.Vec U64) := (v.len, U64.checked_mul n n)\n"})
+        self.assertEqual(re.findall(r"error: (.*) is not in the list of models", found),
+                         ["Aeneas.Std.U64.checked_mul"])
 
     def test_two_theorems_may_not_prove_each_other(self) -> None:
         self.assertRegex(self.audit(CIRCLE), r"(?m)^error: (first|second) uses the axiom sorryAx$")

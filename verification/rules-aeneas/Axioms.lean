@@ -56,8 +56,55 @@ def claims : List Claim := [
     "core_types::merkle::domain_merkle_root",
     `RulesAeneas.merkle_root_refuted⟩]
 
+/-- All definitions of Aeneas that `Generated.lean` may use, without `Aeneas.Std` in front. Aeneas wrote them
+by hand, so the proofs trust that each does the same as the part of Rust that it stands for, such as
+`core.slice.Slice.split_at`. That is not true for all of them: `alloc.vec.from_elem`, for `vec![x; n]`, clones
+`x` once more than Rust does. Before you add one, compare it with the Rust in the standard library. -/
+def models : List Name := [
+  `Array._sizeOf_inst, `Array.empty, `Array.index_usize, `Array.make, `Array.repeat, `Array.to_slice,
+  `Array.to_slice_mut, `Array.update, `I32.ofInt, `Isize, `Isize.ofInt, `Result, `Result.ok,
+  `SharedSlice.Insts.CoreIterTraitsCollectIntoIteratorSharedIter.into_iter, `Slice._sizeOf_inst,
+  `Slice.index_usize, `Slice.len, `U128, `U128.ofNat, `U32, `U32.ofNat, `U64, `U64.checked_sub, `U64.ofNat,
+  `U8, `U8.ofNat, `UScalar._sizeOf_inst, `UScalar.cast, `UScalar.decLt, `UScalarDecidableLE, `Usize,
+  `Usize.ofNat, `alloc.vec.Vec.deref, `alloc.vec.Vec.index, `alloc.vec.Vec.len, `alloc.vec.Vec.new,
+  `alloc.vec.Vec.push, `alloc.vec.Vec.resize, `bind, `core.array.Array.index_mut,
+  `core.array.equality.PartialEqArray.eq, `core.clone.CloneArray, `core.clone.CloneU8,
+  `core.cmp.PartialEqU64, `core.cmp.PartialEqU8, `core.cmp.PartialOrd.ge.default,
+  `core.cmp.PartialOrd.ge.trait_default, `core.cmp.PartialOrd.gt_body, `core.cmp.PartialOrd.le.default,
+  `core.cmp.PartialOrd.le.trait_default, `core.cmp.PartialOrd.lt_body, `core.cmp.impls.OrdU64.cmp,
+  `core.convert.AsRef.as_ref, `core.convert.FromSame, `core.convert.num.FromU64U32.from,
+  `core.iter.adapters.rev.Rev.Insts.CoreIterTraitsIteratorIterator.next,
+  `core.iter.range.IteratorRange.next, `core.iter.range.StepUsize,
+  `core.iter.traits.iterator.Iterator.rev.trait_default, `core.iter.traits.iterator.IteratorRange,
+  `core.marker.CopyU8, `core.num.U32.from_be_bytes, `core.num.U32.from_le_bytes,
+  `core.num.U64.from_le_bytes, `core.num.U64.leading_zeros, `core.num.U64.to_be_bytes, `core.num.Usize.BITS,
+  `core.ops.control_flow.ControlFlow.casesOn, `core.ops.function.Fn.call, `core.ops.index.IndexMutSlice,
+  `core.ops.range.Range.Insts.DoubleEndedIterator, `core.result.Result.Insts.CoreOpsTry.branch,
+  `core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual,
+  `core.slice.Slice.chunks_exact, `core.slice.Slice.copy_from_slice, `core.slice.Slice.split_at,
+  `core.slice.cmp.PartialEqSlice.eq, `core.slice.index.SliceIndexRangeFromUsizeSlice,
+  `core.slice.index.SliceIndexRangeToUsizeSlice, `core.slice.index.SliceIndexUsizeSlice,
+  `core.slice.iter.IteratorChunksExact.next, `core.slice.iter.IteratorSliceIter.next, `instBEqUScalar_1,
+  `instDecidableEqUScalar_1, `instHAddUScalarResult, `instHAndUScalar, `instHDivUScalarResult,
+  `instHModUScalarResult, `instHMulUScalarResult, `instHShiftLeftUScalarIScalarResult,
+  `instHShiftLeftUScalarResult, `instHShiftRightUScalarIScalarResult, `instHShiftRightUScalarResult,
+  `instHSubUScalarResult, `instLEUScalar, `instLTUScalar, `instMonadResult, `lift, `loop, `uncurry]
+
 def moduleOf? (env : Environment) (n : Name) : Option Name :=
   (env.getModuleIdxFor? n).map fun i => env.header.moduleNames[i.toNat]!
+
+/-- Checks that `Generated.lean` uses only the definitions in `models`, and those that come with Lean. -/
+def checkModels (env : Environment) : List String := Id.run do
+  let mut found : NameSet := {}
+  for (n, info) in env.constants.map₁.toList do
+    if moduleOf? env n != some `RulesAeneas.Generated || info matches .thmInfo _ then continue
+    for used in info.getUsedConstantsAsSet do
+      let some module := moduleOf? env used | continue
+      if module == `RulesAeneas.Generated || module.getRoot == `Init then continue
+      if (env.find? used).any fun i => i matches .defnInfo _ || i matches .opaqueInfo _ || i matches .axiomInfo _ then
+        found := found.insert used
+  return found.toList.filter (fun n => !models.any (`Aeneas.Std ++ · == n))
+    |>.map (s!"{·} is not in the list of models")
 
 /-- `P` and `c`, when the expression is the constant `P` applied to the one argument `c`. -/
 def app? : Expr → Option (Name × Expr)
@@ -303,7 +350,7 @@ def main (args : List String) : IO UInt32 := do
     let folder := path.take (path.length - n.components.length)
     return root.components.isPrefixOf folder && !("/".intercalate folder).contains "/.lake/packages/"
   IO.FS.writeFile used ("\n".intercalate (ours.toList.map toString) ++ "\n")
-  let mut errors := checkNames env
+  let mut errors := checkNames env ++ checkModels env
   for c in claims do errors := errors ++ (← checkClaim env started c)
   -- Every statement must be proved, and nothing in this package may be assumed.
   let names := env.constants.map₁.toList.map (·.1) |>.filter fun n =>

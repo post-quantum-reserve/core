@@ -51,7 +51,11 @@ for folder in crate, root / "lean", here:
             dirs.remove(".lake")
 metadata = subprocess.run(["cargo", "metadata", "--no-deps", "--locked", "--format-version=1"],
                           cwd=crate, check=True, stdout=subprocess.PIPE).stdout
-package = next(p for p in json.loads(metadata)["packages"]
+metadata = json.loads(metadata)
+# A Cargo.toml between the two would be the workspace, with other settings than the one that CI tests.
+if Path(metadata["workspace_root"]).resolve() != root.resolve():
+    refuse(f"core-types must be in the workspace of {root / 'Cargo.toml'}, not in {metadata['workspace_root']}")
+package = next(p for p in metadata["packages"]
                if (crate / "Cargo.toml").samefile(p["manifest_path"]))
 # Cargo builds a program too, such as src/main.rs, and Charon would then keep that instead of the library.
 extra = [t["src_path"] for t in package["targets"] if t["kind"][0] not in ("test", "bench", "example")
@@ -122,11 +126,12 @@ echo "=== Translating core-types ==="
 # that these use is translated too. `--start-from` takes a method of a type by its path, as for `div_rem`.
 # The form `{core_types::u256::U256}::div_rem` fails. -Ztrace-macros reports what every macro_rules!
 # macro reads and writes, for the check below. A profile in Cargo.toml can turn off the overflow checks, so
-# turn them on.
+# turn them on. The options in `mir` make a compiler write down how it understood the code.
+mir=(--emit=mir -Zmir-opt-level=0 -Ztrim-diagnostic-paths=no -Coverflow-checks=on -Cdebug-assertions=off)
 translate() { # <target> <new folder>
   mkdir "$2"
   (cd "$here/../../crates/core-types" && CARGO_TARGET_DIR="$2/target" charon cargo --preset=aeneas \
-    --rustc-arg=-Ztrace-macros --rustc-arg=-Coverflow-checks=on \
+    --rustc-arg=-Ztrace-macros "${mir[@]/#/--rustc-arg=}" \
     --start-from core_types::emission::scheduled_supply_after \
     --start-from core_types::emission::subsidy_at_height \
     --start-from core_types::merkle::domain_merkle_root \
@@ -140,16 +145,20 @@ for line in sys.stdin: print((json.loads(line).get("message") or {}).get("render
 }
 # The compiler works out array lengths, `const` blocks and more before Charon reads the code, so Charon shows
 # only the result for one system. So translate for the system of the released programs, and once more for one
-# that differs from it as much as possible, also in the size of usize.
-translate x86_64-unknown-linux-musl "$tmp/release"
-translate i686-pc-windows-gnu "$tmp/other"
-# These two agree on much that a third system answers in another way. So the source may not ask how or for
-# what it is compiled, in any file that the compiler read. Without a name from the standard library it can do
-# that only with the words below: the rest of what Rust always has in scope depends on the size of usize at
-# most. debug_assert! is code that a release build leaves out. Another file, such as /proc/self/environ or
-# .git/HEAD, can tell the source the same. And a #[no_mangle] function named bcmp replaces the one that
-# compares arrays in the finished program, which no translation shows. A macro can take a word from where it
-# is allowed and write cfg!(panic = "abort") with it, so no macro may read or write any of these.
+# that differs from it as much as possible: 32 bits, the bytes of a number in the other order, no AtomicU64.
+released() { sed -n "s/^$1=\([a-z0-9_.-]*\)\$/\1/p" "$here/../../scripts/release-toolchain.env"; }
+target=$(released RUST_TARGET)
+translate "$target" "$tmp/release"
+translate powerpc-unknown-linux-gnu "$tmp/other"
+# These two agree on much that a third system or a release build answers in another way. So the source may not ask
+# how or for what it is compiled, in any file that the compiler read. Without a name from the standard library
+# it can do that only with the words below: the rest of what Rust always has in scope depends on the size of
+# usize at most. debug_assert! is code that a release build leaves out. Another file, such as
+# /proc/self/environ or .git/HEAD, can tell the source the same. A macro can take a word from where it is
+# allowed and write cfg!(panic = "abort") with it, so no macro may read or write any of these.
+# The translation also leaves out what an attribute does, such as #[no_mangle] on a function named bcmp, which
+# replaces the one that compares arrays in the finished program. So only the attributes below may be used. It
+# leaves out Drop::drop as well. Rust takes the characters U+200E and U+200F for spaces, and Python does not.
 if [ -n "$(find "$here/../.." -name .lake -prune -o -name $'*\n*' -print -quit)" ]; then
   echo "error: a file name with a line break hides a file from this check" >&2
   exit 1
@@ -161,8 +170,13 @@ from pathlib import Path
 root, out = (Path(arg).resolve() for arg in sys.argv[1:])
 asks = re.compile(r"\b(?:std|core|alloc|extern|cfg\w*|env|option_env|file|include(?:_str|_bytes)?|stringify"
                   r"|debug_assert\w*|(?:size|align)_of\w*|(?:to|from)_(?:ne_bytes|[bl]e)"
-                  r"|unsafe|no_mangle|export_name|link_section|(?:global_)?asm)\b")
-allowed = re.compile(r'#\[cfg\((?:test|kani)\)\]|\bcore-types\b|\bcore::(?:cmp::Ordering|sync::atomic)\b'
+                  r"|unsafe|(?:global_)?asm|Drop)\b|#\s*(?:/|!|\[)|[\u200e\u200f]")
+names = r"\([\w:]+(?:, [\w:]+)*\)"
+derives = "(?:Clone|Copy|Debug|Default|Eq|Hash|Ord|PartialEq|PartialOrd)"
+allowed = re.compile(r"#\[(?:test|inline|cfg\((?:test|kani)\)|kani::\w+(?:" + names + r")?|allow" + names +
+                     rf"|derive\({derives}(?:, {derives})*\))\]"
+                     r"|#!\[(?:forbid\(unsafe_code\)|allow" + names + r")\]|\bcore-types\b|\bcore::cmp::Ordering\b"
+                     r"|\bcore::sync::atomic::\{AtomicU64, Ordering::Relaxed\};"
                      r'|\binclude_str!\("\.\./\.\./\.\./vectors/\w+\.json"\)', re.ASCII)
 files = {name for deps in (out / "target").rglob("core_types-*.d")
          for name in re.findall(r"^(\S.*):$", deps.read_text(encoding="utf-8"), re.M)}
@@ -172,19 +186,57 @@ for name in sorted(files):
     if (not re.fullmatch(r"crates/core-types/src/(\w+/)*\w+\.rs", name, re.ASCII)
             or (root / name).resolve() != root / name):
         sys.exit(f"error: core-types may not read {name}, which is not one of its source files")
-    if found := asks.search(allowed.sub(" ", (root / name).read_text(encoding="utf-8"))):
-        sys.exit(f"error: {name}: {found[0]} can give users other code than the code that is proved. The rules may use"
-                 " this word, also in a comment, only as in #[cfg(test)], #[cfg(kani)], core::cmp::Ordering,"
-                 " core::sync::atomic or a test vector")
+    text = allowed.sub(" ", (root / name).read_text(encoding="utf-8"))
+    if found := asks.search(text):
+        line = text.count("\n", 0, found.start()) + 1
+        sys.exit(f"error: {name}:{line}: {found[0]} can give users other code than the code that is proved. The rules"
+                 " may use this, also in a comment, only as in the list `allowed` in check.sh, such as #[cfg(test)]")
 messages = [json.loads(line).get("message") for line in (out / "compiler.json").read_text("utf-8").splitlines()]
 macros = [m["children"] for m in messages if m and m["message"] == "trace_macro"]
 if not macros:
     sys.exit("error: cannot tell what the macros of core-types do")
 for call in macros:
     for step in call:
-        if found := asks.search(step["message"]):
+        # matches! writes this attribute, for a warning.
+        if found := asks.search(step["message"].replace("#[allow(non_exhaustive_omitted_patterns)]", "")):
             sys.exit(f"error: {found[0]} in a macro of core-types can give users other code than the code that is"
                      f" proved:\n{call[0]['message']}\n{step['message']}")
+PY
+# Charon has a newer compiler than the released programs. That one can know a method of u64 that takes the
+# place of one with the same name in the source. So compare how both understood the code.
+version=$(released RUST_VERSION)
+if ! [[ $version =~ ^[0-9.]+$ ]]; then
+  echo "error: no version number of Rust in scripts/release-toolchain.env" >&2
+  exit 1
+fi
+(cd "$here/../../crates/core-types" && RUSTC_BOOTSTRAP=1 CARGO_TARGET_DIR="$tmp/users" cargo "+$version" \
+  rustc -q --lib --locked --target "$target" -- "${mir[@]}")
+python3 -I - "$tmp/users" "$tmp/release/target" <<'PY'
+import difflib, re, sys
+from pathlib import Path
+
+def understood(target):
+    """Every item with the full name of all that it uses, all types and all constants."""
+    [file] = Path(target).rglob("core_types-*.mir")
+    text = re.sub(r"\b(_|bb|alloc)\d+\b", r"\1", file.read_text(encoding="utf-8"))
+    # Leave out the bytes of constants, because the code that makes them is there too, and what runs after a panic.
+    text = re.sub(r"^alloc .*\{\n(?:.*\n)*?\}\n|^    bb \(cleanup\): \{\n(?:.*\n)*?    \}\n", "", text, flags=re.M)
+    # The compilers write the methods of Debug, the inside of a Box and the end of a variable in different ways.
+    debug = re.findall(r"^fn (.*<impl at [^>]*>::fmt)\(_: &.*, _: &mut std::fmt::Formatter<'_>\) ", text, re.M)
+    text = re.sub(r"^(?:fn|const) (.*?<impl at [^>]*>::fmt)(?:\(|::promoted\[).*\{\n(?:.*\n)*?\}\n",
+                  lambda item: "" if item[1] in debug else item[0], text, flags=re.M)
+    text = re.sub(r"\bstd::(?:ptr::Unique|boxed::BoxRaw)<", "BoxPointer<", text)
+    rest = re.compile(r"\s*(?:(?:bb: \{|\}|(?:debug|scope|StorageLive|StorageDead|PlaceMention)\b.*"
+                      r"|switchInt\(copy _\) -> \[0: bb, otherwise: bb\];)?\s*(?://.*)?)")
+    return [line for line in text.splitlines() if not rest.fullmatch(line)]
+
+users, charon = map(understood, sys.argv[1:])
+if users != charon:
+    print(*difflib.unified_diff(users, charon, "released programs", "Charon", n=9, lineterm=""), sep="\n")
+    sys.exit("error: Charon's compiler understands core-types in another way than the one of the released programs."
+             " If only the inside of a standard macro differs, such as vec![x; n], write that part without it")
+if not any(line.startswith("fn emission::scheduled_supply_after(") for line in users):
+    sys.exit("error: cannot tell how the compilers understood core-types")
 PY
 # Aeneas writes what it finds in the Rust into the Lean file as it is. So `impl X<'/', '-'>` starts a comment
 # there, and a name such as λ is a keyword. The rules need neither.
@@ -202,12 +254,24 @@ llbc = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"), object_hook=pla
 del llbc["translated"]["target_information"]  # the sizes of all types, used or not
 if '"Char"' in json.dumps(llbc):
     sys.exit("error: the translated Rust may not use a char")
+# The proofs trust Aeneas's model of each library function that the Rust uses. The models take it for granted
+# that a trait does what it is for: in Lean, `vec![x; 3]` clones x three times, and in Rust two times. That
+# makes a difference only if someone wrote the clone by hand. So only these traits may be written by hand.
+traits = {t["def_id"]: "::".join(part["Ident"][0] for part in t["item_meta"]["name"] if "Ident" in part)
+          for t in llbc["translated"]["trait_decls"] if t}
+for impl in llbc["translated"]["trait_impls"]:
+    # "Builtin" are the ones that the compiler makes, such as for a closure.
+    if impl and impl["item_meta"]["is_local"] and impl["src"] != "Builtin":
+        trait = traits[impl["impl_trait"]["id"]]
+        derived = {"Builtin": "AutomaticallyDerived"} in impl["item_meta"]["attr_info"]["attributes"]
+        if not derived and not re.fullmatch(r"core_types::.*|core::cmp::(Partial)?Ord", trait):
+            sys.exit(f"error: the translated Rust may not implement {trait} by hand")
 PY
 for folder in "$tmp/release" "$tmp/other"; do
   aeneas -emit-json -backend lean "$folder/generated.llbc" -dest "$folder/out"
 done
 if ! diff -u "$tmp/release/out/Generated.lean" "$tmp/other/out/Generated.lean"; then
-  echo "error: the translated Rust gives other code on 32-bit Windows than in the released programs" >&2
+  echo "error: the translated Rust gives other code on 32-bit PowerPC than in the released programs" >&2
   exit 1
 fi
 # A function elsewhere in the Rust can have the same name in Lean as one of these, or even the same path,
