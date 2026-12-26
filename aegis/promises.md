@@ -116,4 +116,4 @@ Status at `eb43d29`, 25 December 2026. F-numbers are findings from the review in
 | 10. Secrets | Dialogs can be screenshotted (F-14); one report shows an address it should leave out (F-38) | Leak test for reports; promise machine | Dialogs, notifications and files |
 | 11. Release | The check skips some code, files and settings (F-04, F-17 to F-22, F-31) | Release checks with tests | Harmful test APKs that must fail |
 
-The other findings of #686 break no promise. F-28, F-29, F-30, F-32, F-33, F-34 and F-36 are open and still get fixed: none can cost coins, hide something or release a payment. F-01 (#687), F-06 (#695) and F-16 (#694) are fixed. F-08, F-25, F-26 and F-27 work as reported, but are documented limits or cannot be reached.
+The other findings of #686 break no promise. F-28, F-29, F-30, F-32, F-33, F-34 and F-36 are open and still get fixed: none can cost coins, hide something or release a payment. F-01 (#687) and F-06 (#695) are fixed. F-08, F-25, F-26 and F-27 work as reported, but are documented limits or cannot be reached.
