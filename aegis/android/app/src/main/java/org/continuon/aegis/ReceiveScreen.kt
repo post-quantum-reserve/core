@@ -6,8 +6,12 @@ import android.graphics.Color
 import android.widget.ImageView
 import org.json.JSONObject
 
-/** An address the owner was given, and whether they compared it with the signer. */
-internal class Receiving(val address: JSONObject, val compared: Boolean)
+/** An address the owner was given, and whether they compared it with the signer.
+ * Its sync is a day old at [old], in [Aegis.uptime], whatever the phone clock says by then. */
+internal class Receiving(
+    val address: JSONObject, val compared: Boolean,
+    val old: Long = Aegis.uptime() + 86_400 - if (address.isNull("synced_at")) 0 else Aegis.now() - address.getLong("synced_at"),
+)
 
 // The Receive screen (phone-verifier.md §4.4). Rust picks the address and
 // records it before returning it; these screens only show the answer.
@@ -44,7 +48,7 @@ internal fun MainActivity.received(r: Receiving) {
         img.setImageBitmap(QrDisplay.render(a.getString("address")))
         add(img, dp(300))
         // The answer's note is from when it was given; this screen can stay longer.
-        val old = !a.isNull("synced_at") && Aegis.now() - a.getLong("synced_at") > 86_400
+        val old = Aegis.uptime() > r.old
         if (!a.isNull("sync_note")) text(a.getString("sync_note"), color = Ui.RED)
         else if (old) text(a.getString("day_old_note"), color = Ui.RED)
         if (!a.isNull("given_before_note")) text(a.getString("given_before_note"), color = Ui.RED)
@@ -53,7 +57,7 @@ internal fun MainActivity.received(r: Receiving) {
             text("You compared this address with the signer.", color = Ui.GREEN)
         } else {
             text(a.getString("signer_note"), color = Ui.AMBER)
-            button("The signer shows the same address") { replace { received(Receiving(a, true)) } }
+            button("The signer shows the same address") { replace { received(Receiving(a, true, r.old)) } }
             button("The signer shows another address") { replace { differs() } }
         }
         text(a.getString("copy_note"), size = 13f)

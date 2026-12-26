@@ -61,7 +61,7 @@ fun trezorSmoke() {
     s.run.screensMatched(false) // too late to matter
     st = s.until(Phase.ENROLLED)
     check(st.enrolled!!.getString("path") == "m/84'/1'/0'" && s.device.got == listOf(0, 11, 29, 29, 27), "enrolled")
-    val h = Native.appOpen(null, null, 1_000)
+    val h = Native.appOpen(null, null, 1_000, "one")
     val save = { sink: Mem -> JSONObject(s.run.save { Native.trezorSave(it, h, sink, 1_800_000_000) }!!) }
     check(save(Mem(false)).getString("result") == "error", "not stored without the owner's unlock")
     check(save(Mem(true)).getString("result") == "ok", "stored after it")
@@ -145,11 +145,11 @@ fun trezorSmoke() {
 /** Signing a payment the app confirmed (§3.4). */
 private fun signing() {
     val fx = JSONObject(java.io.File(System.getProperty("aegis.trezor")).readText())
-    val (chain, txid, now) = Triple(fx.getJSONObject("chain").toString(), fx.getString("txid"), fx.getLong("now"))
-    val h = Native.appOpen(null, null, 1_000)
+    val (chain, txid, now) = Triple(synced(fx, 1_000 + 10 * 86_400).toString(), fx.getString("txid"), fx.getLong("now"))
+    val h = Native.appOpen(null, null, 1_000, "one")
     // The payee was added ten days ago.
     val added = now - 10 * 86_400
-    val then = fx.getJSONObject("chain").let { JSONObject(it.toString()).put("mtp", added).put("synced_at", added).toString() }
+    val then = synced(fx, 1_000).put("mtp", added).put("synced_at", added).toString()
     fun ok(r: String, what: String, want: String = "ok") = check(JSONObject(r).getString("result") == want, "$what: $r".take(200))
     ok(Native.appEnroll(h, Mem(true), fx.getString("descriptor"), "regtest", now - 40 * 86_400), "enroll")
     ok(Native.appAddPayee(h, Mem(true), "Alice", fx.getString("payee"), "scanned", 86_400, added, then), "payee")
@@ -212,3 +212,6 @@ private fun closedHandles() {
         Native.trezorScreensMatched(0L, true), Native.trezorCancel(0L), Native.trezorDisconnected(0L), Native.trezorSign(0L, 0L, Mem(true), "", "", 0), Native.trezorSave(0L, 0L, Mem(true), 0),
     )) check(JSONObject(r).getString("result") == "error", "closed Trezor handle is an error")
 }
+
+/** The fixture's chain data, as the app stores a sync that began [uptime] seconds after the phone's start. */
+private fun synced(fx: JSONObject, uptime: Long) = JSONObject(fx.getJSONObject("chain").toString()).put("began", JSONObject().put("boot", "one").put("uptime", uptime))

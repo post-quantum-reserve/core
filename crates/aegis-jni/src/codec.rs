@@ -1012,6 +1012,9 @@ pub struct ChainInput {
     /// a snapshot no check may use; this still says when it was made, for the
     /// time it proves (§3.1).
     pub clock: u64,
+    /// Which start of the phone the sync was in, and the seconds since that
+    /// start when it began (`began`). The app adds it when it stores a snapshot.
+    pub began: Option<(String, u64)>,
     /// Spends of the owner's coins the chain source saw: (outpoint, spending
     /// txid, confirmations). They void or settle approvals (§5.2, §5.3).
     pub spends: Vec<(OutPoint, Txid, u64)>,
@@ -1266,6 +1269,13 @@ fn chain_value(v: &Value) -> R<ChainInput> {
     let hu = obj(field(o, "highest_used")?, "highest_used")?;
     let c = ChainInput {
         clock: u64_of(o, "synced_at")?,
+        began: match o.get("began") {
+            None => None,
+            Some(b) => {
+                let b = obj(b, "began")?;
+                Some((str_of(b, "boot")?.to_string(), u64_of(b, "uptime")?))
+            }
+        },
         chain: ChainState {
             tip: u64_of(o, "tip")?,
             synced_at: u64_of(o, "synced_at")?,

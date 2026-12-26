@@ -169,7 +169,7 @@ enum class Break(val promise: Int, val says: String?, val history: Machine.() ->
     }),
 
     /** With the clock set back, an old sync passes for a new one. */
-    F24(8, "relies on a sync from", {
+    F24(8, null, {
         payee()
         val id = build("Alice", hex(ALICE), 40_000)!!.getString("txid")
         w.pass(30 * HOUR)
@@ -178,7 +178,7 @@ enum class Break(val promise: Int, val says: String?, val history: Machine.() ->
     }),
 
     /** The same after a sync with the clock a few hours ahead: its date lies in the future once the clock is right. */
-    AHEAD_OLD(8, "relies on a sync from", {
+    AHEAD_OLD(8, null, {
         payee()
         val id = build("Alice", hex(ALICE), 40_000)!!.getString("txid")
         w.pass(27 * HOUR)
