@@ -129,8 +129,9 @@ pub fn check_body(hash: Hash, block: Block) -> Result<Vec<u8>, BodyError> {
 
 /// The block store, as block sync uses it. The calls come from several threads.
 pub trait Blocks: Send + Sync + 'static {
-    /// Checks a block and stores it. An error is a failure of this node, never a verdict.
-    fn add(&self, id: &Hash32, block: &[u8]) -> Result<Outcome, StoreError>;
+    /// Checks a block and stores it. If it is preferred, it wins a tie. An error is a failure of this
+    /// node, never a verdict.
+    fn add(&self, id: &Hash32, block: &[u8], prefer: bool) -> Result<Outcome, StoreError>;
 
     /// The length of a stored block, on any branch.
     fn size(&self, id: &Hash32) -> Result<Option<u32>, StoreError>;
@@ -146,9 +147,12 @@ where
     I: UtxoIndex + Send + 'static,
     R: ChainRules + Send + 'static,
 {
-    fn add(&self, id: &Hash32, block: &[u8]) -> Result<Outcome, StoreError> {
+    fn add(&self, id: &Hash32, block: &[u8], prefer: bool) -> Result<Outcome, StoreError> {
         let mut store = lock(self);
-        let added = store.add_block(block)?;
+        let added = match prefer {
+            true => store.prefer_block(block)?,
+            false => store.add_block(block)?,
+        };
         // A block that was refused at once is not in the store.
         let invalid = match added {
             Added::Invalid => Some(store.first_invalid(id)?.unwrap_or(*id)),

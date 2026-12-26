@@ -1,0 +1,1162 @@
+{
+ "spec": "lean/consensus-rules/ConsensusRules/AsertSpec.lean",
+ "proofs": [
+  "ConsensusRules.AsertProofs"
+ ],
+ "vectors": {
+  "export-vectors": "vectors/asert_vectors.json"
+ },
+ "faults": [
+  {
+   "name": "MIN_TARGET 0",
+   "edits": [
+    [
+     "def MIN_TARGET : Nat := 1\n",
+     "def MIN_TARGET : Nat := 0\n"
+    ]
+   ]
+  },
+  {
+   "name": "MIN_TARGET 2",
+   "edits": [
+    [
+     "def MIN_TARGET : Nat := 1\n",
+     "def MIN_TARGET : Nat := 2\n"
+    ]
+   ]
+  },
+  {
+   "name": "MAX_TARGET 2 ^ 252 - 1",
+   "edits": [
+    [
+     "def MAX_TARGET : Nat := 2 ^ 252\n",
+     "def MAX_TARGET : Nat := 2 ^ 252 - 1\n"
+    ]
+   ]
+  },
+  {
+   "name": "MAX_TARGET 2 ^ 252 + 1",
+   "edits": [
+    [
+     "def MAX_TARGET : Nat := 2 ^ 252\n",
+     "def MAX_TARGET : Nat := 2 ^ 252 + 1\n"
+    ]
+   ]
+  },
+  {
+   "name": "MAX_TARGET 2 ^ 251",
+   "edits": [
+    [
+     "def MAX_TARGET : Nat := 2 ^ 252\n",
+     "def MAX_TARGET : Nat := 2 ^ 251\n"
+    ]
+   ]
+  },
+  {
+   "name": "MAX_TARGET 2 ^ 253",
+   "edits": [
+    [
+     "def MAX_TARGET : Nat := 2 ^ 252\n",
+     "def MAX_TARGET : Nat := 2 ^ 253\n"
+    ]
+   ]
+  },
+  {
+   "name": "MAX_TARGET 2 ^ 255",
+   "edits": [
+    [
+     "def MAX_TARGET : Nat := 2 ^ 252\n",
+     "def MAX_TARGET : Nat := 2 ^ 255\n"
+    ]
+   ]
+  },
+  {
+   "name": "MAX_CONSENSUS_TIMESTAMP 2 ^ 40 - 1",
+   "edits": [
+    [
+     "def MAX_CONSENSUS_TIMESTAMP : Nat := 2 ^ 40\n",
+     "def MAX_CONSENSUS_TIMESTAMP : Nat := 2 ^ 40 - 1\n"
+    ]
+   ]
+  },
+  {
+   "name": "MAX_CONSENSUS_TIMESTAMP 2 ^ 40 + 1",
+   "edits": [
+    [
+     "def MAX_CONSENSUS_TIMESTAMP : Nat := 2 ^ 40\n",
+     "def MAX_CONSENSUS_TIMESTAMP : Nat := 2 ^ 40 + 1\n"
+    ]
+   ]
+  },
+  {
+   "name": "MAX_CONSENSUS_TIMESTAMP 2 ^ 32",
+   "edits": [
+    [
+     "def MAX_CONSENSUS_TIMESTAMP : Nat := 2 ^ 40\n",
+     "def MAX_CONSENSUS_TIMESTAMP : Nat := 2 ^ 32\n"
+    ]
+   ]
+  },
+  {
+   "name": "MAX_CONSENSUS_TIMESTAMP 2 ^ 64",
+   "edits": [
+    [
+     "def MAX_CONSENSUS_TIMESTAMP : Nat := 2 ^ 40\n",
+     "def MAX_CONSENSUS_TIMESTAMP : Nat := 2 ^ 64\n"
+    ]
+   ]
+  },
+  {
+   "name": "TARGET_SPACING_SECS 119",
+   "edits": [
+    [
+     "def TARGET_SPACING_SECS : Nat := 120\n",
+     "def TARGET_SPACING_SECS : Nat := 119\n"
+    ]
+   ]
+  },
+  {
+   "name": "TARGET_SPACING_SECS 121",
+   "edits": [
+    [
+     "def TARGET_SPACING_SECS : Nat := 120\n",
+     "def TARGET_SPACING_SECS : Nat := 121\n"
+    ]
+   ]
+  },
+  {
+   "name": "TARGET_SPACING_SECS 600",
+   "edits": [
+    [
+     "def TARGET_SPACING_SECS : Nat := 120\n",
+     "def TARGET_SPACING_SECS : Nat := 600\n"
+    ]
+   ]
+  },
+  {
+   "name": "ASERT_HALF_LIFE_SECS 172799",
+   "edits": [
+    [
+     "def ASERT_HALF_LIFE_SECS : Nat := 172800\n",
+     "def ASERT_HALF_LIFE_SECS : Nat := 172799\n"
+    ]
+   ]
+  },
+  {
+   "name": "ASERT_HALF_LIFE_SECS 172801",
+   "edits": [
+    [
+     "def ASERT_HALF_LIFE_SECS : Nat := 172800\n",
+     "def ASERT_HALF_LIFE_SECS : Nat := 172801\n"
+    ]
+   ]
+  },
+  {
+   "name": "ASERT_HALF_LIFE_SECS 86400",
+   "edits": [
+    [
+     "def ASERT_HALF_LIFE_SECS : Nat := 172800\n",
+     "def ASERT_HALF_LIFE_SECS : Nat := 86400\n"
+    ]
+   ]
+  },
+  {
+   "name": "ASERT_HALF_LIFE_SECS 3600",
+   "edits": [
+    [
+     "def ASERT_HALF_LIFE_SECS : Nat := 172800\n",
+     "def ASERT_HALF_LIFE_SECS : Nat := 3600\n"
+    ]
+   ]
+  },
+  {
+   "name": "ASERT_RADIX 65535",
+   "edits": [
+    [
+     "def ASERT_RADIX : Nat := 65536\n",
+     "def ASERT_RADIX : Nat := 65535\n"
+    ]
+   ]
+  },
+  {
+   "name": "ASERT_RADIX 65537",
+   "edits": [
+    [
+     "def ASERT_RADIX : Nat := 65536\n",
+     "def ASERT_RADIX : Nat := 65537\n"
+    ]
+   ]
+  },
+  {
+   "name": "ASERT_RADIX 32768",
+   "edits": [
+    [
+     "def ASERT_RADIX : Nat := 65536\n",
+     "def ASERT_RADIX : Nat := 32768\n"
+    ]
+   ]
+  },
+  {
+   "name": "MIN_NBITS 0x01010001",
+   "edits": [
+    [
+     "def MIN_NBITS : Nat := 0x01010000\n",
+     "def MIN_NBITS : Nat := 0x01010001\n"
+    ]
+   ]
+  },
+  {
+   "name": "MIN_NBITS 0x02000100",
+   "edits": [
+    [
+     "def MIN_NBITS : Nat := 0x01010000\n",
+     "def MIN_NBITS : Nat := 0x02000100\n"
+    ]
+   ]
+  },
+  {
+   "name": "MAX_NBITS 0x200fffff",
+   "edits": [
+    [
+     "def MAX_NBITS : Nat := 0x20100000\n",
+     "def MAX_NBITS : Nat := 0x200fffff\n"
+    ]
+   ]
+  },
+  {
+   "name": "MAX_NBITS 0x20100001",
+   "edits": [
+    [
+     "def MAX_NBITS : Nat := 0x20100000\n",
+     "def MAX_NBITS : Nat := 0x20100001\n"
+    ]
+   ]
+  },
+  {
+   "name": "MAX_NBITS 0x207fffff",
+   "edits": [
+    [
+     "def MAX_NBITS : Nat := 0x20100000\n",
+     "def MAX_NBITS : Nat := 0x207fffff\n"
+    ]
+   ]
+  },
+  {
+   "name": "nbitsExp 2^23",
+   "edits": [
+    [
+     "Nat := n / 2 ^ 24\n",
+     "Nat := n / 2 ^ 23\n"
+    ]
+   ]
+  },
+  {
+   "name": "nbitsMant 2^23",
+   "edits": [
+    [
+     "Nat := n % 2 ^ 24\n",
+     "Nat := n % 2 ^ 23\n"
+    ]
+   ],
+   "same_rule": "the round trip and the cap already imply it: compress never yields such an n_bits for a target up to 2^252"
+  },
+  {
+   "name": "expand <=2",
+   "edits": [
+    [
+     "if nbitsExp n ≤ 3 then nbitsMant n % 2 ^ 23 / 256 ^ (3 - nbitsExp n)",
+     "if nbitsExp n ≤ 2 then nbitsMant n % 2 ^ 23 / 256 ^ (3 - nbitsExp n)"
+    ]
+   ],
+   "same_rule": "both branches give the mantissa for exponent 3"
+  },
+  {
+   "name": "expand small zero",
+   "edits": [
+    [
+     "if nbitsExp n ≤ 3 then nbitsMant n % 2 ^ 23 / 256 ^ (3 - nbitsExp n)",
+     "if nbitsExp n ≤ 3 then 0"
+    ]
+   ]
+  },
+  {
+   "name": "expand small keeps sign",
+   "edits": [
+    [
+     "if nbitsExp n ≤ 3 then nbitsMant n % 2 ^ 23 / 256 ^ (3 - nbitsExp n)",
+     "if nbitsExp n ≤ 3 then nbitsMant n / 256 ^ (3 - nbitsExp n)"
+    ]
+   ]
+  },
+  {
+   "name": "expand large keeps sign",
+   "edits": [
+    [
+     "else nbitsMant n % 2 ^ 23 * 256 ^ (nbitsExp n - 3)",
+     "else nbitsMant n * 256 ^ (nbitsExp n - 3)"
+    ]
+   ]
+  },
+  {
+   "name": "expand -4",
+   "edits": [
+    [
+     "else nbitsMant n % 2 ^ 23 * 256 ^ (nbitsExp n - 3)",
+     "else nbitsMant n % 2 ^ 23 * 256 ^ (nbitsExp n - 4)"
+    ]
+   ]
+  },
+  {
+   "name": "expand -2",
+   "edits": [
+    [
+     "else nbitsMant n % 2 ^ 23 * 256 ^ (nbitsExp n - 3)",
+     "else nbitsMant n % 2 ^ 23 * 256 ^ (nbitsExp n - 2)"
+    ]
+   ]
+  },
+  {
+   "name": "expand small 2-exp",
+   "edits": [
+    [
+     "if nbitsExp n ≤ 3 then nbitsMant n % 2 ^ 23 / 256 ^ (3 - nbitsExp n)",
+     "if nbitsExp n ≤ 3 then nbitsMant n % 2 ^ 23 / 256 ^ (2 - nbitsExp n)"
+    ]
+   ]
+  },
+  {
+   "name": "expand base 2",
+   "edits": [
+    [
+     "else nbitsMant n % 2 ^ 23 * 256 ^ (nbitsExp n - 3)",
+     "else nbitsMant n % 2 ^ 23 * 2 ^ (nbitsExp n - 3)"
+    ]
+   ]
+  },
+  {
+   "name": "expand small no shift",
+   "edits": [
+    [
+     "if nbitsExp n ≤ 3 then nbitsMant n % 2 ^ 23 / 256 ^ (3 - nbitsExp n)",
+     "if nbitsExp n ≤ 3 then nbitsMant n % 2 ^ 23"
+    ]
+   ]
+  },
+  {
+   "name": "expand sign bit means zero",
+   "edits": [
+    [
+     "def expand (n : Nat) : Nat :=\n  if nbits",
+     "def expand (n : Nat) : Nat :=\n  if 2 ^ 23 ≤ nbitsMant n then 0 else if nbits"
+    ]
+   ]
+  },
+  {
+   "name": "byteLen base 255",
+   "edits": [
+    [
+     "byteLenFuel f (t / 256) + 1",
+     "byteLenFuel f (t / 255) + 1"
+    ]
+   ],
+   "same_rule": "up to 2^252 it adds one byte at most, and only when the top bit is set, where compress adds that byte itself"
+  },
+  {
+   "name": "byteLen min 1",
+   "edits": [
+    [
+     "Nat := byteLenFuel t t",
+     "Nat := max 1 (byteLenFuel t t)"
+    ]
+   ],
+   "same_rule": "differs only for target 0, which no header rule reaches"
+  },
+  {
+   "name": "byteLen less fuel",
+   "edits": [
+    [
+     "Nat := byteLenFuel t t",
+     "Nat := byteLenFuel 31 t"
+    ]
+   ],
+   "same_rule": "up to 2^252 it is one byte short at most, and compress then drops that byte itself"
+  },
+  {
+   "name": "compress s<=2",
+   "edits": [
+    [
+     "if s ≤ 3 then t",
+     "if s ≤ 2 then t"
+    ]
+   ],
+   "same_rule": "both branches give t for 3 bytes"
+  },
+  {
+   "name": "compress no sign",
+   "edits": [
+    [
+     "if c < 2 ^ 23 then c + s * 2 ^ 24 else c / 256 + (s + 1) * 2 ^ 24",
+     "c + s * 2 ^ 24"
+    ]
+   ]
+  },
+  {
+   "name": "compress <=2^23",
+   "edits": [
+    [
+     "if c < 2 ^ 23",
+     "if c ≤ 2 ^ 23"
+    ]
+   ]
+  },
+  {
+   "name": "compress exp",
+   "edits": [
+    [
+     "(s + 1) * 2 ^ 24",
+     "s * 2 ^ 24"
+    ]
+   ]
+  },
+  {
+   "name": "compress round up",
+   "edits": [
+    [
+     "else c / 256 +",
+     "else (c + 255) / 256 +"
+    ]
+   ]
+  },
+  {
+   "name": "canonical drops u32",
+   "edits": [
+    [
+     "decide (n < 2 ^ 32) && ",
+     ""
+    ]
+   ],
+   "same_rule": "the round trip and the cap already imply it: compress never yields such an n_bits for a target up to 2^252"
+  },
+  {
+   "name": "canonical drops exp>=1",
+   "edits": [
+    [
+     "decide (1 ≤ nbitsExp n) && ",
+     ""
+    ]
+   ],
+   "same_rule": "the mantissa clause refuses 0, the only value this one adds; the round trip and the cap refuse the rest"
+  },
+  {
+   "name": "canonical drops exp<=32",
+   "edits": [
+    [
+     "decide (nbitsExp n ≤ 32) &&\n    ",
+     ""
+    ]
+   ],
+   "same_rule": "the round trip and the cap already imply it: compress never yields such an n_bits for a target up to 2^252"
+  },
+  {
+   "name": "canonical drops mant!=0",
+   "edits": [
+    [
+     "decide (nbitsMant n ≠ 0) && ",
+     ""
+    ]
+   ],
+   "same_rule": "the exponent clause refuses 0, the only value this one adds; the round trip and the cap refuse the rest"
+  },
+  {
+   "name": "canonical drops sign",
+   "edits": [
+    [
+     "decide (nbitsMant n < 2 ^ 23) &&\n    ",
+     ""
+    ]
+   ],
+   "same_rule": "the round trip and the cap already imply it: compress never yields such an n_bits for a target up to 2^252"
+  },
+  {
+   "name": "canonical drops roundtrip",
+   "edits": [
+    [
+     "decide (compress (expand n) = n) && ",
+     ""
+    ]
+   ]
+  },
+  {
+   "name": "canonical drops max",
+   "edits": [
+    [
+     " && decide (expand n ≤ MAX_TARGET)",
+     ""
+    ]
+   ]
+  },
+  {
+   "name": "canonical max strict",
+   "edits": [
+    [
+     "decide (expand n ≤ MAX_TARGET)",
+     "decide (expand n < MAX_TARGET)"
+    ]
+   ]
+  },
+  {
+   "name": "canonical exp<=31",
+   "edits": [
+    [
+     "nbitsExp n ≤ 32)",
+     "nbitsExp n ≤ 31)"
+    ]
+   ]
+  },
+  {
+   "name": "canonical exp<=33",
+   "edits": [
+    [
+     "nbitsExp n ≤ 32)",
+     "nbitsExp n ≤ 33)"
+    ]
+   ],
+   "same_rule": "the round trip and the cap already imply it: compress never yields such an n_bits for a target up to 2^252"
+  },
+  {
+   "name": "canonical exp>=2",
+   "edits": [
+    [
+     "(1 ≤ nbitsExp n)",
+     "(2 ≤ nbitsExp n)"
+    ]
+   ]
+  },
+  {
+   "name": "canonical exp>=4",
+   "edits": [
+    [
+     "(1 ≤ nbitsExp n)",
+     "(4 ≤ nbitsExp n)"
+    ]
+   ]
+  },
+  {
+   "name": "parentTs grandparent",
+   "edits": [
+    [
+     "ts.getD (ts.length - 1) 0\n",
+     "ts.getD (ts.length - 2) 0\n"
+    ]
+   ]
+  },
+  {
+   "name": "parentTs genesis",
+   "edits": [
+    [
+     "ts.getD (ts.length - 1) 0\n",
+     "ts.getD 0 0\n"
+    ]
+   ]
+  },
+  {
+   "name": "parentTs zero",
+   "edits": [
+    [
+     "ts.getD (ts.length - 1) 0\n",
+     "0 * ts.length\n"
+    ]
+   ]
+  },
+  {
+   "name": "mtp window 9",
+   "edits": [
+    [
+     "ts.getD (ts.length - min ts.length 11 + min ts.length 11 / 2) 0",
+     "ts.getD (ts.length - min ts.length 9 + min ts.length 9 / 2) 0"
+    ]
+   ]
+  },
+  {
+   "name": "mtp window 10",
+   "edits": [
+    [
+     "ts.getD (ts.length - min ts.length 11 + min ts.length 11 / 2) 0",
+     "ts.getD (ts.length - min ts.length 10 + min ts.length 10 / 2) 0"
+    ]
+   ]
+  },
+  {
+   "name": "mtp window 12",
+   "edits": [
+    [
+     "ts.getD (ts.length - min ts.length 11 + min ts.length 11 / 2) 0",
+     "ts.getD (ts.length - min ts.length 12 + min ts.length 12 / 2) 0"
+    ]
+   ],
+   "same_rule": "h - 12 + 6 = h - 11 + 5"
+  },
+  {
+   "name": "mtp window 13",
+   "edits": [
+    [
+     "ts.getD (ts.length - min ts.length 11 + min ts.length 11 / 2) 0",
+     "ts.getD (ts.length - min ts.length 13 + min ts.length 13 / 2) 0"
+    ]
+   ]
+  },
+  {
+   "name": "mtp lower index",
+   "edits": [
+    [
+     "ts.getD (ts.length - min ts.length 11 + min ts.length 11 / 2) 0",
+     "ts.getD (ts.length - min ts.length 11 + min ts.length 11 / 2 - 1) 0"
+    ]
+   ]
+  },
+  {
+   "name": "mtp upper index",
+   "edits": [
+    [
+     "ts.getD (ts.length - min ts.length 11 + min ts.length 11 / 2) 0",
+     "ts.getD (ts.length - min ts.length 11 + min ts.length 11 / 2 + 1) 0"
+    ]
+   ]
+  },
+  {
+   "name": "mtp (k-1)/2",
+   "edits": [
+    [
+     "ts.getD (ts.length - min ts.length 11 + min ts.length 11 / 2) 0",
+     "ts.getD (ts.length - min ts.length 11 + (min ts.length 11 - 1) / 2) 0"
+    ]
+   ]
+  },
+  {
+   "name": "mtp oldest",
+   "edits": [
+    [
+     "ts.getD (ts.length - min ts.length 11 + min ts.length 11 / 2) 0",
+     "ts.getD (ts.length - min ts.length 11) 0"
+    ]
+   ]
+  },
+  {
+   "name": "mtp parent",
+   "edits": [
+    [
+     "ts.getD (ts.length - min ts.length 11 + min ts.length 11 / 2) 0",
+     "ts.getD (ts.length - 1) 0"
+    ]
+   ]
+  },
+  {
+   "name": "tsValid empty ok",
+   "edits": [
+    [
+     "  !ts.isEmpty && decide (parentTimestamp ts ≤ t)",
+     "  decide (parentTimestamp ts ≤ t)"
+    ]
+   ]
+  },
+  {
+   "name": "tsValid no parent",
+   "edits": [
+    [
+     "decide (parentTimestamp ts ≤ t) && ",
+     ""
+    ]
+   ]
+  },
+  {
+   "name": "tsValid parent strict",
+   "edits": [
+    [
+     "parentTimestamp ts ≤ t)",
+     "parentTimestamp ts < t)"
+    ]
+   ]
+  },
+  {
+   "name": "tsValid no mtp",
+   "edits": [
+    [
+     "decide (mtp11 ts < t) &&\n    ",
+     ""
+    ]
+   ]
+  },
+  {
+   "name": "tsValid mtp <=",
+   "edits": [
+    [
+     "mtp11 ts < t)",
+     "mtp11 ts ≤ t)"
+    ]
+   ]
+  },
+  {
+   "name": "tsValid no ceiling",
+   "edits": [
+    [
+     " &&\n    decide (t ≤ MAX_CONSENSUS_TIMESTAMP)",
+     ""
+    ]
+   ]
+  },
+  {
+   "name": "tsValid ceiling strict",
+   "edits": [
+    [
+     "decide (t ≤ MAX_CONS",
+     "decide (t < MAX_CONS"
+    ]
+   ]
+  },
+  {
+   "name": "history empty ok",
+   "edits": [
+    [
+     "  !ts.isEmpty && decide (ts.getD 0 0 ≤ MAX_CONSENSUS_TIMESTAMP)",
+     "  decide (ts.getD 0 0 ≤ MAX_CONSENSUS_TIMESTAMP)"
+    ]
+   ]
+  },
+  {
+   "name": "history no genesis ceiling",
+   "edits": [
+    [
+     "decide (ts.getD 0 0 ≤ MAX_CONSENSUS_TIMESTAMP) &&\n    ",
+     ""
+    ]
+   ]
+  },
+  {
+   "name": "history genesis strict",
+   "edits": [
+    [
+     "ts.getD 0 0 ≤ MAX",
+     "ts.getD 0 0 < MAX"
+    ]
+   ]
+  },
+  {
+   "name": "history skips height 1",
+   "edits": [
+    [
+     "fun i => i == 0 ||",
+     "fun i => decide (i ≤ 1) ||"
+    ]
+   ]
+  },
+  {
+   "name": "history skips tip",
+   "edits": [
+    [
+     "(List.range ts.length).all",
+     "(List.range (ts.length - 1)).all"
+    ]
+   ]
+  },
+  {
+   "name": "history against self",
+   "edits": [
+    [
+     "(ts.take i)",
+     "(ts.take (i + 1))"
+    ]
+   ]
+  },
+  {
+   "name": "history always false",
+   "edits": [
+    [
+     "  !ts.isEmpty && decide (ts.getD 0 0 ≤",
+     "  false && decide (ts.getD 0 0 ≤"
+    ]
+   ]
+  },
+  {
+   "name": "template no clock",
+   "edits": [
+    [
+     "max (max localClock (parentTimestamp ts)) (mtp11 ts + 1)",
+     "max (0 * localClock + parentTimestamp ts) (mtp11 ts + 1)"
+    ]
+   ]
+  },
+  {
+   "name": "template no parent",
+   "edits": [
+    [
+     "max (max localClock (parentTimestamp ts)) (mtp11 ts + 1)",
+     "max localClock (mtp11 ts + 1)"
+    ]
+   ]
+  },
+  {
+   "name": "template no mtp",
+   "edits": [
+    [
+     "max (max localClock (parentTimestamp ts)) (mtp11 ts + 1)",
+     "max localClock (parentTimestamp ts)"
+    ]
+   ]
+  },
+  {
+   "name": "template +2",
+   "edits": [
+    [
+     "max (max localClock (parentTimestamp ts)) (mtp11 ts + 1)",
+     "max (max localClock (parentTimestamp ts)) (mtp11 ts + 2)"
+    ]
+   ]
+  },
+  {
+   "name": "template min clock",
+   "edits": [
+    [
+     "max (max localClock (parentTimestamp ts)) (mtp11 ts + 1)",
+     "max (parentTimestamp ts) (max (min localClock (parentTimestamp ts)) (mtp11 ts + 1))"
+    ]
+   ]
+  },
+  {
+   "name": "poly 195766423245048",
+   "edits": [
+    [
+     "195766423245049 * ",
+     "195766423245048 * "
+    ]
+   ],
+   "same_rule": "gives the same rounded factor for all 65536 fractions; frac is below ASERT_RADIX because the remainder is below the half-life"
+  },
+  {
+   "name": "poly 195766423245050",
+   "edits": [
+    [
+     "195766423245049 * ",
+     "195766423245050 * "
+    ]
+   ],
+   "same_rule": "gives the same rounded factor for all 65536 fractions; frac is below ASERT_RADIX because the remainder is below the half-life"
+  },
+  {
+   "name": "poly 971821375",
+   "edits": [
+    [
+     "971821376 * ",
+     "971821375 * "
+    ]
+   ]
+  },
+  {
+   "name": "poly 971821377",
+   "edits": [
+    [
+     "971821376 * ",
+     "971821377 * "
+    ]
+   ],
+   "same_rule": "gives the same rounded factor for all 65536 fractions; frac is below ASERT_RADIX because the remainder is below the half-life"
+  },
+  {
+   "name": "poly 5126",
+   "edits": [
+    [
+     "5127 * ",
+     "5126 * "
+    ]
+   ]
+  },
+  {
+   "name": "poly 5128",
+   "edits": [
+    [
+     "5127 * ",
+     "5128 * "
+    ]
+   ]
+  },
+  {
+   "name": "poly no rounding",
+   "edits": [
+    [
+     " + 2 ^ 47)",
+     ")"
+    ]
+   ]
+  },
+  {
+   "name": "poly round 2^46",
+   "edits": [
+    [
+     "2 ^ 47",
+     "2 ^ 46"
+    ]
+   ]
+  },
+  {
+   "name": "poly /2^47",
+   "edits": [
+    [
+     "/ 2 ^ 48",
+     "/ 2 ^ 47"
+    ]
+   ]
+  },
+  {
+   "name": "poly linear",
+   "edits": [
+    [
+     "(195766423245049 * frac + 971821376 * frac ^ 2 + 5127 * frac ^ 3 + 2 ^ 47) / 2 ^ 48",
+     "frac"
+    ]
+   ]
+  },
+  {
+   "name": "shift q>0",
+   "edits": [
+    [
+     "if 0 ≤ q then",
+     "if 0 < q then"
+    ]
+   ],
+   "same_rule": "both shifts by 0 give x"
+  },
+  {
+   "name": "shift right -1",
+   "edits": [
+    [
+     "x >>> (-q).toNat",
+     "x >>> ((-q).toNat - 1)"
+    ]
+   ]
+  },
+  {
+   "name": "shift left +1",
+   "edits": [
+    [
+     "x <<< q.toNat",
+     "x <<< (q.toNat + 1)"
+    ]
+   ]
+  },
+  {
+   "name": "shift no left",
+   "edits": [
+    [
+     "x <<< q.toNat",
+     "x"
+    ]
+   ]
+  },
+  {
+   "name": "clamp no min",
+   "edits": [
+    [
+     "max MIN_TARGET (min MAX_TARGET x)",
+     "min MAX_TARGET x"
+    ]
+   ]
+  },
+  {
+   "name": "clamp no max",
+   "edits": [
+    [
+     "max MIN_TARGET (min MAX_TARGET x)",
+     "max MIN_TARGET x"
+    ]
+   ]
+  },
+  {
+   "name": "asert sign",
+   "edits": [
+    [
+     "timeDelta - (heightDelta : Int) * (TARGET_SPACING_SECS : Int)\n",
+     "(heightDelta : Int) * (TARGET_SPACING_SECS : Int) - timeDelta\n"
+    ]
+   ]
+  },
+  {
+   "name": "asert height+1",
+   "edits": [
+    [
+     "timeDelta - (heightDelta : Int) * (T",
+     "timeDelta - ((heightDelta : Int) + 1) * (T"
+    ]
+   ]
+  },
+  {
+   "name": "asert tdiv/tmod",
+   "edits": [
+    [
+     "Int.ediv drift",
+     "Int.tdiv drift"
+    ]
+   ]
+  },
+  {
+   "name": "asert tmod",
+   "edits": [
+    [
+     "Int.emod drift",
+     "Int.tmod drift"
+    ]
+   ]
+  },
+  {
+   "name": "asert frac 0",
+   "edits": [
+    [
+     "let frac := r * ASERT_RADIX / ASERT_HALF_LIFE_SECS",
+     "let frac := 0 * r"
+    ]
+   ]
+  },
+  {
+   "name": "asert frac round up",
+   "edits": [
+    [
+     "let frac := r * ASERT_RADIX / ASERT_HALF_LIFE_SECS",
+     "let frac := (r * ASERT_RADIX + ASERT_HALF_LIFE_SECS - 1) / ASERT_HALF_LIFE_SECS"
+    ]
+   ]
+  },
+  {
+   "name": "asert no radix div",
+   "edits": [
+    [
+     "anchor * asertPoly frac / ASERT_RADIX",
+     "anchor * asertPoly frac"
+    ]
+   ]
+  },
+  {
+   "name": "asert BCH order",
+   "edits": [
+    [
+     "clampTarget (shiftBy (anchor * asertPoly frac / ASERT_RADIX) q)",
+     "clampTarget (shiftBy (anchor * asertPoly frac) (q - 16))"
+    ]
+   ]
+  },
+  {
+   "name": "asert no clamp",
+   "edits": [
+    [
+     "  clampTarget (shiftBy (a",
+     "  (shiftBy (a"
+    ]
+   ]
+  },
+  {
+   "name": "expected h",
+   "edits": [
+    [
+     "asertNextTarget (expand genesisNBits) (h - 1) ((parentTs : Int) - (genesisTs : Int))",
+     "asertNextTarget (expand genesisNBits) h ((parentTs : Int) - (genesisTs : Int))"
+    ]
+   ]
+  },
+  {
+   "name": "expected h-2",
+   "edits": [
+    [
+     "asertNextTarget (expand genesisNBits) (h - 1) ((parentTs : Int) - (genesisTs : Int))",
+     "asertNextTarget (expand genesisNBits) (h - 2) ((parentTs : Int) - (genesisTs : Int))"
+    ]
+   ]
+  },
+  {
+   "name": "expected ts swapped",
+   "edits": [
+    [
+     "asertNextTarget (expand genesisNBits) (h - 1) ((parentTs : Int) - (genesisTs : Int))",
+     "asertNextTarget (expand genesisNBits) (h - 1) ((genesisTs : Int) - (parentTs : Int))"
+    ]
+   ]
+  },
+  {
+   "name": "expected ignores genesisTs",
+   "edits": [
+    [
+     "asertNextTarget (expand genesisNBits) (h - 1) ((parentTs : Int) - (genesisTs : Int))",
+     "asertNextTarget (expand genesisNBits) (h - 1) ((parentTs : Int) - 0 * (genesisTs : Int))"
+    ]
+   ]
+  },
+  {
+   "name": "expected raw nbits",
+   "edits": [
+    [
+     "asertNextTarget (expand genesisNBits) (h - 1) ((parentTs : Int) - (genesisTs : Int))",
+     "asertNextTarget genesisNBits (h - 1) ((parentTs : Int) - (genesisTs : Int))"
+    ]
+   ]
+  },
+  {
+   "name": "expected Nat subtraction",
+   "edits": [
+    [
+     "asertNextTarget (expand genesisNBits) (h - 1) ((parentTs : Int) - (genesisTs : Int))",
+     "asertNextTarget (expand genesisNBits) (h - 1) ((parentTs - genesisTs : Nat) : Int)"
+    ]
+   ]
+  },
+  {
+   "name": "expected frozen",
+   "edits": [
+    [
+     "asertNextTarget (expand genesisNBits) (h - 1) ((parentTs : Int) - (genesisTs : Int))",
+     "asertNextTarget (expand genesisNBits) (0 * h) (0 * parentTs * genesisTs : Nat)"
+    ]
+   ]
+  },
+  {
+   "name": "nBitsValid height 0",
+   "edits": [
+    [
+     "decide (1 ≤ h) && decide (nBits = compress (expectedTarget genesisNBits genesisTs parentTs h))",
+     "decide (nBits = compress (expectedTarget genesisNBits genesisTs parentTs h))"
+    ]
+   ]
+  },
+  {
+   "name": "nBitsValid h>=2",
+   "edits": [
+    [
+     "decide (1 ≤ h) && decide (nBits = compress (expectedTarget genesisNBits genesisTs parentTs h))",
+     "decide (2 ≤ h) && decide (nBits = compress (expectedTarget genesisNBits genesisTs parentTs h))"
+    ]
+   ]
+  },
+  {
+   "name": "nBitsValid always",
+   "edits": [
+    [
+     "decide (1 ≤ h) && decide (nBits = compress (expectedTarget genesisNBits genesisTs parentTs h))",
+     "decide (0 * genesisNBits * genesisTs * parentTs * h * nBits = 0)"
+    ]
+   ]
+  },
+  {
+   "name": "nBitsValid <=",
+   "edits": [
+    [
+     "decide (1 ≤ h) && decide (nBits = compress (expectedTarget genesisNBits genesisTs parentTs h))",
+     "decide (1 ≤ h) && decide (nBits ≤ compress (expectedTarget genesisNBits genesisTs parentTs h))"
+    ]
+   ]
+  },
+  {
+   "name": "nBitsValid by expand",
+   "edits": [
+    [
+     "decide (1 ≤ h) && decide (nBits = compress (expectedTarget genesisNBits genesisTs parentTs h))",
+     "decide (1 ≤ h) && decide (expand nBits ≤ expectedTarget genesisNBits genesisTs parentTs h)"
+    ]
+   ]
+  }
+ ]
+}

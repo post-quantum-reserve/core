@@ -54,8 +54,11 @@ fn stopping() -> StoreError {
 pub struct Shared(pub Arc<Link>);
 
 impl Peers for Shared {
-    fn add_block(&self, block: &[u8]) -> Result<Added, StoreError> {
-        let outcome = self.0.with(|service| service.add_block(block));
+    fn add_block(&self, block: &[u8], prefer: bool) -> Result<Added, StoreError> {
+        let outcome = self.0.with(|service| match prefer {
+            true => service.prefer_block(block),
+            false => service.add_block(block),
+        });
         // Without a whole header it is no block.
         let outcome = outcome.ok_or_else(stopping)??;
         Ok(outcome.map_or(Added::Invalid, |outcome| outcome.added))

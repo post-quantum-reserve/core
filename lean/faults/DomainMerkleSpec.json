@@ -1,0 +1,228 @@
+{
+ "spec": "lean/domain-merkle/DomainMerkle/DomainMerkleSpec.lean",
+ "proofs": [
+  "DomainMerkle.DomainMerkleProofs"
+ ],
+ "vectors": {
+  "export-vectors": "vectors/domain_merkle_vectors.json"
+ },
+ "faults": [
+  {
+   "name": "leaf tag 3",
+   "edits": [
+    [
+     "leafTag : UInt8 := 0x00",
+     "leafTag : UInt8 := 0x03"
+    ]
+   ]
+  },
+  {
+   "name": "leaf tag is the node tag",
+   "edits": [
+    [
+     "leafTag : UInt8 := 0x00",
+     "leafTag : UInt8 := 0x01"
+    ]
+   ]
+  },
+  {
+   "name": "leaf tag is the padding tag",
+   "edits": [
+    [
+     "leafTag : UInt8 := 0x00",
+     "leafTag : UInt8 := 0x02"
+    ]
+   ]
+  },
+  {
+   "name": "node tag 3",
+   "edits": [
+    [
+     "nodeTag : UInt8 := 0x01",
+     "nodeTag : UInt8 := 0x03"
+    ]
+   ]
+  },
+  {
+   "name": "padding tag 3",
+   "edits": [
+    [
+     "paddingTag : UInt8 := 0x02",
+     "paddingTag : UInt8 := 0x03"
+    ]
+   ]
+  },
+  {
+   "name": "padding tag is the node tag",
+   "edits": [
+    [
+     "paddingTag : UInt8 := 0x02",
+     "paddingTag : UInt8 := 0x01"
+    ]
+   ]
+  },
+  {
+   "name": "node children swapped",
+   "edits": [
+    [
+     "H nodeTag (left ++ right)",
+     "H nodeTag (right ++ left)"
+    ]
+   ]
+  },
+  {
+   "name": "node drops the right child",
+   "edits": [
+    [
+     "H nodeTag (left ++ right)",
+     "H nodeTag (left ++ right.take 0)"
+    ]
+   ]
+  },
+  {
+   "name": "padding hashes a byte",
+   "edits": [
+    [
+     "  H paddingTag []",
+     "  H paddingTag [0]"
+    ]
+   ]
+  },
+  {
+   "name": "depth rounds down",
+   "edits": [
+    [
+     "depth ((n + 1) / 2) + 1",
+     "depth (n / 2) + 1"
+    ]
+   ]
+  },
+  {
+   "name": "depth of one leaf is one",
+   "edits": [
+    [
+     "if n ≤ 1 then 0 else",
+     "if n ≤ 1 then n else"
+    ]
+   ]
+  },
+  {
+   "name": "sibling index off",
+   "edits": [
+    [
+     "if i % 2 = 0 then i + 1 else i - 1",
+     "if i % 2 = 0 then i + 1 else i + 1"
+    ]
+   ]
+  },
+  {
+   "name": "combine ignores the side",
+   "edits": [
+    [
+     "if i % 2 = 0 then nodeDigest H cur s else nodeDigest H s cur",
+     "if i % 2 = 0 then nodeDigest H cur s else nodeDigest H cur s"
+    ]
+   ]
+  },
+  {
+   "name": "combine sides swapped",
+   "edits": [
+    [
+     "if i % 2 = 0 then nodeDigest H cur s else nodeDigest H s cur",
+     "if i % 2 = 1 then nodeDigest H cur s else nodeDigest H s cur"
+    ]
+   ]
+  },
+  {
+   "name": "last leaf duplicated",
+   "edits": [
+    [
+     "(paddingDigest H)\n\n/-- One level",
+     "((leaves.map (leafDigest H)).getLastD (paddingDigest H))\n\n/-- One level"
+    ]
+   ]
+  },
+  {
+   "name": "odd node promoted",
+   "edits": [
+    [
+     "  | a :: b :: rest => nodeDigest H a b :: nextLevel H rest\n  | _ => []",
+     "  | a :: b :: rest => nodeDigest H a b :: nextLevel H rest\n  | l => l"
+    ]
+   ],
+   "same_rule": "a level always has 2^k entries, so no node is ever odd"
+  },
+  {
+   "name": "verify any index",
+   "edits": [
+    [
+     "leafIndex < leafCount ∧ π.length",
+     "True ∧ π.length"
+    ]
+   ]
+  },
+  {
+   "name": "verify index equal to the count",
+   "edits": [
+    [
+     "leafIndex < leafCount ∧ π.length",
+     "leafIndex ≤ leafCount ∧ π.length"
+    ]
+   ]
+  },
+  {
+   "name": "verify any proof length",
+   "edits": [
+    [
+     "π.length = depth leafCount ∧",
+     "True ∧"
+    ]
+   ]
+  },
+  {
+   "name": "verify longer proofs",
+   "edits": [
+    [
+     "π.length = depth leafCount ∧",
+     "π.length ≥ depth leafCount ∧"
+    ]
+   ]
+  },
+  {
+   "name": "verify any sibling length",
+   "edits": [
+    [
+     "(∀ s ∈ π, s.length = 32) ∧",
+     "True ∧"
+    ]
+   ]
+  },
+  {
+   "name": "verify no root",
+   "edits": [
+    [
+     "foldProof H (leafDigest H leafBytes) leafIndex π = expectedRoot)",
+     "(foldProof H (leafDigest H leafBytes) leafIndex π).length = expectedRoot.length)"
+    ]
+   ]
+  },
+  {
+   "name": "fold keeps the index",
+   "edits": [
+    [
+     "foldProof H (combine H cur s idx) (idx / 2) rest",
+     "foldProof H (combine H cur s idx) idx rest"
+    ]
+   ]
+  },
+  {
+   "name": "proof keeps the index",
+   "edits": [
+    [
+     "proofFrom H d (idx / 2) (nextLevel H L)",
+     "proofFrom H d idx (nextLevel H L)"
+    ]
+   ]
+  }
+ ]
+}
