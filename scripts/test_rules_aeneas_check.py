@@ -236,10 +236,10 @@ class Check(unittest.TestCase):
                 ("pub const F: u8 = 7;\n", "= 7", "= 8"),
                 ("pub fn f(x: u8, y: u8) -> u8 { x - y }\n", "x - y", "y - x"),
                 # Two types with one name.
-                ("pub trait N { const N: u8; }\nfn n<T: N>(_: T) -> u8 { T::N }\npub fn f() -> u8 {\n"
-                 "    struct S;\n    impl N for S { const N: u8 = 1; }\n    let one = S;\n    {\n        struct S;\n"
-                 "        impl N for S { const N: u8 = 2; }\n        let two = S;\n        n(one)\n    }\n}\n",
-                 "n(one)", "n(two)"),
+                ("pub trait N { const N: u8; }\nfn n<T: N>() -> u8 { T::N }\npub fn f() -> u8 {\n"
+                 "    struct S;\n    impl N for S { const N: u8 = 1; }\n    type A = S;\n    {\n        struct S;\n"
+                 "        impl N for S { const N: u8 = 2; }\n        type B = S;\n        n::<A>()\n    }\n}\n",
+                 "n::<A>", "n::<B>"),
                 # Only the method of Debug is left out.
                 ("pub struct S;\nimpl S {\n    pub fn fmt(_: &u8, _: &mut u8) -> bool { true }\n}\n", "true", "false")]:
             self.env["UNDERSTOOD"] = f"s/{one}/{other}/"
@@ -370,7 +370,7 @@ class Check(unittest.TestCase):
 pub fn f(x: u64) -> u64 { x.funnel_shl(x, 0) }
 trait Shift { fn funnel_shl(self, _: u64, _: u32) -> u64; }
 impl Shift for u64 { fn funnel_shl(self, _: u64, _: u32) -> u64 { 0 } }
-""", "a method with this name may be added to the standard library in the future")
+""", "error: a method with this name may be added to the standard library in the future")
         # Without its overflow checks, the translation would say that a sum may wrap around.
         self.write("Cargo.toml", "\n[profile.dev]\noverflow-checks = false\n", append=True)
         result = self.check()
