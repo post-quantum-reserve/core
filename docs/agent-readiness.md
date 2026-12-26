@@ -50,7 +50,7 @@ Any future MCP adapter holds no keys, never asks for one, has no broadcast, and 
 - **Hosted:** read-only.
 - **Local, on the owner's computer:** it can also set up, start and pause mining (item T13). The owner approves the first start and sets the limits outside the chat, and the agent cannot raise them. It cannot spend.
 
-Both are planned for the public testnet. #96 deliverable 4 scopes the read-only part. A2A does not apply to the chain itself.
+Both are planned for the public testnet. A separate claim checker (#707) comes first: it is local, read-only and needs no node. #96 deliverable 4 scopes the read-only part. A2A does not apply to the chain itself.
 
 ---
 *Assisted-by: Claude Code (Anthropic)*
