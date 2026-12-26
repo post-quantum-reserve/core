@@ -9,12 +9,12 @@ use core_types::u256::U256;
 use core_types::Hash32;
 use devnet::genesis::GENESIS_ID;
 use node::rules::sha3;
-use node_rpc::client::call;
+use node_rpc::client::{call, CallError};
 use node_rpc::hex::Hex;
 use node_rpc::mining::solve;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::net::{SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -54,7 +54,6 @@ impl Drop for Dir {
 fn program(dir: &Path, options: &[&str]) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_pqr-node"));
     command.arg("run").arg(dir).args(options);
-    command.stdout(Stdio::piped()).stderr(Stdio::piped());
     command
 }
 
@@ -82,8 +81,13 @@ impl Drop for Node {
 impl Node {
     fn start(dir: &Path, options: &[&str]) -> Node {
         // Port 0: the system chooses a free one.
-        let options = [options, &["--rpc-port", "0"]].concat();
-        let mut child = program(dir, &options).spawn().unwrap();
+        Node::watch(program(dir, &[options, &["--rpc-port", "0"]].concat()))
+    }
+
+    /// Starts this command and waits until the node says where it is.
+    fn watch(mut command: Command) -> Node {
+        command.stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut child = command.spawn().unwrap();
         let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
         let mut find = |start: &str| {
             let mut lines = lines.by_ref().map_while(Result::ok);
@@ -117,28 +121,46 @@ impl Node {
 
     /// Mines blocks and returns them.
     fn mine(&self, count: usize, payee: &Hash32) -> Vec<Vec<u8>> {
+        (0..count).map(|_| self.mine_one(payee).unwrap()).collect()
+    }
+
+    /// The error is that of the node, if it refuses the block or has ended.
+    fn mine_one(&self, payee: &Hash32) -> Result<Vec<u8>, CallError> {
         #[derive(Deserialize)]
         struct Template {
             target: Hex<Hash32>,
             block: Hex<Vec<u8>>,
         }
-        let one = |_| {
-            let params = json!({ "locking_digest": Hex(*payee) });
-            let template: Template = call(self.rpc, "getblocktemplate", params).unwrap();
-            let mut block = template.block.0;
-            let target = U256::from_be_bytes(&template.target.0);
-            assert!(solve(&mut block, &target, 10_000));
-            let answer = self.call("submitblock", json!({ "block": Hex(&block[..]) }));
-            assert_eq!(answer["status"], "active");
-            block
-        };
-        (0..count).map(one).collect()
+        let params = json!({ "locking_digest": Hex(*payee) });
+        let template: Template = call(self.rpc, "getblocktemplate", params)?;
+        let mut block = template.block.0;
+        let target = U256::from_be_bytes(&template.target.0);
+        assert!(solve(&mut block, &target, 10_000));
+        let answer: Value = call(self.rpc, "submitblock", json!({ "block": Hex(&block[..]) }))?;
+        assert_eq!(answer["status"], "active");
+        Ok(block)
     }
 
     /// Ends the node at once, as a power cut of the program would.
     fn kill(mut self) {
         self.child.kill().unwrap();
         self.child.wait().unwrap();
+    }
+
+    /// Waits until the node has ended by itself, and returns its exit code and what it said then.
+    fn end(mut self) -> (Option<i32>, String) {
+        let start = Instant::now();
+        let status = loop {
+            if let Some(status) = self.child.try_wait().unwrap() {
+                break status;
+            }
+            assert!(start.elapsed() < PATIENCE, "the node goes on");
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        let mut error = String::new();
+        let mut from = self.child.stderr.take().unwrap();
+        from.read_to_string(&mut error).unwrap();
+        (status.code(), error)
     }
 
     /// Asks the node to stop, and waits until it has.
@@ -267,6 +289,9 @@ fn a_restart_does_not_end_the_first_sync() {
     let is_done = |node: &Node| node.call("getnetworkinfo", json!({}))["first_sync_done"] == true;
     let node = Node::start(&dir, &options);
     agree(&[&one, &node]);
+    until("it has all blocks", || {
+        node.call("getnetworkinfo", json!({}))["synced"] == true
+    });
     assert!(!is_done(&node));
     node.kill();
     let node = Node::start(&dir, &options);
@@ -378,10 +403,43 @@ fn payments_reach_the_other_node_and_survive_a_restart() {
     agree(&[&miner, &shop]);
     assert_eq!(pending(&shop), 0);
 
+    // This payment has nobody to go to. After the restart no program asks the node for anything.
+    assert!(miner.stop().success());
     shop.call("sendtransaction", pay(&blocks[1]));
     shop.kill();
+    let miner = Node::start(&dirs.of("miner"), &LISTEN);
+    let seed = miner.address.unwrap().to_string();
     let shop = Node::start(&dirs.of("shop"), &["--seed", &seed]);
+    until("the miner has the second payment", || pending(&miner) == 1);
     assert_eq!(pending(&shop), 1);
+}
+
+/// A limit on the size of files stands for a full disk. The program must not go on with a store that
+/// refuses every block, and it must tell a service manager to start it again.
+#[cfg(unix)]
+#[test]
+fn a_node_that_cannot_write_a_block_ends() {
+    let dirs = Dir::new();
+    let dir = dirs.of("node");
+    let mut limited = Command::new("sh");
+    // 512-byte or 1,024-byte units. Without the trap the system would kill the program.
+    let limit = "trap '' XFSZ; ulimit -f 800; exec \"$0\" \"$@\"";
+    limited.args(["-c", limit, env!("CARGO_BIN_EXE_pqr-node"), "run"]);
+    limited.arg(&dir).args(["--rpc-port", "0"]);
+    let node = Node::watch(limited);
+    // Mines until the node refuses a block or is gone.
+    let mined = (0..20_000)
+        .take_while(|_| node.mine_one(&[1; 32]).is_ok())
+        .count();
+    assert!((1..20_000).contains(&mined), "{mined}");
+    let (code, error) = node.end();
+    assert_eq!(code, Some(1), "{error}");
+    assert!(error.contains("cannot go on"), "{error}");
+
+    // With room again it has all blocks that it accepted, and goes on.
+    let node = Node::start(&dir, &[]);
+    assert!(node.height() >= mined as u64);
+    node.mine(1, &[1; 32]);
 }
 
 #[test]

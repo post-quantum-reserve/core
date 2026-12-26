@@ -127,7 +127,7 @@ Only `pqr-node` has this method. It says how the node stands with [other nodes](
 | `listening` | The address that accepts connections, or `null` |
 | `connections` | How many connections there are |
 | `first_sync_done` | Whether the node has looked for the best chain and caught up with it |
-| `synced` | Whether it has every block that anybody has shown it |
+| `synced` | Whether it has caught up with the chains that others have shown it. It stays `true` until more than 16 blocks are missing |
 | `best_header_height` | The height of the best chain by its headers. Its blocks may still be missing |
 | `last_failure` | The last failure of this computer, such as a full disk, or `null` |
 
