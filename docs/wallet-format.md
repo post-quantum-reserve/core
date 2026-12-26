@@ -12,7 +12,7 @@ Integers are little-endian. `‖` joins bytes. The transaction encoding, the dom
 | --- | --- | --- |
 | Default signature scheme | `SLH-DSA-SHAKE-128s` | Every address already depends on Keccak, so such a coin depends on one hash family instead of two. The price is speed: on a computer with SHA-256 instructions, `SLH-DSA-SHA2-128s` was about 7 times faster. The testnet should measure signing times on phones and small computers before Mainnet wallets settle this |
 | Prefixes `tpqr` and `rpqr` | Test networks only | Mainnet's prefix is chosen with the coin's final name |
-| Salt in each address | None | Undecided, see section 3 |
+| Salt in each address | None | Decided for shared custody (`0x01`), see section 3 |
 | Wallet file | Not encrypted | Test coins have no value. Mainnet wallets need encryption |
 
 ## 2. Keys
@@ -51,7 +51,7 @@ Addresses and seeds are [Bech32m](https://github.com/bitcoin/bips/blob/master/bi
 
 A reader accepts lower case or upper case, but no mixture. It refuses a wrong checksum, an unknown prefix, another network, another version, another length and a spare last bit that is not 0. The checksum finds every error in up to 4 characters, and misses other errors about once in a billion.
 
-A **salt** would let one key stand behind several addresses that nobody can link. It would come with a new coin type, whose locking digest covers the salt. An address would still be a 32-byte digest, so this format would not change, and a wallet could take the salt from bytes 48 onwards of the same `SHAKE256` output, so existing seeds would still recover everything.
+A **salt** would let one key stand behind several addresses that nobody can link. It would come with a new coin type, whose locking digest covers the salt. An address would still be a 32-byte digest, so this format would not change. The [draft RFC for coin types](../rfcs/proposals/003-coin-types.md) proposes that type (`0x01`) and one derivation for the salt in its §4.4. That derivation also holds for a policy with one key. Such a coin needs more than the recovery text of §5: the backup must also hold the policy and the salt secret.
 
 ## 4. Signing requests
 
@@ -85,7 +85,7 @@ A computing error during signing can produce a signature that lets others forge 
 
 ## 5. Recovery
 
-The recovery text and the genesis ID are enough to find every coin.
+The recovery text and the genesis ID are enough to find every coin of today's single-key type.
 
 A program that restores a wallet searches the chain for the keys of both schemes on both branches. It starts with the indexes 0 to 19 of each and always keeps 20 unused indexes after the last used one. "Used" means that an output with its locking digest was ever on the chain, spent or not. A wallet therefore never gives out an address with 20 or more unused ones before it.
 

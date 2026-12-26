@@ -174,7 +174,7 @@ To keep Phase 0 / Testnet v0 free of premature trade-off lock-ins, this RFC **ex
 
 | Item | Current Baseline / Tracking | Status & Why Excluded From This Zero-Downside RFC |
 | --- | --- | --- |
-| Declarative `0x01` shared custody and `0x03` swap | [`wave2-tier1-consensus.md`](../specs/wave2-tier1-consensus.md) §7, `#105` F1 & F15 | Requires `§8(a)` `G1`/`G2` Lean specs & proofs before Mainnet admission (including `0x03` hash choice) |
+| Declarative `0x01` shared custody and `0x03` swap | [`wave2-tier1-consensus.md`](../specs/wave2-tier1-consensus.md) §7, `#105` F1 & F15 | Requires `§8(a)` `G1`/`G2` Lean specs & proofs before Mainnet admission. The [coin-type RFC](./003-coin-types.md) specifies both and proposes SHA-256 with a 32-byte secret for `0x03` |
 | Optional `+32 B` `chain_mmr_root` (`0x05`) | [`#72`](https://github.com/post-quantum-reserve/core/issues/72) Decision 1, `wave2` §7 | [Omitted](https://github.com/post-quantum-reserve/core/issues/72#issuecomment-8017617136) by the maintainer on 2026-12-24 |
 | Category-5 Cold Vault `SLH-DSA-SHAKE-256s` | [`#72`](https://github.com/post-quantum-reserve/core/issues/72) Decision 2 | [Omitted](https://github.com/post-quantum-reserve/core/issues/72#issuecomment-7994314719) by the maintainer on 2026-12-23 |
 | Consensus UTXO root | [`wave2-tier1-consensus.md`](../specs/wave2-tier1-consensus.md) §1 (`W2-A`), [`comparative-chain-canvass.md`](../../docs/comparative-chain-canvass.md) | **Already closed (permanently rejected)** in `wave2` §1 `W2-A` (ratified Testnet v0 target specification; consensus admission remains gated on §8(a)); off-consensus HBM STARK/PIR options stay tracked in [`#104`](https://github.com/post-quantum-reserve/core/issues/104) |
