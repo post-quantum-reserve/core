@@ -950,6 +950,32 @@ fn a_failing_disk() {
     assert_eq!(node.height(), 3);
 }
 
+/// A miner sends this node a block while a peer sends the same one. The store may be about to read
+/// the peer's one, which therefore stays. A missing file would count as a failure of the disk.
+#[test]
+fn the_same_block_from_a_miner() {
+    let (mut node, chain) = two_peers();
+    node.busy_store = true;
+    node.deliver(PeerId(1), chain.ids[1]);
+    let Some(Action::Add(id, body)) = node.acts.pop() else {
+        panic!()
+    };
+    let active = |tip| Outcome {
+        added: Added::Active,
+        tip,
+        invalid: None,
+    };
+    let now = node.now();
+    node.blocks.stored(&mut node.headers, id, active(id), now);
+    node.go_on();
+    assert_eq!(node.height(), 1);
+    assert!(node.bodies.contains(&u64::from(body.length)));
+    node.blocks
+        .added(&mut node.headers, id, Some(active(id)), false, now);
+    node.go_on();
+    assert!(node.bodies.is_empty());
+}
+
 /// The store has lost a block of a side branch that it had before.
 #[test]
 fn a_lost_parent_is_requested_again() {

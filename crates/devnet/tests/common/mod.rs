@@ -21,7 +21,7 @@ use node_rpc::jsonrpc::handle;
 use node_rpc::mining::solve;
 use node_rpc::service::Node;
 use serde_json::{json, Value};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Midnight on 2026-12-24. The chain's clock stands still, and block times follow the median.
 pub const NOW: u64 = 1_798_070_400;
@@ -31,12 +31,16 @@ pub const FEE: u64 = 20_000;
 
 pub struct TestNode<R = Rules<Spending>> {
     node: Node<DirFs, MemoryIndex, R>,
-    dir: PathBuf,
+    clock: fn() -> u64,
+    dir: Dir,
 }
 
-impl<R> Drop for TestNode<R> {
+/// A directory that goes when this is dropped.
+struct Dir(PathBuf);
+
+impl Drop for Dir {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
+        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 
@@ -69,14 +73,30 @@ impl<R: TemplateRules + Send> TestNode<R> {
     pub fn with(name: &str, rules: R, clock: fn() -> u64) -> Self {
         let dir = std::env::temp_dir().join(format!("pqr-devnet-{name}-{}", std::process::id()));
         std::fs::create_dir(&dir).unwrap();
-        let fs = DirFs::open(&dir).unwrap();
+        TestNode::open(Dir(dir), rules, clock)
+    }
+
+    fn open(dir: Dir, rules: R, clock: fn() -> u64) -> Self {
+        let fs = DirFs::open(&dir.0).unwrap();
         let index = MemoryIndex::default();
         let genesis = genesis_block().unwrap();
         let store = ChainStore::open(fs, 1 << 24, index, rules, GENESIS_ID, &genesis).unwrap();
-        TestNode {
-            node: Node::new("regtest", GENESIS_ID, store, clock),
-            dir,
-        }
+        let node = Node::new("regtest", GENESIS_ID, store, clock);
+        let node = node.keep_waiting_in(dir.0.join("waiting")).unwrap();
+        TestNode { node, clock, dir }
+    }
+
+    /// Its file of waiting payments.
+    pub fn file(&self) -> PathBuf {
+        self.dir.0.join("waiting")
+    }
+
+    /// Stops the node, lets `change` have its file of waiting payments, and starts it again.
+    pub fn restart(self, rules: R, change: impl FnOnce(&Path)) -> Self {
+        let TestNode { node, clock, dir } = self;
+        drop(node);
+        change(&dir.0.join("waiting"));
+        TestNode::open(dir, rules, clock)
     }
 
     /// The result, or the error's code and message.

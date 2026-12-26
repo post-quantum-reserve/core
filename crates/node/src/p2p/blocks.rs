@@ -547,7 +547,11 @@ impl BlockSync {
             Added::Active | Added::SideBranch => {
                 headers.block_is_stored(&block);
                 self.stall_time = (self.stall_time * 85 / 100).max(STALL_LEAST);
-                if let Some(Waiting { from, is_push, .. }) = self.forget(&block) {
+                // A program on this computer has sent the same block, and the store may be about to
+                // read the body of this one. It stays until [`BlockSync::added`].
+                let is_read = self.adding == Some(block);
+                let waiting = (!is_read).then(|| self.forget(&block)).flatten();
+                if let Some(Waiting { from, is_push, .. }) = waiting {
                     if outcome.added == Added::Active {
                         self.out.push(Action::WasUseful(from));
                         self.select(from, now);

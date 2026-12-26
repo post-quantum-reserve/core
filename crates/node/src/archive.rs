@@ -205,6 +205,11 @@ impl<F: ArchiveFs> BlockArchive<F> {
         self.end
     }
 
+    /// Whether an earlier error makes this archive refuse every block until it is reopened.
+    pub fn needs_reopen(&self) -> bool {
+        self.needs_reopen
+    }
+
     /// Adds a block and returns the mark of its record.
     ///
     /// The record is durable when this returns, so an index may refer to it from then on. After

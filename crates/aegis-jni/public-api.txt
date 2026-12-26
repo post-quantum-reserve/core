@@ -205,7 +205,6 @@ pub const aegis_jni::describe::CHANGE_USED_BY_ANOTHER: &str
 pub const aegis_jni::describe::DAY_OLD_SYNC: &str
 pub const aegis_jni::describe::EXPOSURE_LIMITS: &str
 pub const aegis_jni::describe::GIVEN_BEFORE_NOTE: &str
-pub const aegis_jni::describe::KEYS_NOT_RECORDED: &str
 pub const aegis_jni::describe::LEFT_BEHIND_UNKNOWN: &str
 pub const aegis_jni::describe::MOVE_ADDRESS_TAKEN: &str
 pub const aegis_jni::describe::NOT_A_MOVE: &str
@@ -213,6 +212,8 @@ pub const aegis_jni::describe::NO_HISTORY: &str
 pub const aegis_jni::describe::NO_RECEIVE_ADDRESS: &str
 pub const aegis_jni::describe::NO_RECEIVE_WINDOW: &str
 pub const aegis_jni::describe::RECEIVE_COPY_NOTE: &str
+pub const aegis_jni::describe::SIGNATURE_NOT_RECORDED: &str
+pub const aegis_jni::describe::SIGNATURE_NOT_RECORDED_ADVICE: &str
 pub const aegis_jni::describe::SINGLE_WAY: &str
 pub fn aegis_jni::describe::backup_advice(bool) -> &'static str
 pub fn aegis_jni::describe::backup_difference(aegis_check::backup::Difference, aegis_check::address::Network, &aegis_check::bip32::Enrollment, &aegis_check::bip32::Enrollment) -> alloc::string::String

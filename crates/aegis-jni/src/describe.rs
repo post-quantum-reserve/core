@@ -27,7 +27,7 @@ pub const RECEIVE_COPY_NOTE: &str = "Give the payer this address from the phone'
 
 pub const GIVEN_BEFORE_NOTE: &str = "No new address is left, so this is one you gave out before. No payment to it is known. Two payers using one address can see each other's payments.";
 
-pub const NO_RECEIVE_ADDRESS: &str = "There is no receive address to show. The server reports a payment to each one within the limit, except any set aside for a payment you confirmed. If you do not expect those payments, the server may be wrong: use another one. Otherwise sync again after an incoming payment confirms.";
+pub const NO_RECEIVE_ADDRESS: &str = "There is no receive address to show. For each one within the limit, the server reports a payment or shows its key, or it is set aside for a payment you confirmed. If you do not expect that, the server may be wrong: use another one, then sync again. Otherwise sync again after an incoming payment confirms.";
 
 pub const NO_RECEIVE_WINDOW: &str = "There is no receive address to show, because the receive window is 0.";
 
@@ -172,7 +172,7 @@ pub fn build_error(e: &BuildError) -> String {
         BuildError::Insufficient { short_by, committed } => format!("The free coins are {short_by} sats short of the amount and its fee. {committed} sats more are held back for payments you approved earlier."),
         BuildError::OverFeeOrSizeLimit => "Your coins cover this payment, but not within your fee cap and the size a signer can take. Try a lower fee rate or a smaller amount.".into(),
         BuildError::ChangeTooSmall => "What is left over is too small to return to you and too large to add to the fee. Change the amount a little, or lower the fee rate.".into(),
-        BuildError::NoFreshChange => "No unused change address is left. Sync again after your pending payments confirm, or use another server.".into(),
+        BuildError::NoFreshChange => "No unused change address is left. Sync again after your pending payments confirm. If you have none, the server may be wrong: use another one, then sync again.".into(),
     }
 }
 
@@ -196,7 +196,7 @@ pub fn move_error(e: &MoveError) -> String {
         MoveError::NothingWorthMoving { committed: 0 } => "No confirmed coin here is worth moving at this fee rate: the fee would use it up. Coins that are not confirmed yet cannot move.".into(),
         MoveError::NothingWorthMoving { committed } => format!("Nothing here can move at this fee rate without coins that are held back: {committed} sats are for payments you approved earlier."),
         MoveError::OverFeeOrSizeLimit => "These coins cannot move within your fee cap and the size a signer can take. Try a lower fee rate.".into(),
-        MoveError::NoFreshReceive => "The phone has no new receive address to move the coins to. Every one in reach is used, reserved or was given out before.".into(),
+        MoveError::NoFreshReceive => "The phone has no new receive address to move the coins to. Every one in reach is used, reserved or was given out before. If you do not expect that, the server may be wrong: use another one, then sync again.".into(),
     }
 }
 
@@ -208,8 +208,9 @@ pub const NOT_A_MOVE: &str = "This is not a move to one new address of yours. Go
 
 pub const SINGLE_WAY: &str = "Each address has a single way to spend, your account's key: the phone derived it with no script path.";
 
-/// A signed payment checked out, but the record of its keys (§4.6) was not saved.
-pub const KEYS_NOT_RECORDED: &str = "The phone could not save that this payment makes the keys of the addresses it spends from public. Until a sync shows the payment, the Exposed keys screen may count coins on them as not exposed, and a signer that repeats a signature nonce of this payment may go unnoticed.";
+/// A signed payment checked out, but the record of its signatures (§5.4) and keys (§4.6) was not saved.
+pub const SIGNATURE_NOT_RECORDED: &str = "The signature checks out, but the phone could not save its record of it. Without that record, a signer that repeats a secret number in a later payment could go unnoticed.";
+pub const SIGNATURE_NOT_RECORDED_ADVICE: &str = "Do not send it yet. The phone's storage may be full or failing. Free some space, then scan the signer's result again. If the signer no longer shows it, sign the same payment again.";
 
 pub const EXPOSURE_LIMITS: &str = "This covers only what your server showed the phone, which can be incomplete. The phone cannot know whether a computer wallet, a server or another person holds this account's extended public key, which exposes every address in it.";
 

@@ -1,6 +1,12 @@
 //! The node behind the interface: the chain, the transactions that wait for a block, and the
 //! methods. [`Mempool`] decides which transactions to keep and which to mine first
 //! (`docs/mempool.md`).
+//!
+//! Both are shared with the peer-to-peer side of the node, if it has one. New blocks and
+//! transactions then go through that side ([`Peers`]), so that the peers hear of them.
+//!
+//! Locks: the store before the mempool, and neither while [`Peers`] is called. The mempool is not
+//! locked while a template is checked, because the peers' threads look into it.
 
 use crate::chain_spec::ChainSpec;
 use crate::hex::Hex;
@@ -18,6 +24,7 @@ use node::error::StoreError;
 use node::fs::ArchiveFs;
 use node::index::{BlockEntry, UtxoIndex};
 use node::mempool::{Mempool, Refused};
+use node::p2p::storage::StoreAndPool;
 use node::p2p::sync::MAX_FUTURE;
 use node::pool::{Refusal, RESERVED_WEIGHT};
 use node::rules::sha3;
@@ -25,21 +32,39 @@ use node::template::TemplateRules;
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use std::borrow::Cow;
-use std::sync::{Mutex, MutexGuard};
+use std::io::{self, Write};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+/// The part of a node that talks to other nodes.
+pub trait Peers: Send + Sync {
+    /// Checks a block, stores it, and tells the peers if it is the new tip.
+    fn add_block(&self, block: &[u8]) -> Result<Added, StoreError>;
+
+    /// Checks a transaction, keeps it in the mempool that the [`Node`] has too, and tells the peers.
+    /// One that waits already counts as refused with [`Refusal::Known`].
+    fn add_payment(&self, tx: &Transaction) -> Result<Result<(), Refused>, StoreError>;
+}
 
 pub struct Node<F, I, R> {
     network: &'static str,
     genesis_id: Hash32,
     /// Seconds since 1970.
     clock: fn() -> u64,
-    state: Mutex<State<F, I, R>>,
+    chain: Arc<StoreAndPool<ChainStore<F, I, R>>>,
+    peers: Option<Box<dyn Peers>>,
+    /// Whether the full check has refused the last block with transactions.
+    fault: AtomicBool,
+    /// What the operator was last told about the file of waiting transactions.
+    told: Mutex<Option<String>>,
 }
 
-struct State<F, I, R> {
-    store: ChainStore<F, I, R>,
-    mempool: Mempool,
-    /// Whether the full check has refused the last block with transactions.
-    fault: bool,
+/// The node during one call, with the store locked.
+struct State<'a, F, I, R> {
+    store: MutexGuard<'a, ChainStore<F, I, R>>,
+    mempool: &'a Mutex<Mempool>,
+    fault: &'a AtomicBool,
 }
 
 impl From<StoreError> for RpcError {
@@ -181,39 +206,87 @@ impl<F: ArchiveFs, I: UtxoIndex, R: TemplateRules> Node<F, I, R> {
         store: ChainStore<F, I, R>,
         clock: fn() -> u64,
     ) -> Self {
-        let mempool = Mempool::new(store.tip());
+        let mempool = Mutex::new(Mempool::new(store.tip()));
+        let store = Arc::new(Mutex::new(store));
+        Node::sharing(
+            network,
+            genesis_id,
+            Arc::new(StoreAndPool { store, mempool }),
+            clock,
+            None,
+        )
+    }
+
+    /// Like [`Node::new`], with a store and a mempool that `peers` use too.
+    pub fn sharing(
+        network: &'static str,
+        genesis_id: Hash32,
+        chain: Arc<StoreAndPool<ChainStore<F, I, R>>>,
+        clock: fn() -> u64,
+        peers: Option<Box<dyn Peers>>,
+    ) -> Self {
         Node {
             network,
             genesis_id,
             clock,
-            state: Mutex::new(State {
-                store,
-                mempool,
-                fault: false,
-            }),
+            chain,
+            peers,
+            fault: AtomicBool::new(false),
+            told: Mutex::default(),
         }
     }
 
-    fn state(&self) -> Result<MutexGuard<'_, State<F, I, R>>, RpcError> {
-        self.state.lock().map_err(|_| {
-            RpcError::new(
-                RpcError::INTERNAL,
-                "the node failed earlier and must be restarted",
-            )
+    /// Keeps the waiting transactions in this file, so that a restart does not lose them.
+    pub fn keep_waiting_in(self, path: impl Into<PathBuf>) -> io::Result<Self> {
+        let mempool = self.chain.mempool.lock();
+        mempool
+            .unwrap_or_else(PoisonError::into_inner)
+            .keep_in(path)?;
+        Ok(self)
+    }
+
+    fn state(&self) -> Result<State<'_, F, I, R>, RpcError> {
+        if self.peers.is_none() {
+            self.tell()?;
+        }
+        Ok(State {
+            store: lock(&self.chain.store)?,
+            mempool: &self.chain.mempool,
+            fault: &self.fault,
         })
+    }
+
+    /// Tells the operator once if the file of waiting transactions could not be written during an
+    /// earlier call. A node with peers changes the mempool between the calls too, so there the
+    /// program that owns it has to look.
+    fn tell(&self) -> Result<(), RpcError> {
+        let failure = lock(&self.chain.mempool)?.save_failure().map(str::to_owned);
+        let mut told = lock(&self.told)?;
+        if *told != failure {
+            if let Some(reason) = &failure {
+                // `eprintln!` panics if the output goes to the same full disk.
+                let text = "Waiting payments cannot be saved for a restart";
+                let _ = writeln!(io::stderr(), "{text}: {reason}");
+            }
+            *told = failure;
+        }
+        Ok(())
     }
 }
 
-impl<F: ArchiveFs, I: UtxoIndex, R: TemplateRules> State<F, I, R> {
-    /// Adds a transaction to the waiting ones and returns its fee. One that waits already is fine.
-    fn send(&mut self, tx: &Transaction, id: &Hash32, clock: u64) -> Result<u64, RpcError> {
-        match self.mempool.add(&self.store, tx, clock)? {
-            Ok(_) | Err(Refused::Unwanted(Refusal::Known)) => {}
-            Err(refused) => return Err(refuse(refused.to_string())),
-        }
-        let payment = self.mempool.pool().get(id);
-        let missing = || RpcError::new(RpcError::INTERNAL, "the transaction is gone");
-        payment.map(|payment| payment.fee).ok_or_else(missing)
+fn lock<T>(mutex: &Mutex<T>) -> Result<MutexGuard<'_, T>, RpcError> {
+    let message = "the node failed earlier and must be restarted";
+    mutex
+        .lock()
+        .map_err(|_| RpcError::new(RpcError::INTERNAL, message))
+}
+
+impl<F: ArchiveFs, I: UtxoIndex, R: TemplateRules> State<'_, F, I, R> {
+    /// The mempool, in step with the chain. While this is held, only short work may follow.
+    fn mempool(&self, clock: u64) -> Result<MutexGuard<'_, Mempool>, RpcError> {
+        let mut mempool = lock(self.mempool)?;
+        mempool.follow(&self.store, clock)?;
+        Ok(mempool)
     }
 
     /// The next block, which has passed every rule except proof of work.
@@ -222,16 +295,16 @@ impl<F: ArchiveFs, I: UtxoIndex, R: TemplateRules> State<F, I, R> {
     /// is wrong. The miner then gets a block without transactions at once, because mining must go
     /// on. The next call looks for the transaction that is to blame, and takes it out.
     fn template(
-        &mut self,
+        &self,
         payee: &Hash32,
         coinbase_weight: u64,
         clock: u64,
     ) -> Result<Template, RpcError> {
-        self.mempool.follow(&self.store, clock)?;
+        let mempool = self.mempool(clock)?;
         // The header and the number of transactions weigh 147 at most.
         let room = W_MAX - RESERVED_WEIGHT.max(147 + coinbase_weight);
-        let chosen = self.mempool.pool().select(room, MAX_BLOCK_TXS - 1);
-        let chosen = chosen.iter().filter_map(|id| self.mempool.pool().get(id));
+        let chosen = mempool.pool().select(room, MAX_BLOCK_TXS - 1);
+        let chosen = chosen.iter().filter_map(|id| mempool.pool().get(id));
         let chosen: Result<Vec<_>, _> = chosen
             .map(|payment| {
                 Ok((
@@ -241,18 +314,19 @@ impl<F: ArchiveFs, I: UtxoIndex, R: TemplateRules> State<F, I, R> {
                 ))
             })
             .collect();
+        drop(mempool);
         let chosen = chosen.map_err(|_: CodecError| {
             RpcError::new(RpcError::INTERNAL, "a waiting transaction is damaged")
         })?;
         if let Some(template) = self.block_of(&chosen, payee, clock)? {
-            self.fault = false;
+            self.fault.store(false, Ordering::SeqCst);
             return Ok(template);
         }
         let mut good = self.block_of(&[], payee, clock)?.ok_or_else(|| {
             let message = "this node's rules refuse even an empty block";
             RpcError::new(RpcError::INTERNAL, message)
         })?;
-        if !std::mem::replace(&mut self.fault, true) {
+        if !self.fault.swap(true, Ordering::SeqCst) {
             return Ok(good);
         }
         // The first `low` transactions are fine, and the first `high` are not.
@@ -265,9 +339,9 @@ impl<F: ArchiveFs, I: UtxoIndex, R: TemplateRules> State<F, I, R> {
             }
         }
         if let Some((_, _, txid)) = chosen.get(low) {
-            self.mempool.remove(*txid);
+            lock(self.mempool)?.remove(*txid);
         }
-        self.fault = false;
+        self.fault.store(false, Ordering::SeqCst);
         Ok(good)
     }
 
@@ -301,9 +375,9 @@ impl<F: ArchiveFs, I: UtxoIndex, R: TemplateRules> State<F, I, R> {
         }))
     }
 
-    fn waiting(&mut self, after: Option<u64>, clock: u64) -> Result<Waiting, RpcError> {
-        self.mempool.follow(&self.store, clock)?;
-        let arrivals = self.mempool.arrivals(after);
+    fn waiting(&self, after: Option<u64>, clock: u64) -> Result<Waiting, RpcError> {
+        let mempool = self.mempool(clock)?;
+        let arrivals = mempool.arrivals(after);
         let mut bytes = 0;
         let fits = arrivals.iter().take_while(|(_, payment)| {
             let more = bytes < PENDING_BYTES;
@@ -320,13 +394,15 @@ impl<F: ArchiveFs, I: UtxoIndex, R: TemplateRules> State<F, I, R> {
         })
     }
 
-    fn fee_rate(&mut self, blocks: u32, clock: u64) -> Result<u64, RpcError> {
-        self.mempool.follow(&self.store, clock)?;
-        Ok(self.mempool.pool().rate_within(blocks.into(), clock))
+    fn fee_rate(&self, blocks: u32, clock: u64) -> Result<u64, RpcError> {
+        Ok(self
+            .mempool(clock)?
+            .pool()
+            .rate_within(blocks.into(), clock))
     }
 
-    fn info(&mut self, genesis_id: Hash32, clock: u64) -> Result<ChainInfo, RpcError> {
-        self.mempool.follow(&self.store, clock)?;
+    fn info(&self, genesis_id: Hash32, clock: u64) -> Result<ChainInfo, RpcError> {
+        let pending_transactions = self.mempool(clock)?.waiting();
         let tip = self.tip()?;
         Ok(ChainInfo {
             genesis_id: Hex(genesis_id),
@@ -341,7 +417,7 @@ impl<F: ArchiveFs, I: UtxoIndex, R: TemplateRules> State<F, I, R> {
                 .rev()
                 .flat_map(|l| l.to_be_bytes())
                 .collect()),
-            pending_transactions: self.mempool.waiting(),
+            pending_transactions,
         })
     }
 
@@ -451,7 +527,7 @@ where
                 let tx = Transaction::decode(&params.transaction.0)
                     .map_err(|_| refuse("these bytes are not a transaction"))?;
                 let id = txid(&sha3, tx.base());
-                let fee_atoms = self.state()?.send(&tx, &id, (self.clock)())?;
+                let fee_atoms = self.send(&tx, &id)?;
                 result(&Sent {
                     txid: Hex(id),
                     fee_atoms,
@@ -483,7 +559,36 @@ where
     }
 }
 
-impl<F: ArchiveFs, I: UtxoIndex, R: TemplateRules> Node<F, I, R> {
+impl<F, I, R> Node<F, I, R>
+where
+    F: ArchiveFs + Send,
+    I: UtxoIndex + Send,
+    R: TemplateRules + Send,
+{
+    /// Adds a transaction to the waiting ones and returns its fee. One that waits already is fine.
+    fn send(&self, tx: &Transaction, id: &Hash32) -> Result<u64, RpcError> {
+        let clock = (self.clock)();
+        let added = match &self.peers {
+            Some(peers) => peers.add_payment(tx)?,
+            None => {
+                let state = self.state()?;
+                let added = lock(state.mempool)?.add(&state.store, tx, clock)?;
+                added.map(drop)
+            }
+        };
+        match added {
+            Ok(()) | Err(Refused::Unwanted(Refusal::Known)) => {}
+            Err(refused) => return Err(refuse(refused.to_string())),
+        }
+        let mempool = lock(&self.chain.mempool)?;
+        let payment = mempool.pool().get(id);
+        let missing = || {
+            let message = "the transaction was accepted, and has left the waiting ones already";
+            RpcError::new(RpcError::INTERNAL, message)
+        };
+        payment.map(|payment| payment.fee).ok_or_else(missing)
+    }
+
     fn submit(&self, block: &[u8]) -> Result<&'static str, RpcError> {
         // Such a block is not invalid, only early, so it is neither stored nor judged
         // (`rfcs/specs/wave2-tier1-consensus.md` §3.4 item 2).
@@ -491,13 +596,15 @@ impl<F: ArchiveFs, I: UtxoIndex, R: TemplateRules> Node<F, I, R> {
         if header.is_ok_and(|h| h.timestamp.get() > (self.clock)().saturating_add(MAX_FUTURE)) {
             return Ok("too_early");
         }
-        let mut state = self.state()?;
-        Ok(match state.store.add_block(block)? {
+        let added = match &self.peers {
+            Some(peers) => peers.add_block(block)?,
+            None => self.state()?.store.add_block(block)?,
+        };
+        Ok(match added {
             Added::Active => {
-                let State { store, mempool, .. } = &mut *state;
                 // Its payments wait again if it leaves the chain, so the list has to see it. The
                 // block is stored either way, and after an error the next call goes on.
-                let _ = mempool.follow(store, (self.clock)());
+                drop(self.state()?.mempool((self.clock)()));
                 "active"
             }
             Added::SideBranch => "side_branch",

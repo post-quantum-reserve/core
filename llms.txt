@@ -37,6 +37,7 @@ The [Testnet v0 target](./rfcs/specs/wave2-tier1-consensus.md) pays zero at gene
 - `lean/mersenne31`: Ring laws (no multiplicative inverse theorem) and reduction, including two additional 64-bit reduction results outside the G1 lock.
 - `crates/crypto-diff`: Rust differential tests for SHA-256, SHA3-256 and SHAKE256.
 - `crates/wallet`, `crates/wallet-online`: Test wallet for Testnet v0 (keys from one seed, addresses, offline signer) and its commands that use a node (balance, payments, restore); described in `docs/wallet-format.md`.
+- `crates/node-cli`: The program `pqr-node`, a whole node that syncs with others, for tests only; described in `docs/running-a-node.md`.
 - `crates/node-rpc`, `crates/devnet`: Interface of a node (block templates, JSON-RPC) and a local test network for miners and wallets, with stand-in spending rules; described in `docs/node-rpc.md`.
 - `crates/mining-pool`: Mining pool for the local test network that pays every block's reward to the miners directly and never holds their coins; described in `docs/mining-pool.md`.
 
