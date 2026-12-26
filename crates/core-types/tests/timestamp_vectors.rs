@@ -1,9 +1,11 @@
-//! Rust ↔ Lean differential vector replay for timestamps (#86,
-//! `vectors/asert_vectors.json` `"timestamps"`, `"histories"` and `"templates"` rows from `AsertSpec.lean`).
+//! Rust ↔ Lean differential vector replay for timestamps (#86): the `timestamps` and `histories`
+//! rows of `vectors/asert_vectors.json`, and `vectors/template_vectors.json`, which holds node
+//! behaviour and no consensus rule. Lean computes both from `AsertSpec.lean`.
 
 use core_types::timestamps::{mtp11, template_timestamp, timestamp_valid, MAX_CONSENSUS_TIMESTAMP};
 
 const VECTORS_JSON: &str = include_str!("../../../vectors/asert_vectors.json");
+const TEMPLATE_VECTORS_JSON: &str = include_str!("../../../vectors/template_vectors.json");
 
 fn field_after<'a>(line: &'a str, key: &str) -> &'a str {
     let needle = format!("\"{key}\":");
@@ -111,10 +113,9 @@ fn replay_lean_asert_timestamp_vectors() {
 }
 
 /// Lines of one table, without its header and closing bracket.
-fn table_rows(name: &str) -> Vec<&'static str> {
+fn table_rows(json: &'static str, name: &str) -> Vec<&'static str> {
     let header = format!("\"{name}\": [");
-    VECTORS_JSON
-        .lines()
+    json.lines()
         .map(str::trim)
         .skip_while(|line| *line != header)
         .skip(1)
@@ -134,7 +135,7 @@ fn history_valid(history: &[u64]) -> bool {
 
 #[test]
 fn replay_lean_timestamp_histories() {
-    let rows = table_rows("histories");
+    let rows = table_rows(VECTORS_JSON, "histories");
     assert_eq!(rows.len(), 15, "expected exactly 15 history rows");
     for line in rows {
         assert_eq!(
@@ -147,7 +148,7 @@ fn replay_lean_timestamp_histories() {
 
 #[test]
 fn replay_lean_template_timestamps() {
-    let rows = table_rows("templates");
+    let rows = table_rows(TEMPLATE_VECTORS_JSON, "templates");
     assert_eq!(rows.len(), 9, "expected exactly 9 template rows");
     for line in rows {
         let ancestors = extract_u64_list(line, "ancestors");

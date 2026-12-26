@@ -700,6 +700,7 @@ packages:
     verified_vectors_file: vectors/asert_vectors.json
     # export-chain-vectors writes chain_vectors.json, replayed by crates/core-types/tests/chain_vectors.rs.
     extra_vector_files:
+      - vectors/template_vectors.json
       - vectors/chain_vectors.json
       - vectors/weight_vectors.json
       - vectors/spend_vectors.json
@@ -740,7 +741,7 @@ packages:
       fork_choice: "Most-work choice among chains assumed valid and sharing genesis. Ties are left to node policy. No genesis identity, prev_hash linkage or Rust node claim."
       weight: "Section 4.5 rule over supplied serialized lengths. Transaction lengths come from the section 4.1 and 4.2 field widths; agreement with the wire codec is not proved (#87), nor that an accepted block meets the section 4.2 framing that the 264-input and 4,049-output limits assume. Holds for every extra_sig_weight; attained limits use the Testnet v0 profile (0, 0). No verification-time claim (#65, #85)."
       weight_nonvacuity: "Refutations of wrong weight functions and checks, and blocks that reach each limit (L-261216-qzii)."
-      spend: "Wave 2 sections 4.2 to 4.4 for one Spend and one block, over decoded wire-codec values and any SHA3-256 and SLH-DSA.Verify functions. Sums and heights are unbounded Nat. The Rust prototype crates/core-types/src/spend.rs is compared on the spend_blocks rows only. No node claim."
+      spend: "Wave 2 sections 4.2 to 4.4 for one Spend and one block, over decoded wire-codec values and any SHA3-256 and SLH-DSA.Verify functions. Sums and heights are unbounded Nat. crates/core-types/src/spend.rs is compared on the spend_blocks rows only. No node claim."
       spend_chain: "The same rules over every chain from an empty genesis set, header rules and weight not modeled. A txid collision between two transactions of the chain is the stated alternative; no collision resistance is assumed."
       spend_auth: "Section 4.4 SingleSig authorization against a supplied verifier. No claim that SLH-DSA signatures cannot be forged."
       spend_nonvacuity: "Refutations of permissive and reject-all rules, the hand-written verdicts of the test blocks, and a valid 721-block chain, under a toy hash and signature (L-261216-qzii)."
@@ -2262,8 +2263,8 @@ packages:
     editable_proof_files:
       - lean/wire-codec/WireCodec/CodecProofs.lean
     scopes:
-      codec: "Encodings of wave2 v5.7 sections 2.1 and 4.1 to 4.4 over byte lists. Contextual rules (coinbase position and height, value, maturity, signatures) belong to the #114 specifications. The Rust mirror is a prototype sampled by vectors."
-      hashing: "SHA3-256 is an arbitrary function H, and BLAKE3 inside pow_hash (section 2.2) an arbitrary function B. Binding statements return a named collision of H and never assume that H has none or anything about B. The SHA3-256 in ExportVectors.lean only produces vectors, and the pow rows fix the output of B because Lean has no BLAKE3."
+      codec: "Encodings of wave2 v5.7 sections 2.1 and 4.1 to 4.4 over byte lists. Contextual rules (coinbase position and height, value, maturity, signatures) belong to the #114 specifications. The Rust codec is sampled by vectors."
+      hashing: "SHA3-256 is an arbitrary function H, and BLAKE3 inside pow_hash (section 2.2) an arbitrary function B. Binding statements return a named collision of H and never assume that H has none or anything about B. The SHA3-256 in ExportVectors.lean only produces vectors, and holds the BLAKE3 outputs of the pow rows as constants, which crates/crypto-diff checks, because Lean has no BLAKE3."
       nonvacuity: "Each locked predicate fails for a wrong definition, and the binding statements fail without their collision case (L-261216-qzii)."
     theorems:
       - id: codec_lawful

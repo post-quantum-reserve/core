@@ -4,8 +4,7 @@
 //! [`crate::rules`] does the same for whole blocks. A header that passes here can still belong to an
 //! invalid block, which the block store finds out.
 //!
-//! Status: Rust-only prototype, with the limits of [`crate::rules`]: no live node may use it until
-//! those rules pass `ARCHITECTURE.md` §8(a).
+//! Status: these rules are admitted under `ARCHITECTURE.md` §8(a), as in [`crate::rules`].
 
 use crate::chain::BlockLink;
 use crate::p2p::headers::{ChainEnd, HeaderRules};

@@ -92,6 +92,7 @@ VECTORS = {
                       "export-inputs": "aegis_checker_inputs.json",
                       "export-lifecycle-traces": "aegis_lifecycle_traces.json"},
     "consensus-rules": {"export-vectors": "asert_vectors.json",
+                        "export-template-vectors": "template_vectors.json",
                         "export-chain-vectors": "chain_vectors.json",
                         "export-weight-vectors": "weight_vectors.json",
                         "export-spend-vectors": "spend_vectors.json",

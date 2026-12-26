@@ -1,5 +1,5 @@
 //! Whole blocks on top of `header_chain`, and a block store for them. The rules are only for tests:
-//! the real ones are not admitted yet (`ARCHITECTURE.md` §8).
+//! `tests/reorganization.rs` uses the real ones.
 #![allow(dead_code)] // each test binary uses a part
 
 use crate::common::{Fault, SimDisk};

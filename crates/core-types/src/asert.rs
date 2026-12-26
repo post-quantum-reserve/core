@@ -3,8 +3,8 @@
 //!
 //! All arithmetic is total, integer-only and identical in debug and release builds.
 //!
-//! Status: this is a Rust-only prototype that consensus code must not call until it passes
-//! `ARCHITECTURE.md` section 8(a).
+//! Status: admitted under `ARCHITECTURE.md` section 8(a) (`lean/consensus-registry.yaml`).
+//! `AsertSpec.lean` specifies a Lean model of these functions; CI compares the two on test vectors.
 
 use crate::u256::U256;
 

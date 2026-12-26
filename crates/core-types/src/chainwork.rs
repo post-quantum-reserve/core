@@ -3,9 +3,9 @@
 //!
 //! This is the arithmetic only: no difficulty adjustment, `n_bits` handling or fork-choice rule.
 //!
-//! Status: prototype. The Lean model is `lean/consensus-rules/ConsensusRules/ChainSpec.lean`, and
-//! `tests/chain_vectors.rs` replays its vectors (samples, not a proof about this code). It must
-//! not be called from consensus code before its §8(a) admission (see `ARCHITECTURE.md`).
+//! Status: admitted under `ARCHITECTURE.md` §8(a) (`lean/consensus-registry.yaml`). The Lean model
+//! is `lean/consensus-rules/ConsensusRules/ChainSpec.lean`, and `tests/chain_vectors.rs` replays its
+//! vectors (samples, not a proof about this code).
 
 use crate::u256::{checked_add_limbs, cmp_limbs, U256};
 use core::cmp::Ordering;

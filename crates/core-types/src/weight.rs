@@ -12,8 +12,8 @@
 //! The functions return `None` when a sum does not fit in `u64`. The exact value is then above
 //! [`W_MAX`], so [`block_weight_valid`] rejects the block, as the unbounded Lean model does.
 //!
-//! Status: Rust-only prototype; consensus code must not call this module until it passes
-//! `ARCHITECTURE.md` section 8(a).
+//! Status: admitted under `ARCHITECTURE.md` section 8(a) (`lean/consensus-registry.yaml`).
+//! `WeightSpec.lean` specifies a Lean model of these functions; CI compares the two on test vectors.
 
 /// `W_MAX = B_MAX`: the largest block weight, 2 MiB.
 pub const W_MAX: u64 = 2_097_152;

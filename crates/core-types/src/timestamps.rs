@@ -5,8 +5,9 @@
 //! Throughout this module, `ancestors` holds the header timestamps of blocks `0` through `h - 1`,
 //! oldest first (genesis at index `0`, parent at index `h - 1`).
 //!
-//! Status: Rust-only prototype; consensus code must not call this module until it passes
-//! `ARCHITECTURE.md` section 8(a).
+//! Status: `mtp11` and `timestamp_valid` are admitted under `ARCHITECTURE.md` section 8(a)
+//! (`lean/consensus-registry.yaml`). `AsertSpec.lean` specifies a Lean model of them; CI compares
+//! the two on test vectors. `template_timestamp` is miner policy, not a consensus rule.
 
 /// Maximum consensus block timestamp (`2^40 = 1_099_511_627_776`, spec §3.2 rule 3).
 pub const MAX_CONSENSUS_TIMESTAMP: u64 = 1 << 40;

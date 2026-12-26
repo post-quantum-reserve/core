@@ -21,8 +21,8 @@
 //! `hash(tag, data)` must return `SHA3-256(tag ‖ data)` and `blake3(data)` must return
 //! `BLAKE3(data)`, as in [`crate::codec`].
 //!
-//! Status: Rust-only prototype. No live node may use this module until its rules pass
-//! `ARCHITECTURE.md` section 8(a). `ValidBlockSpec.lean` (#528) defines the rule that joins them.
+//! Status: its rules are admitted under `ARCHITECTURE.md` section 8(a). `ValidBlockSpec.lean` (#528)
+//! defines the rule that joins them. The proof of this code for every input is still open (#80).
 
 use crate::asert::{asert_next_target, compress, expand};
 use crate::chainwork::{block_work, ChainWork};

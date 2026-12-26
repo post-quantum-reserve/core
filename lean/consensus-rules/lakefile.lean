@@ -19,6 +19,10 @@ lean_exe «export-vectors» where
   root := `ExportVectors
 
 @[default_target]
+lean_exe «export-template-vectors» where
+  root := `ExportTemplateVectors
+
+@[default_target]
 lean_exe «export-chain-vectors» where
   root := `ExportChainVectors
 

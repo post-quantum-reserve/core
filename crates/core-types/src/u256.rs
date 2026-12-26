@@ -7,8 +7,8 @@
 //! The loops are deliberately plain (schoolbook multiplication, one-bit-at-a-time division) so
 //! the code stays easy to translate to Lean.
 //!
-//! Status: Rust-only prototype until the matching Lean spec and differential vectors land; it
-//! must not be called from consensus code before then (see `ARCHITECTURE.md` §8(a)).
+//! Status: admitted only as the arithmetic inside rules that have a Lean spec and vectors, such as
+//! `asert` and `chainwork` (`ARCHITECTURE.md` §8(a)). It has no spec of its own.
 
 use core::cmp::Ordering;
 

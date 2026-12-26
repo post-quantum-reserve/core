@@ -6,7 +6,8 @@ computed by the definitions in `CodecSpec.lean`.
 
 * `crates/core-types/tests/codec_vectors.rs` replays every table.
 * `crates/crypto-diff/tests/codec_digests.rs` checks the `hashes` table, which
-  the small SHA3-256 below produces, against an independent implementation.
+  the small SHA3-256 below produces, against an independent implementation, and
+  the `BLAKE3` outputs in the `pow` rows against the `blake3` crate.
 
 Byte strings are hex tokens joined by `.`. A token `<hex>*<n>` means the bytes
 `<hex>` repeated `n` times. All 64-bit integers are strings, because many JSON
@@ -508,16 +509,27 @@ def rootInputs (ids : List Hash32) : List HashInput :=
 def blockInputs (b : Block) : List HashInput :=
   .blockId b.header :: b.txs.1.flatMap (wtxidInputs H) ++ rootInputs (b.txids H).1 ++ rootInputs (b.wtxids H).1
 
+/-- The headers of the `pow` rows, each with its real `BLAKE3` output. Lean has no
+`BLAKE3`, so the outputs are constants. `tools/codec-check` computed them with its
+own `BLAKE3`, and `codec_digests.rs` checks them with the `blake3` crate. -/
+def powHeaders : List (BlockHeader × Hash32) :=
+  [(sampleHeader, ⟨[0x9a, 0xc8, 0x9d, 0x8a, 0x4e, 0x1f, 0xde, 0xe3, 0xa3, 0x31, 0x14, 0x75, 0xbe, 0x8c,
+      0xab, 0x39, 0x90, 0xcb, 0x9d, 0xeb, 0xec, 0x3c, 0x21, 0x4e, 0x81, 0x69, 0xf5, 0x70, 0x71, 0x1b,
+      0x7a, 0x91], by decide⟩),
+   (edgeHeader, ⟨[0xd8, 0x25, 0x18, 0xc7, 0x67, 0x4d, 0x72, 0xa9, 0x53, 0x81, 0xc4, 0xa9, 0x7e, 0x7e,
+      0x5b, 0x07, 0xcd, 0xa5, 0xa9, 0xe1, 0x14, 0x9f, 0xe1, 0x57, 0xbb, 0x7b, 0x4f, 0x05, 0xfa, 0x13,
+      0xb2, 0x43], by decide⟩)]
+
 def allInputs : List HashInput :=
   ([G0, G1, G2, orderA, orderB, threeTxBlock].flatMap blockInputs ++ idLists.flatMap rootInputs ++
     [S1, signedB].flatMap (SignedSpend.hashInputs H) ++
-    powInputs H (fun _ => ramp 0x10) sampleHeader ++ powInputs H (fun _ => fill 0xb3) edgeHeader ++
+    powHeaders.flatMap (fun p => powInputs H (fun _ => p.2) p.1) ++
     ([.lock (.singleSig .sha2_128s witA.pubkey),
       .lock (.singleSig .shake_128s witA.pubkey)] : List HashInput)).eraseDups
 
-/-- A `pow_hash` row. Lean has no `BLAKE3`, and the spec leaves it arbitrary, so
-the row fixes its output as `inner`: the digest is `powHash` with `B` the
-constant `inner`. The replay passes the same constant as `BLAKE3`. -/
+/-- A `pow_hash` row. `inner` is `BLAKE3` of the header, so `powHash` with `B` the
+constant `inner` is the real `pow_hash`. The replay in `core-types`, which has no
+`BLAKE3` either, passes the same constant. -/
 def powRow (h : BlockHeader) (inner : Hash32) : String :=
   obj [("header", headerJson h), ("inner", hash inner),
     ("context", hash (hashInput H (powContextOf h))), ("digest", hash (powHash H (fun _ => inner) h))]
@@ -529,7 +541,7 @@ def main : IO Unit := do
     ("byte_sweep", sweeps), ("blocks", blockIdRows), ("roots", rootRows),
     ("signed", [signedRow "S-1" S1, signedRow "distinct fields" signedB]),
     ("locks", [lockRow .sha2_128s witA.pubkey, lockRow .shake_128s witA.pubkey]),
-    ("pow", [powRow sampleHeader (ramp 0x10), powRow edgeHeader (fill 0xb3)]),
+    ("pow", powHeaders.map fun p => powRow p.1 p.2),
     ("hashes", allInputs.map fun x => obj [("input", hex x.bytes), ("digest", hash (hashInput H x))])]
   IO.println (lbrace ++ "\n  " ++ ",\n  ".intercalate (tables.map fun (k, rows) => str k ++ ": " ++ table rows) ++
     "\n" ++ rbrace)

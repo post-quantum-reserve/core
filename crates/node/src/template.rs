@@ -4,7 +4,8 @@
 //! The rules that answer are the ones that check a mined block, so a template cannot pass here and
 //! be refused later while the tip stays the same. Choosing the transactions is up to the caller.
 //!
-//! Status: Rust-only prototype, for the same reasons as [`crate::rules`].
+//! Status: prototype. It adds no rule to those of [`crate::rules`], which are admitted under
+//! `ARCHITECTURE.md` §8(a).
 
 use crate::chain::{Ancestors, ChainRules, ChainStore, Coins};
 use crate::error::StoreError;

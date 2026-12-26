@@ -11,9 +11,9 @@
 //! archive up to there. An index of another archive is therefore refused, even one that differs
 //! in a single early block.
 //!
-//! Status: Rust-only prototype. Validity, chain work and the comparison of two chains are not
-//! decided here but asked of [`ChainRules`]. No implementation of it may be used outside tests
-//! before its rules pass `ARCHITECTURE.md` §8(a).
+//! Status: prototype. Validity, chain work and the comparison of two chains are not
+//! decided here but asked of [`ChainRules`]. An implementation of it may be used outside tests only
+//! if its rules are admitted under `ARCHITECTURE.md` §8(a), as those of [`crate::rules`] are.
 
 use crate::archive::{BlockArchive, Position, RecordMark};
 use crate::error::StoreError;

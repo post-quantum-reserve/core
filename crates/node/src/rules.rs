@@ -12,8 +12,8 @@
 //! `crates/crypto-diff` checks the crates behind these functions, at the versions used here, against
 //! published vectors and a second implementation (`ARCHITECTURE.md` §8(b)).
 //!
-//! Status: Rust-only prototype. No live node may use [`Rules`] until its rules pass
-//! `ARCHITECTURE.md` §8(a).
+//! Status: the rules behind [`Rules`] are admitted under `ARCHITECTURE.md` §8(a)
+//! (`lean/consensus-registry.yaml`).
 
 use crate::chain::{Ancestors, BlockLink, ChainRules, Coins};
 use crate::error::StoreError;

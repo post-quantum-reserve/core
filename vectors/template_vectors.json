@@ -1,0 +1,15 @@
+{
+  "schema": "template_vectors/v1",
+  "spec": "rfcs/specs/wave2-tier1-consensus.md v5.8 section 3.4",
+  "templates": [
+    {"ancestors":[0],"local_clock":0,"template":1},
+    {"ancestors":[0],"local_clock":1,"template":1},
+    {"ancestors":[0],"local_clock":5,"template":5},
+    {"ancestors":[0,1,2,9],"local_clock":3,"template":9},
+    {"ancestors":[0,1,2,9],"local_clock":9,"template":9},
+    {"ancestors":[0,1,2,9],"local_clock":100,"template":100},
+    {"ancestors":[0,1,2,3,4,5,6,7,8,9,10,11,11,11,11,11,11],"local_clock":0,"template":12},
+    {"ancestors":[0,1,2,3,4,5,6,7,8,9,10,11,11,11,11,11,11],"local_clock":13,"template":13},
+    {"ancestors":[0,1,2],"local_clock":1099511627776,"template":1099511627776}
+  ]
+}

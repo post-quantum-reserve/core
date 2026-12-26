@@ -2,7 +2,7 @@
 
 - **Status:** Draft for Testnet v0 ([#86](https://github.com/post-quantum-reserve/core/issues/86) slice N3, [#96](https://github.com/post-quantum-reserve/core/issues/96), items T1 and T9 to T11 of the [testnet work list](./roadmap.md#testnet-work-list)). Pre-launch: no coin exists yet.
 - **Scope:** how a miner, a wallet or a shop on the same computer talks to a node. None of this is a consensus rule. Nodes talk to each other in another way, the [peer protocol](./p2p-wire.md).
-- **Code:** [`crates/node-rpc`](../crates/node-rpc) is the interface. [`crates/devnet`](../crates/devnet) is a node of the local test network without connections (program `pqr-devnet`), and [`crates/node-cli`](../crates/node-cli) is one that [talks to others](./running-a-node.md) (program `pqr-node`). They check blocks with the node's own rules, which are not admitted yet ([`ARCHITECTURE.md`](../ARCHITECTURE.md) §8), so it is for tests only.
+- **Code:** [`crates/node-rpc`](../crates/node-rpc) is the interface. [`crates/devnet`](../crates/devnet) is a node of the local test network without connections (program `pqr-devnet`), and [`crates/node-cli`](../crates/node-cli) is one that [talks to others](./running-a-node.md) (program `pqr-node`). They check blocks with the node's own rules. Testnet v0 has not started, so they are for tests only.
 
 ## 1. Requests
 
@@ -49,7 +49,7 @@ Each limit on size or number is tested at its value and one past it (item T9). T
 
 ### `getchainspec`
 
-Gives the network, the genesis ID, and the constants that this node's rules really use: sizes, limits, block time, supply and signature schemes. The values come from the code that applies them. A test compares them with a list written by hand from the [specification](../rfcs/specs/wave2-tier1-consensus.md), so a changed constant fails CI (item T10). The limits of the spending rules, such as the 720 blocks before a coinbase can be spent, join when those rules are admitted.
+Gives the network, the genesis ID, and the constants that this node's rules really use: sizes, limits, block time, supply and signature schemes. The values come from the code that applies them. A test compares them with a list written by hand from the [specification](../rfcs/specs/wave2-tier1-consensus.md), so a changed constant fails CI (item T10). The limits of the spending rules, such as the 720 blocks before a coinbase can be spent, are not in the answer yet.
 
 ### `getchaininfo`
 

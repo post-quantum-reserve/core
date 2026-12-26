@@ -4,9 +4,8 @@
 //! [`Coins`](crate::chain::Coins) is the set of unspent outputs that the rules read and change.
 //! What the index stores for a coin is defined here too, see [`encode_coin`].
 //!
-//! Status: Rust-only prototype. `SpendSpec.lean` is locked and proved, and `vectors/spend_vectors.json`
-//! compares it with this code, but it is not admitted yet (`ARCHITECTURE.md` §8(a)). Until then no
-//! live node may use it. The local test network (`crates/devnet`) does.
+//! Status: `SpendSpec.lean` is admitted under `ARCHITECTURE.md` §8(a), and `vectors/spend_vectors.json`
+//! compares it with this code.
 
 use crate::chain::Coins;
 use crate::error::StoreError;
