@@ -61,7 +61,7 @@ class G2RequiredTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("bash") and shutil.which("jq"), "needs bash and jq")
     def test_the_gate_passes_only_if_every_part_succeeded(self) -> None:
-        script = textwrap.dedent(self.gate.split("        run: |\n", 1)[1])
+        script = step(self.gate, "Require every part of G2")
 
         def run(results: dict[str, str]) -> int:
             needs = {name: {"result": result, "outputs": {}} for name, result in results.items()}

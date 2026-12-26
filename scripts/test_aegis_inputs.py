@@ -207,7 +207,7 @@ class AegisInputs(Repo):
             text = (WORKFLOWS / f"{name}.yml").read_text(encoding="utf-8")
             paths = re.findall(r"(?m)^      - '([^']+)'$", text.split("\njobs:", 1)[0])
             # The script can say run=true only if a workflow starts.
-            self.assertLessEqual(aegis_inputs.MANIFESTS | {".cargo", ".cargo/**", "**/.gitattributes",
+            self.assertLessEqual(aegis_inputs.MANIFESTS | {".cargo", ".cargo/**", "**/.gitattributes", "rust-toolchain.toml",
                                                            ".github/workflows/aegis-inputs.yml"}, set(paths), name)
             for path in set(paths) - aegis_inputs.MANIFESTS:
                 self.assertIsNotNone(aegis_inputs.AEGIS.match(path), f"{name}: {path}")
