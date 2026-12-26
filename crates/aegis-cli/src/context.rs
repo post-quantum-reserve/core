@@ -13,6 +13,7 @@ use aegis_qr::account::{
     EnrolledDescriptor,
 };
 use aegis_qr::bip21::{is_bip21, parse_bip21, MAX_MONEY_SATS};
+use aegis_qr::descriptor::{supported, DescriptorError};
 use serde_json::Value;
 
 use crate::codec::{
@@ -525,6 +526,12 @@ fn parse_account(network: Network, obj: &Value) -> Result<(Account, Option<Enrol
             account_path,
         };
         if matches!(kind, ScriptKind::P2wpkh | ScriptKind::P2tr) {
+            // The same limits as for a description (§4.1).
+            let limits = match fingerprint {
+                [0, 0, 0, 0] => Err(DescriptorError::UnknownFingerprint),
+                _ => supported(&enrollment, network),
+            };
+            limits.map_err(|e| CliError::Config(format!("account: {e}")))?;
             enrollment
                 .derive(Chain::External, 0)
                 .map_err(|e| CliError::Config(format!("account xpub/path mismatch: {e:?}")))?;
@@ -1249,4 +1256,29 @@ pub fn parse_intended_flag(network: Network, spec: &str) -> Result<Intended, Cli
         amount,
         script,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The form with separate fields follows §4.1 as a description does.
+    #[test]
+    fn an_account_in_separate_fields_has_the_same_limits() {
+        // The account of the BIP 84 test vector.
+        let xpub = "zpub6rFR7y4Q2AijBEqTUquhVz398htDFrtymD9xYYfG1m4wAcvPhXNfE3EfH1r1ADqtfSdVCToUG868RvUUkgDKf31mGDtKsAYz2oz2AGutZYs";
+        let good = serde_json::json!({"kind": "p2wpkh", "xpub": xpub, "fingerprint": "73c5da0a", "account_path": "m/84'/0'/0'"});
+        assert!(parse_account(Network::Mainnet, &good).is_ok());
+        for (field, bad) in [
+            ("fingerprint", "00000000"),
+            ("account_path", "m/86'/0'/0'"),
+            ("account_path", "m/84'/1'/0'"),
+            ("account_path", "m/84/0/0'"),
+            ("account_path", "m/84'/0'/1'"),
+        ] {
+            let mut v = good.clone();
+            v[field] = bad.into();
+            assert!(parse_account(Network::Mainnet, &v).is_err(), "{field} {bad}");
+        }
+    }
 }

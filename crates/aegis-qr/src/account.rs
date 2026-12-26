@@ -1463,8 +1463,10 @@ fn build_enrolled_descriptor(
         if !valid_children {
             return Err(AccountError::InvalidPath);
         }
-        // The template starts at this key (BCR-2020-007). A fingerprint or
-        // depth that says otherwise describes another key's addresses.
+        // The template starts at this key. BCR-2020-007 can also be read as
+        // the master key's fingerprint and the depth counted from it. We take
+        // only this reading, so that no other key's addresses get through; no
+        // recorded export writes either field.
         let own = &hash160(&hdkey.key_data)[..4];
         if children.source_fingerprint.is_some_and(|fp| fp != own) {
             return Err(AccountError::FingerprintMismatch);

@@ -21,7 +21,7 @@ fn change() -> String {
 fn accounts_are_accepted_or_refused_as_the_specification_says() {
     let v: Value = serde_json::from_str(include_str!("data/descriptors.json")).unwrap();
     let cases = v["cases"].as_array().unwrap();
-    assert_eq!(cases.len(), 26);
+    assert_eq!(cases.len(), 30);
     for c in cases {
         let n = match c["network"].as_str().unwrap() {
             "mainnet" => Network::Mainnet,
@@ -37,10 +37,16 @@ fn accounts_are_accepted_or_refused_as_the_specification_says() {
             c["name"]
         );
         if let Ok(e) = r {
-            assert_eq!(e.kind, ScriptKind::P2wpkh, "{}", c["name"]);
+            let tr = c["text"].as_str().unwrap().contains("tr(");
+            let (kind, purpose) = match tr {
+                true => (ScriptKind::P2tr, 86),
+                false => (ScriptKind::P2wpkh, 84),
+            };
+            let coin = u32::from(n != Network::Mainnet);
+            assert_eq!(e.kind, kind, "{}", c["name"]);
             assert_eq!(e.fingerprint, [0x73, 0xc5, 0xda, 0x0a], "{}", c["name"]);
             let h = 0x8000_0000;
-            assert_eq!(e.account_path, [84 + h, h, h], "{}", c["name"]);
+            assert_eq!(e.account_path, [purpose + h, coin + h, h], "{}", c["name"]);
         }
     }
 }
