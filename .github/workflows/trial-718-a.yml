@@ -1,0 +1,116 @@
+name: Trial A of the G2 gate, run not cancelled
+# Temporary, for the review of #718. Short jobs only. Each gate is g2-required as in the pull request.
+on:
+  push:
+    branches: [claude/project-thread-p8awyv]
+permissions: {}
+jobs:
+  ok:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    outputs: {pkgs: '[]'}
+    steps: [{run: "true"}]
+  bad:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps: [{run: "false"}]
+  after-bad:
+    needs: bad
+    runs-on: ubuntu-latest
+    steps: [{run: "true"}]
+  empty-matrix:
+    needs: ok
+    strategy: {matrix: {pkg: "${{ fromJSON(needs.ok.outputs.pkgs) }}"}}
+    runs-on: ubuntu-latest
+    steps: [{run: "true"}]
+  victim:
+    concurrency: {group: trial-718-victim, cancel-in-progress: true}
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps: [{run: sleep 150}]
+  killer:
+    needs: ok
+    concurrency: {group: trial-718-victim, cancel-in-progress: true}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps: [{run: "true"}]
+  gate-all-passed:
+    if: ${{ !cancelled() }}
+    needs: [ok]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require every part of G2
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          set -euo pipefail
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<< "$NEEDS"
+          jq -e 'length > 0 and all(.[]; .result == "success")' <<< "$NEEDS" > /dev/null || {
+            echo "::error::A part of G2 did not succeed; see its own check above."
+            exit 1
+          }
+  gate-failed-and-skipped:
+    if: ${{ !cancelled() }}
+    needs: [ok, bad, after-bad]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require every part of G2
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          set -euo pipefail
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<< "$NEEDS"
+          jq -e 'length > 0 and all(.[]; .result == "success")' <<< "$NEEDS" > /dev/null || {
+            echo "::error::A part of G2 did not succeed; see its own check above."
+            exit 1
+          }
+  gate-skipped-only:
+    if: ${{ !cancelled() }}
+    needs: [ok, after-bad]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require every part of G2
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          set -euo pipefail
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<< "$NEEDS"
+          jq -e 'length > 0 and all(.[]; .result == "success")' <<< "$NEEDS" > /dev/null || {
+            echo "::error::A part of G2 did not succeed; see its own check above."
+            exit 1
+          }
+  gate-empty-matrix:
+    if: ${{ !cancelled() }}
+    needs: [ok, empty-matrix]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require every part of G2
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          set -euo pipefail
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<< "$NEEDS"
+          jq -e 'length > 0 and all(.[]; .result == "success")' <<< "$NEEDS" > /dev/null || {
+            echo "::error::A part of G2 did not succeed; see its own check above."
+            exit 1
+          }
+  gate-one-part-cancelled:
+    if: ${{ !cancelled() }}
+    needs: [ok, victim]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require every part of G2
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          set -euo pipefail
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<< "$NEEDS"
+          jq -e 'length > 0 and all(.[]; .result == "success")' <<< "$NEEDS" > /dev/null || {
+            echo "::error::A part of G2 did not succeed; see its own check above."
+            exit 1
+          }
