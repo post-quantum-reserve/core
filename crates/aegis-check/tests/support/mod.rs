@@ -153,6 +153,14 @@ fn outpoint(v: &Value) -> OutPoint {
         vout: u32_(&v["vout"]),
     }
 }
+/// `[payee, script, amount]`.
+fn paid(v: &Value) -> Paid {
+    Paid {
+        payee: s(&v[0]),
+        script: bytes(&v[1]),
+        amount: u(&v[2]),
+    }
+}
 fn key_origin(v: &Value) -> KeyOrigin {
     KeyOrigin {
         key: bytes(&v["key"]),
@@ -264,7 +272,7 @@ pub fn context(v: &Value, accounts: &[Account]) -> Context {
             time: u(&h["time"]),
             debit: u(&h["debit"]),
             voided: h["voided"].as_bool().expect("bool"),
-            paid: list(&h["paid"], |q| (s(&q[0]), u(&q[1]))),
+            paid: list(&h["paid"], paid),
         }),
         chain: ChainState {
             tip: u(&c["tip"]),

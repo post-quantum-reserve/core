@@ -115,7 +115,8 @@ def read_inventory(src: Sources) -> list[dict]:
 
 def admitted_specs(src: Sources) -> list[str]:
     """The specifications that consensus code may use (ARCHITECTURE.md section 8)."""
-    m = re.search(r"(?m)^consensus_spec_files:(?: (\[\]))?\n((?:  ?-? .*\n|- .*\n)*)", src.text(REGISTRY) + "\n")
+    text = "".join(f"{line}\n" for line in src.text(REGISTRY).split("\n") if not line.lstrip().startswith("#"))
+    m = re.search(r"(?m)^consensus_spec_files:(?: (\[\]))?\n((?: *- \S+\n)*)(?=\w+:|\n*\Z)", text)
     if m is None or bool(m[1]) == bool(m[2]):
         raise SourceError(f"{REGISTRY}: cannot read consensus_spec_files")
     return re.findall(r"- (\S+)", m[2])
@@ -138,20 +139,37 @@ def register_row(src: Sources, claim: str) -> dict:
 # --- Lean statements -------------------------------------------------------------------------
 
 
+def without_comments(text: str) -> str:
+    """The same text with every comment blanked out, so that line numbers and columns stay."""
+    out, depth = [], 0
+    for token in re.split(r"(/-|-/|--[^\n]*)", text):
+        if token.startswith("--") and not depth:
+            token = " " * len(token)
+        elif token.startswith("--") and "-/" in token:  # `--/` ends a block comment too
+            raise SourceError("cannot read a comment that ends in --/")
+        depth += (token == "/-") - (token == "-/")
+        out.append(re.sub(r"[^\n]", " ", token) if depth or token == "-/" else token)
+    return "".join(out)
+
+
 def declaration(src: Sources, path: str, full_name: str) -> dict | None:
     """A `def`, `structure` or `theorem` with its doc comment, or None if this file does not declare it."""
     namespace, _, name = full_name.rpartition(".")
     lines = src.text(path).split("\n")
     opened: list[str] = []
-    for i, line in enumerate(lines):
+    found = []
+    for i, line in enumerate(without_comments(src.text(path)).split("\n")):
         if m := re.match(r"namespace (\S+)", line):
             opened.append(m[1])
         elif (m := re.match(r"end (\S+)", line)) and opened and opened[-1] == m[1]:
             opened.pop()
         elif re.match(rf"(?:def|structure|theorem) {re.escape(name)}(?![\w.'])", line) and ".".join(opened) == namespace:
-            break
-    else:
+            found.append(i)
+    if not found:
         return None
+    if len(found) > 1:
+        raise SourceError(f"{path} declares {full_name} {len(found)} times, not once")
+    i = found[0]
     end = next((j for j in range(i + 1, len(lines)) if lines[j] and not lines[j][0].isspace()), len(lines))
     code = "\n".join(lines[i:end]).rstrip()
     if code.startswith("theorem "):
@@ -199,9 +217,17 @@ def statement(src: Sources, package: dict, theorem: dict) -> dict:
 # --- Answers ---------------------------------------------------------------------------------
 
 
+def rust_test(name: str) -> str:
+    """The file of a test program named `crate/program`."""
+    crate, program = name.split("/")
+    return f"crates/{crate}/tests/{program}.rs"
+
+
 def normal(name: str) -> str:
-    """Case and punctuation do not matter. Every word does."""
-    return " ".join(re.findall(r"\w+", unicodedata.normalize("NFKC", name).lower().replace("_", " ")))
+    """Case and the punctuation of plain text do not matter. Every word and every other sign does."""
+    text = unicodedata.normalize("NFKC", name).lower().replace("_", " ")
+    text = re.sub(r"(?<=\w)-(?=\w)", " ", text)
+    return " ".join(re.findall(r"\w+|[^\w\s.,:;?'\"()]", text))
 
 
 class Checker:
@@ -211,14 +237,16 @@ class Checker:
         self.packages = read_inventory(self.src)
         self.theorems = {t["id"]: (p, t) for p in self.packages for t in p["theorems"]}
         self.names: dict[str, dict] = {}
+        self.theorem_names: dict[str, dict] = {}
         for topic in self.topics:
             for name in (topic["id"], *topic["aliases"]):
                 self._add(name, topic)
         for key, (_, theorem) in self.theorems.items():
             single = {"id": key, "theorems": [key]}
-            self._add(theorem["symbol"], single)
-            # A topic keeps its name. The theorem still answers to its full Lean name.
-            self.names.setdefault(normal(key), single)
+            # Only as written: "aegis protections hold" is a sentence that nobody checked as a claim.
+            for name in (key, theorem["symbol"]):
+                if self.theorem_names.setdefault(name, single) is not single:
+                    raise SourceError(f"two theorems are called {name!r}")
 
     def _add(self, name: str, topic: dict) -> None:
         if self.names.setdefault(normal(name), topic)["id"] != topic["id"]:
@@ -228,7 +256,8 @@ class Checker:
         return [topic["id"] for topic in self.topics]
 
     def check(self, claim: str) -> dict:
-        topic = self.names.get(normal(claim))
+        # A topic keeps its name. The theorem still answers to its full Lean name.
+        topic = self.names.get(normal(claim)) or self.theorem_names.get(claim.strip())
         if topic is None:
             return {"known": False, "message": UNKNOWN, "names": self.known()}
         src = self.src
@@ -238,6 +267,10 @@ class Checker:
         proofs = [src.quote(**q) for q in topic.get("code_proof", [])]
         row = register_row(src, topic["evidence_row"]) if "evidence_row" in topic else None
         tests = topic.get("tests", [])
+        for test in tests:
+            src.text(rust_test(test))  # Refuses the answer if the test is gone.
+        if row and re.search(r"(?i)\b(?:not|no|never|un\w+)\W+(?:\w+\W+){0,2}\[(?:proved|tested|measured)\b", row["text"]):
+            raise SourceError(f"{REGISTER}:{row['line']}: cannot tell whether this tag is denied")
 
         tags = set(re.findall(r"\[(proved|tested|measured|estimate)\b", row["text"])) if row else set()
         unproved = [t["id"] for _, t in picked if t.get("status") != "verified"]
@@ -253,38 +286,42 @@ class Checker:
         if "estimate" in tags:
             levels.append(ESTIMATE)
 
-        limits = [f"{key} is listed, but not as proved." for key in unproved]
+        limits = [topic["caution"]] if "caution" in topic else []
+        limits += [f"{key} is listed, but not as proved." for key in unproved]
         for package, theorem in picked:
             scope = package["scopes"][theorem["scope"]]
             if scope not in limits:
                 limits.append(scope)
-        limits += [src.quote(**q)["text"] for q in topic.get("limits", [])]
+        limits += [f"{src.quote(**q)['text']} ({q['path']})" for q in topic.get("limits", [])]
         statements = [statement(src, package, theorem) for package, theorem in picked]
         specs = sorted({s["file"] for s in statements if s["locked"] and not s["file"].startswith("lean/aegis-")})
         if waiting := [s for s in specs if s not in admitted_specs(src)]:
             names = ", ".join(Path(s).name for s in waiting)
             limits.append(f"Not admitted to consensus code yet: {names} (not in {REGISTRY}).")
 
+        commands = self._commands(topic, picked)
         return {"known": True, "claim": topic["id"], "evidence": levels or [STATED], "limits": limits,
                 "rule": rules, "code_proof": proofs, "statements": statements, "register": row,
-                "check": self._commands(topic, picked, rules, bool(row)), "note": RAN_NOTHING}
+                "check": commands, "read": [] if commands else self._reading(rules, bool(row)), "note": RAN_NOTHING}
 
     def _missing(self, key: str) -> tuple[dict, dict]:
         raise SourceError(f"{INVENTORY} lists no theorem {key!r}")
 
     @staticmethod
-    def _commands(topic: dict, picked: list, rules: list[dict], row: bool) -> list[str]:
+    def _commands(topic: dict, picked: list) -> list[str]:
         commands = [f"(cd {path} && lake build && lake exe axioms)"
                     for path in dict.fromkeys(package["path"] for package, _ in picked)]
         commands += topic.get("run", [])
         for test in topic.get("tests", []):
             crate, name = test.split("/")
             commands.append(f"cargo test --locked -p {crate} --test {name}")
-        if not commands and row:
-            commands = [f"sed -n '/^### Current evidence/,/^### Minimum/p' {REGISTER}"]
-        if not commands:
-            commands = [f"grep -nF {shlex.quote(q['text'])} {q['file']}" for q in rules]
         return commands
+
+    @staticmethod
+    def _reading(rules: list[dict], row: bool) -> list[str]:
+        """Commands that show the source text. They check nothing."""
+        register = [f"sed -n '/^### Current evidence/,/^### Minimum/p' {REGISTER}"] if row else []
+        return register + [f"grep -nF {shlex.quote(q['text'])} {q['file']}" for q in rules]
 
 
 def render(answer: dict) -> str:
@@ -306,15 +343,16 @@ def render(answer: dict) -> str:
             out.append(f"Also {s['id']}, {place}: {s['doc']}".rstrip(": "))
     if row := answer["register"]:
         out.append(f"Evidence register ({row['file']}:{row['line']}): {row['claim']}: {row['text']}")
-    out.append("Check it without this tool, from the top folder of a copy you trust:")
-    out += [f"  {command}" for command in answer["check"]]
+    out.append("Check it without this tool, from the top folder of a copy you trust:" if answer["check"] else
+               "Nothing here to run. These commands only show the source text:")
+    out += [f"  {command}" for command in answer["check"] or answer["read"]]
     out.append(answer["note"])
     return "\n".join(out)
 
 
 def listing(checker: Checker) -> str:
     return (f"Names: {', '.join(checker.known())}\n"
-            f"Each of the {len(checker.theorems)} theorem ids in {INVENTORY} works too.")
+            f"Each of the {len(checker.theorems)} theorem ids in {INVENTORY} works too, written exactly as there.")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -323,6 +361,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--json", action="store_true", help="print the answer as JSON")
     parser.add_argument("--root", type=Path, default=ROOT, help="read another checkout")
     args = parser.parse_args(argv)
+    sys.stdout.reconfigure(encoding="utf-8")
     try:
         checker = Checker(args.root)
         if not args.claim:

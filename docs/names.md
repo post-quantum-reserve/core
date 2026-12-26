@@ -22,6 +22,6 @@ Under [`CONSTITUTION.md`](../CONSTITUTION.md) §1.7, a network with changed rule
 
 ## Check what you download
 
-Our code and releases come from [post-quantum-reserve/core](https://github.com/post-quantum-reserve/core). Continuon Aegis is not connected to Aegis Authenticator or any other product with "Aegis" in its name.
+Our code and releases come from [continuon-org/core](https://github.com/continuon-org/core). Until 26 December 2026 that repository was `post-quantum-reserve/core`; old links redirect to it. Continuon Aegis is not connected to Aegis Authenticator or any other product with "Aegis" in its name.
 
 To report a fake app, site or coin, open an Issue. This page does not claim that any of the names is a registered trademark, and it does not limit the rights the code licences give you.

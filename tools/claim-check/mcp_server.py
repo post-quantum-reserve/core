@@ -26,7 +26,7 @@ TOOL = {
                     "Takes a name such as supply-cap. Call it without a claim to list the names. "
                     "Reads files in this repository only."),
     "inputSchema": {"type": "object", "additionalProperties": False,
-                    "properties": {"claim": {"type": "string", "description": "A listed name or a theorem id"}}},
+                    "properties": {"claim": {"type": "string", "description": "A listed name, or a theorem id exactly as written"}}},
     "annotations": {"readOnlyHint": True, "openWorldHint": False},
 }
 
@@ -113,7 +113,7 @@ def main() -> None:
         except (ValueError, RecursionError):
             reply = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}}
         if reply is not None:
-            sys.stdout.buffer.write(json.dumps(reply, ensure_ascii=False).encode() + b"\n")
+            sys.stdout.buffer.write(json.dumps(reply).encode() + b"\n")
             sys.stdout.buffer.flush()
 
 

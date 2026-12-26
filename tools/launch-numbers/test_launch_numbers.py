@@ -67,7 +67,7 @@ class TestAsertAndNBitsAgainstLeanVectors(unittest.TestCase):
         cls.vectors = json.loads(ASERT_VECTORS_PATH.read_text(encoding="utf-8"))
 
     def test_all_asert_lean_vectors(self) -> None:
-        # Source: vectors/asert_vectors.json ("asert" array, 560 rows from AsertSpec.lean).
+        # Source: vectors/asert_vectors.json ("asert" array from AsertSpec.lean).
         rows = self.vectors["asert"]
         self.assertGreaterEqual(len(rows), 560)
         for idx, row in enumerate(rows):

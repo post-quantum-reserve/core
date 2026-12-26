@@ -42,7 +42,7 @@ Ctrl-C or SIGTERM stops the node after the block that it is checking. A second s
 
 The node ends by itself, with an error and exit code 1, when it cannot go on, for example when a write to its database fails in a way that needs a new start. A service manager should then start it again.
 
-While the disk is full, the node keeps its last good state and refuses new blocks. If a block from another node cannot be put aside in `bodies/`, the node reports the failure and goes on when there is room again. If the write to `blk*.dat` or `index.redb` fails, it ends as above.
+While the disk is full, the node keeps its last good state and refuses new blocks. If a block from another node cannot be put aside in `bodies/`, the node reports the failure and tries again. If a write to `blk*.dat`, `index.redb` or `headers.redb` fails, it ends as above. New headers are written once a minute, so a node whose disk stays full usually ends within a minute.
 
 | In the directory | Content | If it is lost |
 | --- | --- | --- |
@@ -65,4 +65,3 @@ Only one program can use the directory at a time.
 - The interface for programs answers only on 127.0.0.1 and has no password. Any program on the computer can use it.
 - Without `--launch` the network counts as private, so the node accepts private addresses and tries a lost node again sooner. A rehearsed launch counts as public unless `--private` is there. Before a public testnet, no start may take a network for private without being told.
 - Seeds are IP addresses, not names. There is no list of public seeds, because there is no public network.
-- A serving node reads at most 50 requests a second from one peer after the first 1,000 ([C7](./p2p-wire.md)). While syncing, a node mostly asks for one block at a time, so a chain of very small blocks arrives at about 50 blocks a second from each peer `[measured]`. Large blocks are limited by the line first.

@@ -4,7 +4,7 @@
     "network": "regtest",
     "now": 1800000000,
     "account": {
-      "descriptor": "wpkh([1dcd1640/84'/1'/0']tpubDCsM27sr4BVqRVdPRs6QsrUTBXj6KLLACs3TwgJ5K8gUTG3fLgPhDwkqyUMPd3GPbVhRotwSSeYP74DTJWztgSfEXcTazDNwLcz4QfsHeRW/0/*)#54shw7hf",
+      "descriptor": "wpkh([1dcd1640/84'/1'/0']tpubDCsM27sr4BVqRVdPRs6QsrUTBXj6KLLACs3TwgJ5K8gUTG3fLgPhDwkqyUMPd3GPbVhRotwSSeYP74DTJWztgSfEXcTazDNwLcz4QfsHeRW/<0;1>/*)#lace308z",
       "highest_used": {
         "external": 3,
         "internal": null

@@ -22,7 +22,6 @@ import android.view.TextureView
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
-import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.TextView
@@ -67,11 +66,7 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         shown = this
-        // Keep the summary and the signing QR out of screenshots and the
-        // recent-apps thumbnail.
-        window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
-        // Hides what other apps draw over this one, its dialogs included.
-        if (Build.VERSION.SDK_INT >= 31) window.setHideOverlayWindows(true)
+        guardWindow(window)
         if (Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
@@ -223,11 +218,10 @@ class MainActivity : Activity() {
         v.postDelayed({ decor.removeView(v) }, 4_000L + 50 * s.length)
     }
 
-    /** Every dialog goes through here, so that none lacks [GuardedDialog]'s guard. */
+    /** Every dialog goes through here, so that none lacks [GuardedDialog]'s guards. */
     private fun dialog(title: String, message: String, yes: String = "OK", no: String? = null, refuse: () -> Unit = {}, ok: () -> Unit = {}) {
-        val d = GuardedDialog(this)
+        val d = GuardedDialog(this, message)
         d.setTitle(title)
-        d.setMessage(message)
         d.setButton(DialogInterface.BUTTON_POSITIVE, yes) { _, _ -> ok() }
         if (no != null) d.setButton(DialogInterface.BUTTON_NEGATIVE, no) { _, _ -> refuse() }
         d.show()
@@ -656,24 +650,27 @@ class MainActivity : Activity() {
         if (result != RESULT_OK) return
         if (code == REQ_SAVE_CARD) return saveCard(uri)
         if (code == REQ_SAVE_REPORT) return saveReport(uri)
-        val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return
-        when (code) {
-            REQ_OPEN_PSBT -> {
-                // A binary PSBT file, or its Base64 text.
-                val psbt = if (bytes.size >= 5 && String(bytes, 0, 5, Charsets.ISO_8859_1) == "psbt\u00ff") bytes else {
-                    val s = Native.scannerNew()
-                    val r = JSONObject(Native.scannerReceive(s, String(bytes).trim()))
-                    Native.scannerFree(s)
-                    if (r.optString("state") == "complete" && r.optString("kind") == "psbt") unhex(r.getString("hex")) else null
+        val at = epoch
+        // Not on the screen's own thread: the file may be large or far away.
+        Thread {
+            val got = runCatching { checkNotNull(contentResolver.openInputStream(uri)).use { PickedFile.read(it) } }
+            val bytes = got.getOrNull()
+            val psbt = if (code == REQ_OPEN_PSBT && bytes != null) PickedFile.psbt(bytes) else null
+            mainExecutor.execute {
+                when {
+                    // The owner has gone on to another screen meanwhile.
+                    isDestroyed || epoch != at -> {}
+                    got.isFailure -> toast("Cannot read that file.")
+                    bytes == null -> toast("That file is too large.")
+                    code == REQ_OPEN_PSBT -> if (psbt == null) toast("Not a PSBT file.") else synced(FRESH, false) { go { summary(psbt, "") } }
+                    code == REQ_OPEN_CHAIN && regtestImport() -> {
+                        val err = Aegis.importChain(String(bytes))
+                        toast(err ?: "Chain state imported.")
+                        show { chain() }
+                    }
                 }
-                if (psbt == null) toast("Not a PSBT file.") else synced(FRESH, false) { go { summary(psbt, "") } }
             }
-            REQ_OPEN_CHAIN -> if (regtestImport()) {
-                val err = Aegis.importChain(String(bytes))
-                toast(err ?: "Chain state imported.")
-                show { chain() }
-            }
-        }
+        }.start()
     }
 
     // ------------------------------------------------------------ Summary (§6)
@@ -699,7 +696,7 @@ class MainActivity : Activity() {
         }
         paid(s)
         if (!s.isNull("release_time")) {
-            text("If you confirm, the payment is held until ${Ui.time(s.getLong("release_time"))}. You can cancel it any time before then.", color = Ui.AMBER)
+            text("If you confirm, the payment is held until at least ${Ui.time(s.getLong("release_time"))}. You can cancel it any time before then.", color = Ui.AMBER)
         }
         details(s)
         gap()
@@ -747,7 +744,7 @@ class MainActivity : Activity() {
     /** Built on this phone (§3.5): the instruction came with the payment from
      * Rust, or says it is a move (§4.6), and no computer took part. Another
      * amount is another payment. */
-    private fun built(intended: String) = intended.isNotEmpty() && JSONObject(intended).let { it.optBoolean("built") || it.has("move") }
+    private fun built(intended: String) = intended.isNotEmpty() && JSONObject(intended).let { it.optBoolean("built") || it.opt("move").let { m -> m == true || m is String } }
 
     private fun intendedField(intended: String, k: String): String =
         if (intended.isEmpty()) "" else JSONObject(intended).opt(k)?.toString() ?: ""
@@ -760,7 +757,10 @@ class MainActivity : Activity() {
                 stack.removeLast()
                 go { summary(psbt, intended) }
             }
-            "show" -> reset { relay(r.getString("txid"), unhex(r.getString("relay_psbt"))) }
+            "show" -> {
+                Reminders.scheduleAll(this) // it counts for the limits from now on
+                reset { relay(r.getString("txid"), unhex(r.getString("relay_psbt"))) }
+            }
             "held" -> {
                 val txid = r.getString("txid")
                 Reminders.notify(this, txid)
@@ -814,7 +814,7 @@ class MainActivity : Activity() {
             text("This payment is no longer held.")
             return@page
         }
-        text("Nothing has been shown to the signer. The hold ends ${Ui.time(a.getLong("release_at"))}." + (if (Reminders.on(this@MainActivity)) " The phone will remind you before then." else ""))
+        text("Nothing has been shown to the signer. The hold ends ${Ui.time(a.getLong("release_at"))} at the earliest." + (if (Reminders.on(this@MainActivity)) " The phone will remind you before then." else "") + " $PHONE_OFF")
         remindersOff(this)
         text("Scammers often push for urgent payments. If anyone is rushing you, cancel.", color = Ui.AMBER)
         button("Cancel payment") { cancel(txid) }
@@ -922,7 +922,7 @@ class MainActivity : Activity() {
             text("${debit}confirmed ${Ui.time(p.getLong("confirmed_at"))}", size = 13f)
             if (p.getString("status") == "held") {
                 val release = p.getLong("release_at")
-                text("On hold until ${Ui.time(release)}", color = Ui.AMBER)
+                text("On hold until at least ${Ui.time(release)}", color = Ui.AMBER)
                 button("Cancel payment") { cancel(txid) }
                 val blocked = p.optBoolean("cancel_only")
                 if (blocked) text("Instruction unavailable. Cancel this hold to free its reservation.", color = Ui.RED)
@@ -952,7 +952,7 @@ class MainActivity : Activity() {
                     Reminders.dismiss(this, txid) // no longer on hold
                     reset { relay(txid, unhex(r.getString("relay_psbt"))) }
                 }
-                "too_early" -> toast("Not yet: on hold until ${Ui.time(r.getLong("release_at"))}. Both the phone clock and the chain must pass it.")
+                "too_early" -> toast("Not yet: on hold until at least ${Ui.time(r.getLong("release_at"))}. $PHONE_OFF")
                 "refused" -> { refused(r); refreshApprovals() }
                 else -> { toast(r.optString("error", r.toString())); refreshApprovals() }
             }
@@ -1002,7 +1002,7 @@ class MainActivity : Activity() {
                     continue
                 }
                 val until = a.getLong("cooling_until")
-                if (until > now) text("New: payments wait until ${Ui.time(until)}", color = Ui.AMBER, size = 13f)
+                if (until > now) text("New: payments wait until at least ${Ui.time(until)}", color = Ui.AMBER, size = 13f)
             }
             text(payeeCaps(e), size = 13f)
             button("Limits for $name") { go { payeeLimits(name) } }
@@ -1028,7 +1028,7 @@ class MainActivity : Activity() {
 
     private fun addPayee(address: String, method: String): Unit = page {
         title("New payee")
-        text("A new payee or address can be paid only after a cooling-off period of at least 24 hours. Payments to it before then are held.", color = Ui.AMBER)
+        text("A new payee or address can be paid only after a cooling-off period of at least 24 hours. Payments to it before then are held. $PHONE_OFF", color = Ui.AMBER)
         val name = edit("Name (an existing name adds an address to that payee)")
         val addr = edit("Address", address)
         // Only the typed path asks for the out-of-band check, so a scanned
@@ -1052,7 +1052,10 @@ class MainActivity : Activity() {
             val n = name.text.toString()
             val a = addr.text.toString()
             unlocked("Add payee $n", { s -> Aegis.addPayee(s, n, a, method, h * 3600) }) { r ->
-                if (r.optString("result") == "ok") reset { payees() } else notSaved(r)
+                if (r.optString("result") == "ok") {
+                    Reminders.scheduleAll(this)
+                    reset { payees() }
+                } else notSaved(r)
             }
         }
     }
@@ -1067,7 +1070,7 @@ class MainActivity : Activity() {
         }
         val r = v.getJSONObject("rules")
         title("Rules")
-        text("Tightening applies at once. Loosening needs a chain sync from the last hour and takes effect after 24 hours.", size = 13f)
+        text("Tightening applies at once. Loosening needs a chain sync from the last hour and takes effect after 24 hours. $PHONE_OFF", size = 13f)
         for ((k, label) in CAPS) {
             text(label, bold = true)
             val e = edit(label, r.getLong(k).toString(), number = true)
@@ -1100,7 +1103,8 @@ class MainActivity : Activity() {
         unlocked("Change a rule", { a -> Aegis.setRule(a, setting) }) { r ->
             if (r.optString("result") == "ok") {
                 val at = r.getLong("effective_at")
-                toast(if (at > Aegis.now()) "Takes effect ${Ui.time(at)}." else "Applied.")
+                if (at > Aegis.now()) Reminders.scheduleAll(this)
+                toast(if (at > Aegis.now()) "Takes effect ${Ui.time(at)} at the earliest." else "Applied.")
                 show { back() }
             } else {
                 notSaved(r)
@@ -1234,6 +1238,8 @@ class MainActivity : Activity() {
     companion object {
         /** The activity the owner sees: a new one after the phone is turned. */
         private var shown: MainActivity? = null
+        /** Every wait also runs on the time since the phone started (§3.1). */
+        internal const val PHONE_OFF = "Time while the phone is switched off does not count."
         internal const val TAMPERING = "Do not approve this payment on the signer. Treat the computer as compromised."
         /** The wallet-wide caps of the Rules screen: setting and label. */
         internal val CAPS = listOf(

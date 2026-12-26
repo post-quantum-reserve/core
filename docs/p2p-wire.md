@@ -21,7 +21,7 @@ These are used here and not repeated:
 | When a block is rejected, deferred or cached as invalid | Wave 2 §3.4 |
 | Block weight and `B_MAX = 2,097,152` bytes | Wave 2 §4.5 |
 
-Below, `Header`, `Transaction` and `Block` mean exactly those encodings. A header is 144 bytes. If [#72](https://github.com/post-quantum-reserve/core/issues/72) changes that before the freeze, the sizes derived from it here change too.
+Below, `Header`, `Transaction` and `Block` mean exactly those encodings. A header is 144 bytes.
 
 ## 2. Conventions
 
@@ -226,6 +226,8 @@ A node requests a block body only if its header passed every header rule, is not
 A receiver of `block` SHOULD compute the `block_id` from the first 144 bytes and disconnect at once if it did not request that block, before it reads the rest.
 
 **First sync.** After section 7, a node requests blocks in height order from several peers at the same time. It stays within 1,024 blocks of the last connected one, so that one slow peer cannot make it store an unlimited gap. Bodies that arrive before their parent is connected wait on disk, outside the block archive (G28). If a block misses its deadline, the node disconnects that peer and asks another. A node whose first sync has ended but that is behind, for example after a day offline, follows the same rules until it has caught up.
+
+The serving node counts each `getblock` in C7, after the first 1,000 at 50 a second. So a syncing node SHOULD ask for several blocks at once. This node gives a peer another request only when 8 of its 16 places are free. If the window has room for fewer than 8 blocks while the lowest one waits for the store, it asks nobody until the store has made room. With one block in each request, a chain of very small blocks arrived at 50 blocks a second from each peer `[measured]`.
 
 The *block time* is 2,097,152 bytes times the number of peers asked at once, divided by the measured download speed of the whole node. The node measures the speed only while the stall rule is not waiting for a peer, so that a stall cannot lower it. In a catch-up of up to 160 blocks, the stall rule waits from the start. Until the node has measured for at least 1 s, the stall time is therefore 94 s, the C3 deadline for a full block, and the node does not ask fewer peers. On a slow line, the node asks fewer peers at once, so that the block time is at most 47 s, half of the C3 deadline for a full block. It does so only once more than half of the peers it asked have each needed more than 47 s for one block, so that small blocks or a few slow peers do not cause it. It always asks at least one. Without this, ten full blocks at once would miss that deadline below 1.8 Mbit/s `[computed]`. If the total speed falls when it asks fewer peers, the line is not the limit, and it asks more again.
 
@@ -578,7 +580,7 @@ C23 also acts on an honest peer that downloads from one node at more than 2 MiB 
 | G25 | Answer bytes sent to inbound peers. Not counted: a block among the last 10, once per address, and a transaction announced on that connection, once, unless it was announced only because of its child or again with all that waits | 256 GiB per 24 h. For one address group, 32 GiB once all groups together have used 128 GiB, and 1 GiB once they have used 256 GiB | That group gets `notfound` for blocks that count, and is disconnected if it asks for anything else that counts |
 | G26 | Recent blocks kept in memory for compact relay | 10 blocks and 40 MiB | Drop the oldest, and answer `getblocktxn` for it with `notfound` |
 | G27 | Addresses remembered as passed on, for 20 h | 100,000, of which at most 1,000 in one address group | Forget the oldest, first within a group that is over its share |
-| G28 | Block bodies on disk that wait for their parent | 1,023 blocks and 2 GiB. They use no memory | Do not request more. G7 already implies it |
+| G28 | Block bodies on disk that wait for their parent | 1,023 blocks and 2 GiB, and the one that the store checks. They use no memory | Do not request more. G7 already implies it |
 | G29 | Addresses remembered after they disconnect, for 1 h, with their budgets and what section 11.3 counts | 20,000 | Forget the oldest from the address group with the most |
 | G30 | Addresses remembered from one outbound peer as a source (section 10) | 1,000 | Forget the oldest |
 | G31 | Inbound connections in any state, closing ones included | 176 | Refuse |
@@ -687,10 +689,10 @@ At step 4 the node checks everything itself. No step trusts a peer's height, ser
 | OPEN-11 | How first peers are authenticated on Mainnet (section 10) | No signing keys, decided for the first testnet | A maintainer decision before Mainnet: signed seed lists, or operators who promise to keep their addresses |
 | OPEN-12 | Address groups by operator | /16 and /32 | Whether a map can be maintained without a trusted publisher |
 | OPEN-13 | Limits in section 11 | As listed | Measurements in slice N4 |
-| OPEN-14 | Messages for light clients: Merkle proofs, filters, history proofs | None. A light client can already sync headers | [#96](https://github.com/post-quantum-reserve/core/issues/96) and #72 |
+| OPEN-14 | Messages for light clients: Merkle proofs, filters, history proofs | None. A light client can already sync headers | [#96](https://github.com/post-quantum-reserve/core/issues/96) |
 | OPEN-15 | Serving old blocks without signatures | None. A node serves a block whole or not at all | A decision on pruning witnesses in #86 |
 
-[RFC-006](https://github.com/post-quantum-reserve/core/pull/88) is an open draft on the node's internal design: storage, threads and dependencies. This file covers only what crosses the connection, and takes from that draft headers-first sync, address groups, compact blocks and the bounded deferral queue.
+[RFC-006](https://github.com/post-quantum-reserve/core/pull/88) was a draft on the node's internal design: storage, threads and dependencies. It was closed on 2026-12-25. This file covers only what crosses the connection, and took from that draft headers-first sync, address groups, compact blocks and the bounded deferral queue.
 
 ## 14. Example bytes
 

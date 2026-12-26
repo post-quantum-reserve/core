@@ -3,6 +3,8 @@ schema_version: "2.1"
 # vector_samples names related JSON arrays, never a proof of the Rust implementation.
 emission_target_alignment: testnet_v0_schedule
 emission_target: rfcs/specs/wave2-tier1-consensus.md
+# rust_lean_equivalence is about the Lean packages listed here and their vectors. The proofs of the
+# Rust rule code under verification/ go further for the parts they cover (ARCHITECTURE.md section 8).
 rust_lean_equivalence: sample_vector_parity_only
 project: "post-quantum-reserve"
 phase: "phase-0-open-architecture"
@@ -47,7 +49,7 @@ packages:
       - lean/monetary-invariants/MonetaryInvariants/MerkleProofs.lean
     scopes:
       abstract_transition: "Assumes valid transitions or spend batches over Nat. No node enforcement claim."
-      emission_schedule: "Wave 2 section 5 schedule for Testnet v0, over Nat. Mainnet parameters stay open (#126). Rust agrees on the 21 anchors; no proof about emission.rs (#113)."
+      emission_schedule: "Wave 2 section 5 schedule for Testnet v0, over Nat. Mainnet parameters stay open (#126). Rust agrees on the 21 anchors. verification/emission-aeneas proves the Lean translation of emission.rs equal to it for every u64 height (#541); that statement is not G1-locked yet."
       emission_non_vacuity: "Nearby claims shown false, so each locked emission statement rules something out."
       joint_spending: "Off-chain research only. Exact maximum debit for supplied fixed offers and spent IDs. No proof of authority, record completeness, wallet behavior or Rust equivalence."
       abstract_merkle: "Binding assumes an injective compression function. Samples use testMixHash and do not establish Rust domain-separated leaf, node or padding behavior."
@@ -552,6 +554,12 @@ packages:
         scope: decoded_psbt
         vector_samples: []
         status: verified
+      - id: aegis_match_address_caps
+        symbol: Aegis.Checker.match_address_caps
+        statement_def: Aegis.Checker.MatchAddressCapsStmt
+        scope: decoded_psbt
+        vector_samples: []
+        status: verified
       - id: aegis_match_silent_fields
         symbol: Aegis.Checker.match_silent_fields
         statement_def: Aegis.Checker.MatchSilentFieldsStmt
@@ -772,6 +780,12 @@ packages:
         scope: asert
         vector_samples: [asert]
         status: verified
+      - id: asert_nbits_valid
+        symbol: ConsensusRules.nbits_valid
+        statement_def: ConsensusRules.NBitsValidStmt
+        scope: asert
+        vector_samples: [header_nbits]
+        status: verified
       - id: asert_range
         symbol: ConsensusRules.asert_range
         statement_def: ConsensusRules.AsertRangeStmt
@@ -819,6 +833,39 @@ packages:
         statement_def: ConsensusRules.NoSevenEqualTimestampsStmt
         scope: timestamps
         vector_samples: [timestamps]
+        status: verified
+      - id: timestamps_iff
+        symbol: ConsensusRules.timestamps_iff
+        statement_def: ConsensusRules.TimestampsIffStmt
+        scope: timestamps
+        vector_samples: [histories]
+        status: verified
+      - id: template_timestamp_least
+        symbol: ConsensusRules.template_timestamp_least
+        statement_def: ConsensusRules.TemplateTimestampLeastStmt
+        scope: timestamps
+        vector_samples: [templates]
+        status: verified
+      - id: no_genesis_ceiling_fails_timestamps_iff
+        symbol: ConsensusRules.no_genesis_ceiling_fails_timestamps_iff
+        source: lean/consensus-rules/ConsensusRules/AsertProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: no_clock_fails_template_least
+        symbol: ConsensusRules.no_clock_fails_template_least
+        source: lean/consensus-rules/ConsensusRules/AsertProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: template_least_needs_clock
+        symbol: ConsensusRules.template_least_needs_clock
+        source: lean/consensus-rules/ConsensusRules/AsertProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
         status: verified
       - id: compress_needs_range_low
         symbol: ConsensusRules.compress_needs_range_low
@@ -960,6 +1007,13 @@ packages:
         scope: nonvacuity
         vector_samples: []
         status: verified
+      - id: any_canonical_fails_nbits_valid
+        symbol: ConsensusRules.any_canonical_fails_nbits_valid
+        source: lean/consensus-rules/ConsensusRules/AsertProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
       - id: unclamped_fails_range
         symbol: ConsensusRules.unclamped_fails_range
         source: lean/consensus-rules/ConsensusRules/AsertProofs.lean
@@ -1032,7 +1086,7 @@ packages:
         symbol: ConsensusRules.chain_pow_iff
         statement_def: ConsensusRules.ChainPowIffStmt
         scope: proof_of_work
-        vector_samples: [pow]
+        vector_samples: [pow, pow_chains]
         status: verified
       - id: chain_pow_target_monotone
         symbol: ConsensusRules.pow_target_monotone
