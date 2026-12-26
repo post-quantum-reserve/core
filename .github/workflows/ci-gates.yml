@@ -330,13 +330,18 @@ jobs:
             echo "No core-types changes in PR diff; skipping."
           fi
 
-  g2-lean4-axioms:
-    name: "G2 build: packages, axioms & vectors"
+  g2-audit-tests:
+    # Negative tests of what judges a proof (e.g. a weakened locked theorem must fail
+    # `lake exe axioms`). docs-and-manifests has no Lean, so they would only ever skip there.
+    # They build the PR's Lean code without a sandbox, so nothing else may rely on this job.
+    name: "G2 tests: axiom audits & proof inventory"
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
       - name: Install the pinned Lean release
         run: |
@@ -344,188 +349,24 @@ jobs:
           scripts/install_lean.sh "$RUNNER_TEMP/lean"
           echo "$RUNNER_TEMP/lean/bin" >> "$GITHUB_PATH"
 
-      - name: Build Lake packages and verify standard axioms
-        run: |
-          set -euo pipefail
-          # Auto-discover all Lake packages at lean/<pkg>/ (build CoreLemmas first if present).
-          # NOTE: only direct children of lean/ are discovered (-maxdepth 2); nested packages are not.
-          #
-          # Fail-closed axiom audit (AGENTS.md §2): every package MUST expose an `axioms` exe,
-          # except statement-only packages explicitly allowlisted here (they intentionally contain
-          # unproven theorem signatures and are only required to typecheck).
-          axioms_exempt=("lean/open-challenges")
+      # First, because these audits are not G1-locked and the next steps build the PR's proofs, whose
+      # code could repair an audit that the PR has gutted.
+      - name: Test that the audits under verification/ refuse false proofs
+        env:
+          LEAN_CHECK_REQUIRE_LAKE: "1"
+        run: python3 -I scripts/test_axiom_audits.py -v AxiomAuditTests.test_verification_packages
 
-          # Build from source only: a checked-out .lake or .olean with a matching trace could
-          # be counted as built and skip compiling a changed proof file.
-          find lean \( -name .lake -o -name '*.olean' \) -prune -exec rm -rf {} +
-
-          packages=()
-          if [ -d "lean/CoreLemmas" ]; then
-            packages+=("lean/CoreLemmas")
-          fi
-          while IFS= read -r pkg; do
-            if [ "$pkg" != "lean/CoreLemmas" ]; then
-              packages+=("$pkg")
-            fi
-          done < <(find lean -mindepth 2 -maxdepth 2 \( -name 'lakefile.lean' -o -name 'lakefile.toml' \) -exec dirname {} \; | sort -u)
-
-          for pkg in "${packages[@]}"; do
-            echo "=== Verifying Lean 4 package: $pkg ==="
-            exempt=false
-            for e in "${axioms_exempt[@]}"; do
-              if [ "$pkg" = "$e" ]; then exempt=true; fi
-            done
-            (
-              cd "$pkg"
-              lake build
-              if grep -qE '^[[:space:]]*lean_exe[[:space:]]+axioms([[:space:]]|$)|^[[:space:]]*name[[:space:]]*=[[:space:]]*"axioms"' lakefile.* 2>/dev/null; then
-                lake exe axioms
-              elif [ "$exempt" = true ]; then
-                echo "::notice::$pkg is allowlisted as statement-only; axiom audit skipped (typecheck only)."
-              else
-                echo "::error::$pkg has no 'axioms' lean_exe. Every Lake package must run 'lake exe axioms' (AGENTS.md §2) unless allowlisted in axioms_exempt."
-                exit 1
-              fi
-            )
-          done
-
-          echo "=== Verifying Lean 4 -> Rust executable test vectors ==="
-          (
-            cd lean/monetary-invariants
-            lake exe export-vectors > /tmp/lean_verified_vectors.json
-            lake exe export-emission-vectors > "$RUNNER_TEMP/lean_emission_vectors.json"
-          )
-          diff -u vectors/verified_vectors.json /tmp/lean_verified_vectors.json
-          echo "Lean 4 -> Rust verified_vectors.json matches byte-for-byte."
-          diff -u vectors/emission_vectors.json "$RUNNER_TEMP/lean_emission_vectors.json"
-          echo "Lean 4 -> Rust emission_vectors.json matches byte-for-byte."
-
-          (
-            cd lean/mersenne31
-            lake exe export-vectors > /tmp/lean_mersenne31_vectors.json
-          )
-          diff -u vectors/mersenne31_vectors.json /tmp/lean_mersenne31_vectors.json
-          echo "Lean 4 -> Rust mersenne31_vectors.json matches byte-for-byte."
-
-          # Domain-separated Merkle tree (#56). Fail-closed once either the Lean package or the
-          # committed vectors exist: both must then be present and the export must match exactly.
-          if [ -d lean/domain-merkle ] || [ -e vectors/domain_merkle_vectors.json ]; then
-            if [ ! -d lean/domain-merkle ] || [ ! -e vectors/domain_merkle_vectors.json ]; then
-              echo "::error::lean/domain-merkle and vectors/domain_merkle_vectors.json must be added together."
-              exit 1
-            fi
-            (
-              cd lean/domain-merkle
-              lake exe export-vectors > /tmp/lean_domain_merkle_vectors.json
-            )
-            diff -u vectors/domain_merkle_vectors.json /tmp/lean_domain_merkle_vectors.json
-            echo "Lean 4 -> Rust domain_merkle_vectors.json matches byte-for-byte."
-          else
-            echo "::notice::lean/domain-merkle not present yet; domain-Merkle vector diff skipped."
-          fi
-
-          # Contextual consensus rules (#114): AsertSpec vectors. Fail-closed once either exists.
-          if [ -d lean/consensus-rules ] || [ -e vectors/asert_vectors.json ]; then
-            if [ ! -d lean/consensus-rules ] || [ ! -f vectors/asert_vectors.json ]; then
-              echo "::error::lean/consensus-rules and vectors/asert_vectors.json must be added together."
-              exit 1
-            fi
-            (
-              cd lean/consensus-rules
-              lake exe export-vectors > "$RUNNER_TEMP/lean_asert_vectors.json"
-            )
-            diff -u vectors/asert_vectors.json "$RUNNER_TEMP/lean_asert_vectors.json"
-            echo "Lean 4 -> Rust asert_vectors.json matches byte-for-byte."
-          else
-            echo "::notice::lean/consensus-rules not present yet; ASERT vector diff skipped."
-          fi
-
-          # ChainSpec vectors (#114): proof of work, chain work and fork choice.
-          (
-            cd lean/consensus-rules
-            lake exe export-chain-vectors > "$RUNNER_TEMP/lean_chain_vectors.json"
-          )
-          diff -u vectors/chain_vectors.json "$RUNNER_TEMP/lean_chain_vectors.json"
-          echo "Lean 4 -> Rust chain_vectors.json matches byte-for-byte."
-
-          # WeightSpec vectors (#114, #65). Fail-closed once either the spec or the vectors exist.
-          if [ -e lean/consensus-rules/ConsensusRules/WeightSpec.lean ] || [ -e vectors/weight_vectors.json ]; then
-            if [ ! -f lean/consensus-rules/ConsensusRules/WeightSpec.lean ] || [ ! -f vectors/weight_vectors.json ]; then
-              echo "::error::WeightSpec.lean and vectors/weight_vectors.json must be added together."
-              exit 1
-            fi
-            (
-              cd lean/consensus-rules
-              lake exe export-weight-vectors > "$RUNNER_TEMP/lean_weight_vectors.json"
-            )
-            diff -u vectors/weight_vectors.json "$RUNNER_TEMP/lean_weight_vectors.json"
-            echo "Lean 4 -> Rust weight_vectors.json matches byte-for-byte."
-          fi
-
-          # SpendSpec vectors (#114). Fail-closed once either the spec or the vectors exist.
-          if [ -e lean/consensus-rules/ConsensusRules/SpendSpec.lean ] || [ -e vectors/spend_vectors.json ]; then
-            if [ ! -f lean/consensus-rules/ConsensusRules/SpendSpec.lean ] || [ ! -f vectors/spend_vectors.json ]; then
-              echo "::error::SpendSpec.lean and vectors/spend_vectors.json must be added together."
-              exit 1
-            fi
-            (
-              cd lean/consensus-rules
-              lake exe export-spend-vectors > "$RUNNER_TEMP/lean_spend_vectors.json"
-            )
-            diff -u vectors/spend_vectors.json "$RUNNER_TEMP/lean_spend_vectors.json"
-            echo "Lean 4 spend_vectors.json matches byte-for-byte."
-          fi
-
-          # ValidBlockSpec vectors (#528). Fail-closed once either the spec or the vectors exist.
-          if [ -e lean/consensus-rules/ConsensusRules/ValidBlockSpec.lean ] || [ -e vectors/valid_block_vectors.json ]; then
-            if [ ! -f lean/consensus-rules/ConsensusRules/ValidBlockSpec.lean ] || [ ! -f vectors/valid_block_vectors.json ]; then
-              echo "::error::ValidBlockSpec.lean and vectors/valid_block_vectors.json must be added together."
-              exit 1
-            fi
-            (
-              cd lean/consensus-rules
-              lake exe export-valid-block-vectors > "$RUNNER_TEMP/lean_valid_block_vectors.json"
-            )
-            diff -u vectors/valid_block_vectors.json "$RUNNER_TEMP/lean_valid_block_vectors.json"
-            echo "Lean 4 valid_block_vectors.json matches byte-for-byte."
-          fi
-
-          # Wire codec (#87). Allow staging this gate ahead of the package.
-          if [ -e lean/wire-codec ] || [ -e vectors/codec_vectors.json ]; then
-            if [ ! -d lean/wire-codec ] || [ ! -f vectors/codec_vectors.json ]; then
-              echo "::error::lean/wire-codec and vectors/codec_vectors.json must be added together."
-              exit 1
-            fi
-            (
-              cd lean/wire-codec
-              lake exe export-vectors > "$RUNNER_TEMP/lean_codec_vectors.json"
-            )
-            diff -u vectors/codec_vectors.json "$RUNNER_TEMP/lean_codec_vectors.json"
-            echo "Lean 4 -> Rust codec_vectors.json matches byte-for-byte."
-          else
-            echo "::notice::Wire codec package and vectors absent. Skipping codec vector comparison."
-          fi
-
-          # Aegis phone-verifier checker rules & full inputs (#241, #262).
-          (
-            cd lean/aegis-checker
-            lake exe export-vectors > "$RUNNER_TEMP/lean_aegis_checker_vectors.json"
-            lake exe export-inputs > "$RUNNER_TEMP/lean_aegis_checker_inputs.json"
-            lake exe export-lifecycle-traces > "$RUNNER_TEMP/lean_aegis_lifecycle_traces.json"
-          )
-          diff -u vectors/aegis_checker_vectors.json "$RUNNER_TEMP/lean_aegis_checker_vectors.json"
-          echo "Lean 4 -> Rust aegis_checker_vectors.json matches byte-for-byte."
-          diff -u vectors/aegis_checker_inputs.json "$RUNNER_TEMP/lean_aegis_checker_inputs.json"
-          echo "Lean 4 -> Rust aegis_checker_inputs.json matches byte-for-byte."
-          diff -u vectors/aegis_lifecycle_traces.json "$RUNNER_TEMP/lean_aegis_lifecycle_traces.json"
-          echo "Lean 4 -> Rust aegis_lifecycle_traces.json matches byte-for-byte."
-
-      # Lake-backed negative tests (e.g. a weakened locked theorem must fail `lake exe axioms`).
-      # docs-and-manifests has no Lean, so they would only ever skip there.
       - name: Run Lake-backed proof inventory tests
         env:
           LEAN_CHECK_REQUIRE_LAKE: "1"
         run: python3 -I scripts/test_proof_inventory.py -v
+
+      - name: Test that the axiom audits refuse weakened and false proofs
+        env:
+          LEAN_CHECK_REQUIRE_LAKE: "1"
+        run: |
+          python3 -I scripts/test_g2_stmt_binding.py -v
+          python3 -I scripts/test_axiom_audits.py -v
 
   g2-lake-packages:
     name: "G2 replay: list Lake packages"
@@ -547,10 +388,10 @@ jobs:
           pkgs=$(find lean -mindepth 2 -maxdepth 2 \( -name 'lakefile.lean' -o -name 'lakefile.toml' \) -exec dirname {} \; | sort -u | jq -R . | jq -cs .)
           # A PR that changes nothing the replay reads replays one package instead of all. The
           # list is never empty: GitHub refuses an empty matrix. HEAD is the PR merged into main,
-          # so its first parent is main. The required G2 job still builds every package.
+          # so its first parent is main. The merge queue replays every package.
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
             status=0
-            git diff --quiet HEAD^1 HEAD -- lean scripts .github/workflows/ci-gates.yml \
+            git diff --quiet HEAD^1 HEAD -- lean vectors scripts .github/workflows/ci-gates.yml \
               ':(glob)**/.gitattributes' || status=$?
             case "$status" in
               0) echo "::notice::No Lean input changed: replaying only lean/CoreLemmas."
@@ -562,7 +403,8 @@ jobs:
           echo "pkgs=$pkgs" >> "$GITHUB_OUTPUT"
 
   g2-lake-check:
-    # Replay each package through the kernel and the five bundled external checkers (#83).
+    # Replay each package through the kernel and the five bundled external checkers (#83), run its
+    # Axioms.lean, and compare the test vectors that its programs print with vectors/.
     # The checker is the PR's own copy, but scripts/lean_check.py and lean_export.lean are
     # G1-locked, so without `spec-lock-approved` it is the same as main's (L009).
     name: "G2 replay: lake check --paranoid ${{ matrix.pkg }}"
@@ -613,7 +455,7 @@ jobs:
           # Lake would load these compiled lakefiles outside the sandbox.
           rm -rf lean/*/.lake/config
 
-      - name: Check default-target coverage, run lake check --paranoid
+      - name: Check default-target coverage, run lake check --paranoid, compare vectors
         run: |
           set -euo pipefail
           {
@@ -662,7 +504,7 @@ jobs:
     # it passes only if every part succeeded (scripts/test_g2_required.py).
     name: "G2: Lean 4 Build & Standard Axioms"
     if: ${{ always() }}
-    needs: [g2-lean4-axioms, g2-lake-packages, g2-lake-check, spec-manifest]
+    needs: [g2-audit-tests, g2-lake-packages, g2-lake-check, spec-manifest]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -733,7 +575,7 @@ jobs:
           violations=()
           while IFS= LC_ALL=C read -r -d '' file; do
             case "$file" in
-              CONSTITUTION.md|deny.toml|LEDGER.json|INCENTIVES.md|SPEC-MANIFEST.sha256|*.gitattributes|lean/consensus-registry.yaml|.github/workflows/*|lean/*Spec.lean|lean/*/Axioms.lean|lean/*/lakefile.*|lean/*/lake-manifest.json|lean/*/lean-toolchain|lean/CoreLemmas/CoreLemmas.lean|lean/CoreLemmas/CoreLemmas/Basic.lean|verification/rules-aeneas/*Spec.lean|verification/rules-aeneas/Axioms.lean|verification/rules-aeneas/lakefile.*|verification/rules-aeneas/lake-manifest.json|verification/rules-aeneas/lean-toolchain|verification/rules-aeneas/check.sh|verification/rules-aeneas/install.sh|scripts/install_lean.sh|scripts/lean_check.py|scripts/lean_export.lean|scripts/spec_manifest.py|scripts/test_lean_check.py|scripts/test_proof_inventory.py|scripts/test_spec_manifest.py)
+              CONSTITUTION.md|deny.toml|LEDGER.json|INCENTIVES.md|SPEC-MANIFEST.sha256|*.gitattributes|lean/consensus-registry.yaml|.github/workflows/*|lean/*Spec.lean|lean/*/Axioms.lean|lean/*/lakefile.*|lean/*/lake-manifest.json|lean/*/lean-toolchain|lean/CoreLemmas/CoreLemmas.lean|lean/CoreLemmas/CoreLemmas/Basic.lean|verification/rules-aeneas/*Spec.lean|verification/rules-aeneas/Axioms.lean|verification/rules-aeneas/lakefile.*|verification/rules-aeneas/lake-manifest.json|verification/rules-aeneas/lean-toolchain|verification/rules-aeneas/check.sh|verification/rules-aeneas/install.sh|scripts/install_lean.sh|scripts/lean_check.py|scripts/lean_export.lean|scripts/spec_manifest.py|scripts/test_axiom_audits.py|scripts/test_g2_stmt_binding.py|scripts/test_lean_check.py|scripts/test_proof_inventory.py|scripts/test_spec_manifest.py)
                 violations+=("$file")
                 ;;
             esac

@@ -13,7 +13,7 @@ Byte strings are hex tokens joined by `.`. A token `<hex>*<n>` means the bytes
 readers round them.
 -/
 
-import WireCodec
+import WireCodec.CodecSpec
 
 open WireCodec
 
