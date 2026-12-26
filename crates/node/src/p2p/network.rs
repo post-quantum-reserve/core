@@ -178,6 +178,8 @@ pub trait Handler: Send + Sync + 'static {
 /// The connections of one node. Dropping it closes them all.
 pub struct Network<H: Handler> {
     shared: Arc<Shared<H>>,
+    /// The threads that serve all connections. Each runs until the network stops.
+    threads: Mutex<Vec<thread::JoinHandle<()>>>,
 }
 
 struct Shared<H> {
@@ -283,11 +285,25 @@ impl<H: Handler> Network<H> {
             random: RandomState::new(),
             counter: AtomicU64::new(0),
         });
+        let mut threads = Vec::new();
         if let Clock::System(_) = shared.clock {
             let weak = Arc::downgrade(&shared);
-            spawn("p2p time", move || keep_time(&weak))?;
+            threads.push(spawn("p2p time", move || keep_time(&weak))?);
         }
-        Ok(Network { shared })
+        let threads = Mutex::new(threads);
+        Ok(Network { shared, threads })
+    }
+
+    /// Ends the threads that serve all connections: at the next tick, or the next connection.
+    #[cfg(test)]
+    pub(super) fn lose_threads(&self) {
+        lock(&self.shared.table).stopping = true;
+    }
+
+    /// Whether the threads that serve all connections still run. If an error in the program has
+    /// ended one, nothing times out any more, or nobody can connect.
+    pub fn is_running(&self) -> bool {
+        !lock(&self.threads).iter().any(|t| t.is_finished())
     }
 
     pub fn handler(&self) -> &H {
@@ -299,7 +315,8 @@ impl<H: Handler> Network<H> {
         let address = listener.local_addr()?;
         lock(&self.shared.table).listeners.push(address);
         let shared = self.shared.clone();
-        spawn("p2p accept", move || accept(shared, listener))?;
+        let thread = spawn("p2p accept", move || accept(shared, listener))?;
+        lock(&self.threads).push(thread);
         Ok(address)
     }
 

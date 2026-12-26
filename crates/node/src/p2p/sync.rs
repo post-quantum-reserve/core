@@ -519,6 +519,23 @@ impl<R: HeaderRules> HeaderSync<R> {
         }
     }
 
+    /// Announces the last block to one outbound peer. To that peer this node is an inbound one, so
+    /// it does not ask what this node has.
+    fn show_tip(&mut self, id: PeerId) {
+        let tip = self.tree.active();
+        let is_temporary = self.peers.get(&id).is_none_or(|peer| peer.temporary);
+        if !self.serving || is_temporary || tip == self.tree.genesis().id {
+            return;
+        }
+        if let Some(header) = self.tree.header(&tip) {
+            let announcement = Headers {
+                request_id: 0,
+                headers: vec![header],
+            };
+            self.out.push((id, Message::Headers(announcement)));
+        }
+    }
+
     // ------------------------------------------------------------ connections
 
     /// A handshake is done.
@@ -543,6 +560,7 @@ impl<R: HeaderRules> HeaderSync<R> {
         self.peers.insert(id, peer);
         if outbound {
             self.alone_since = None;
+            self.show_tip(id);
         }
         self.go_on(now)
     }

@@ -12,7 +12,10 @@ use core_types::Hash32;
 use crypto_diff::slh_dsa::{sha2_128s, shake_128s};
 use node::chain::{Added, ChainStore, Coins};
 use node::error::StoreError;
+use node::header_rules::RealHeaders;
 use node::index::{MemoryIndex, OutPoint, UtxoIndex};
+use node::p2p::header_store::HeaderStore;
+use node::p2p::headers::{HeaderRules, HeaderTree};
 use node::rules::{blake3, sha3, signature_valid, Rules, SpendRules};
 use node::spending::{encode_coin, Spending};
 use std::cell::RefCell;
@@ -493,4 +496,49 @@ fn a_signature_is_valid_for_one_scheme_key_and_message() {
         // The rules sign with an empty context.
         assert!(!signature_valid(scheme, &public, &message, &sign(b"PQR")));
     }
+}
+
+/// Header sync applies the rules to headers alone, so it must agree with the block store. The fixture
+/// says what work each block with a good header adds up to.
+#[test]
+fn headers_get_the_same_answers() {
+    let (_, genesis, offers) = fixture();
+    let header = |block: &[u8]| BlockHeader::read(&mut Reader::new(block)).ok();
+    let store = HeaderStore::in_memory().unwrap();
+    let mut tree = HeaderTree::open(store, header(&genesis).unwrap(), sha3).unwrap();
+    let (mut good, mut bad, mut only_the_body_is_bad) = (0, 0, Vec::new());
+    for offer in &offers {
+        let Some(header) = header(&offer.block) else {
+            continue;
+        };
+        let Some(parent) = tree.end(&header.prev_hash) else {
+            continue;
+        };
+        let work = RealHeaders.chain_work(&parent, &header);
+        match (offer.work, work) {
+            (Some(expected), _) => {
+                assert_eq!(work, Some(expected), "{}", offer.what);
+                tree.insert((offer.id, expected, header), &RealHeaders);
+                good += 1;
+            }
+            (None, Some(_)) => only_the_body_is_bad.push(offer.what),
+            (None, None) => bad += 1,
+        }
+    }
+    assert_eq!((good, bad), (35, 14));
+    assert_eq!(
+        only_the_body_is_bad,
+        [
+            "transactions-swapped",
+            "last-transaction-missing",
+            "last-transaction-twice",
+            "another-miner-tag",
+            "another-scheme",
+            "another-signature",
+            "a-byte-too-many",
+            "a-byte-too-few",
+            "too-heavy",
+            "heavy-block-on-a-branch",
+        ]
+    );
 }

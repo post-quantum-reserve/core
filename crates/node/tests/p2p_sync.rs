@@ -63,6 +63,7 @@ impl Node {
         node.answer(999, &[]);
         assert!(node.sync.is_ready());
         node.close(999);
+        node.announced.clear();
         node
     }
 
@@ -371,6 +372,36 @@ fn a_lone_node_announces_the_tip() {
     let mut node = Node::new(0);
     node.connect(1, false, ip(1));
     node.until(600);
+    assert_eq!(node.announced, []);
+}
+
+/// A peer that this node dials does not ask it for headers. So a node that serves says what it has,
+/// also if it has got nothing new since. It tells no temporary peer (`docs/p2p-wire.md` §10.1).
+#[test]
+fn a_new_outbound_peer_hears_of_the_tip() {
+    let main = chain().grow(4, EASY, 1);
+    let mut node = Node::new(0);
+    node.own(&main);
+    // As `pqr-node` does at a start with a recent chain, before it has any peer.
+    node.sync.first_sync_done();
+    assert_eq!(node.sync.take_out().len(), 0);
+    node.connect(1, true, ip(1));
+    node.connect(2, false, ip(2));
+    node.connect_as(3, Some(Outbound::Temporary), ip(3));
+    let news = Headers {
+        request_id: 0,
+        headers: vec![main.headers[4].clone()],
+    };
+    assert_eq!(node.announced, [(PeerId(1), news)]);
+
+    // During the first sync nothing is announced, and everybody has genesis.
+    let mut node = Node::new(0);
+    node.own(&main);
+    node.connect(1, true, ip(1));
+    assert_eq!(node.announced, []);
+    let mut node = Node::new(0);
+    node.sync.first_sync_done();
+    node.connect(1, true, ip(1));
     assert_eq!(node.announced, []);
 }
 
