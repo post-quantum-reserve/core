@@ -117,10 +117,12 @@ FAMILY_PATTERNS = [
 REQUIRED_FAMILIES = {"openai", "google"}
 # FAMILY_PATTERNS match broadly, which is safe for disclosures but not here: Gemma, GPT-OSS
 # (which Antigravity also offers), GPT-NeoX or "GLM-5 in Codex CLI" are neither Codex nor Gemini.
-# The name must come first, but Markdown marks, vendor or API prefixes and a non-breaking hyphen are fine.
+# The name must come first, but vendor or API prefixes and a non-breaking hyphen are fine.
+# A harness before another model ("Codex CLI running GLM-5", "Gemini API: Gemma 3") does not count.
 REQUIRED_MODEL = re.compile(
-    r"(?i)[`*_]*(?:(?:openai|google|models|vertex_ai|google-vertex|azure|github-copilot|openrouter)[/: ]+)*"
-    r"(?:gemini\b|codex\b|chatgpt\b|gpt(?:[-\u2011 ]?\d[\d.]*o?(?!\w)|(?=,|$)))")
+    r"(?i)(?!.*(?:\bgemma|\bgpt[- ]?oss|\bglm|\bminimax))"
+    r"(?:(?:openai|google|models|vertex ai|google-vertex|azure|github-copilot|openrouter)[/: ]+)*"
+    r"(?:gemini\b|codex\b|chatgpt\b|gpt(?:[-\u2011 ]?\d+(?:\.\d+)*o?(?!\.?\w)|(?=,|$)))")
 
 AI_LINE = re.compile(
     r"^Reviewer:\s*@(?P<handle>[A-Za-z0-9][A-Za-z0-9-]*(?:\[bot\])?)\s+via\s+(?P<harness>.+?)\s+"
@@ -150,8 +152,13 @@ CODEX_STATE = re.compile(r"<!--\s*codex-review-state:v1\s+(.+?)\s*-->", re.S)
 NON_AUTHOR_ACCOUNTS = {"web-flow", "github-actions[bot]"}
 
 
+def plain(text: str) -> str:
+    """text without Markdown marks. "_" is a word character, so "_Gemini_" would hide a family from \\b."""
+    return re.sub(r"\s+(?=[\s,]|$)", "", re.sub(r"[`*_]", " ", text)).strip()
+
+
 def families_in(text: str) -> set[str]:
-    lower = text.lower()
+    lower = plain(text).lower()
     return {fam for fam, pat in FAMILY_PATTERNS if re.search(pat, lower)}
 
 
@@ -223,7 +230,7 @@ def parse_pass(body: str, url: str, poster: str, at: str) -> Pass | None:
     first = lines[0]
     m = AI_LINE.match(first)
     if m:
-        p = Pass(url, poster, at, "ai", m["handle"], model=m["model"].strip(), session=m["session"])
+        p = Pass(url, poster, at, "ai", m["handle"], model=plain(m["model"]), session=m["session"])
         fams = families_in(p.model)
         if len(fams) == 1:
             p.family = fams.pop()
@@ -476,7 +483,9 @@ def evaluate(gh: GitHub, repo: str, number: int) -> dict:
     standing = [p for p in standing if not p.dismissed]
 
     def names_required_model(p: Pass) -> bool:
-        return p.family in REQUIRED_FAMILIES and bool(REQUIRED_MODEL.match(p.model))
+        # The name found must be of the family that the authoring check used (GPT review of #684).
+        m = REQUIRED_MODEL.match(p.model)
+        return bool(m) and p.family in REQUIRED_FAMILIES and families_in(m[0]) == {p.family}
 
     # Counting: one pass per model family and one per review session (AI), one per
     # account (human); a human pass does not add to an AI pass from the same account.
