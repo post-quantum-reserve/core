@@ -1,6 +1,6 @@
 # Continuon (CTN)
 
-[![CI Verification Gates](https://github.com/continuon-org/core/actions/workflows/ci-gates.yml/badge.svg)](https://github.com/continuon-org/core/actions/workflows/ci-gates.yml)
+[![CI Verification Gates](https://github.com/continuon-org/core/actions/workflows/ci-gates.yml/badge.svg?event=merge_group)](https://github.com/continuon-org/core/actions/workflows/ci-gates.yml?query=event%3Amerge_group)
 [![Lean 4](https://img.shields.io/badge/Lean_4-v4.36.0_(0_sorry)-5319E7.svg)](./lean/formalization.yaml)
 [![License](https://img.shields.io/badge/License-MIT_OR_Apache--2.0-0E8A16.svg)](./deny.toml)
 [![Open in GitHub Codespaces](https://img.shields.io/badge/Codespaces-Rust_%2B_Lean_4_Ready-1D76DB?logo=github)](https://codespaces.new/continuon-org/core)
@@ -26,7 +26,7 @@ Continuon (CTN) is designed for long-term saving. The design uses hash-based sig
 | **Signatures** | Hash-based `SLH-DSA-128s` across two hash families (SHA-2 and Keccak). No elliptic curves anywhere in consensus. |
 | **Blocks** | One block every 2 minutes, 2 MiB weight limit, ≈2 transactions/s `[estimate]`. The base layer is for settlement, not payments at scale. |
 | **Mining** | `SHA3-256` over `BLAKE3` of the block header ([`RFC-002`](./rfcs/002-proof-of-work.md)). |
-| **Verification** | Lean proves the [Testnet v0 schedule](./rfcs/specs/wave2-tier1-consensus.md): nothing at genesis, and supply always below the cap. Tests compare the Rust code with that model, and a [separate proof](./verification/emission-aeneas/README.md) covers its translation to Lean. The rest of the Rust rule code is not proved in full. No node exists yet. See the [proof inventory](./lean/formalization.yaml). |
+| **Verification** | Lean proves the [Testnet v0 schedule](./rfcs/specs/wave2-tier1-consensus.md): nothing at genesis, and supply always below the cap. Tests compare the Rust code with that model, and a [separate proof](./verification/emission-aeneas/README.md) covers its translation to Lean. The rest of the Rust rule code is not proved in full. A [node program](./docs/running-a-node.md) runs these rules for tests only, and no public network exists yet. See the [proof inventory](./lean/formalization.yaml). |
 | **After launch** | Frozen base layer: no admin keys, no governance, no upgrades by vote. |
 
 ## What It Is Not
