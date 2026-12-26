@@ -1034,7 +1034,12 @@ fn two_faced(net: &Network, fails: bool) -> SocketAddr {
     let work = net.pool.work(&[2; 32]).unwrap();
     let whole: Value = call(net.at, "getworkblock", json!({ "job": work.job })).unwrap();
     let atoms = subsidy_at_height(work.height);
-    let block = with_payments(decode(&whole), work.height, &NO_LOG, &[(OPERATOR, atoms)]).unwrap();
+    // Everything in it is right, except that no log has it.
+    let mark = Mark {
+        log: work.check().unwrap().mark.log,
+        head: NO_LOG.head,
+    };
+    let block = with_payments(decode(&whole), work.height, &mark, &[(OPERATOR, atoms)]).unwrap();
     let hidden = Mutex::new(Work::of(work.job, work.height, &block));
     serve(Arc::new(TwoFaced {
         pool: net.at,
@@ -2471,4 +2476,229 @@ fn a_miner_does_not_leave_the_pools_block() {
     assert_ne!(tip_of(split.other), kept);
     let missing = miner.check_log(&net.log()).unwrap_err();
     assert!(missing.contains("lacks 1 job(s)"), "{missing}");
+}
+
+/// A pool that changes some answers, and otherwise is the real one.
+struct Changes<F>(SocketAddr, F);
+
+impl<F: Fn(&str, &Value) -> Option<Value> + Send + Sync> Service for Changes<F> {
+    fn call(&self, method: &str, params: Params<'_>) -> Result<Box<RawValue>, RpcError> {
+        let params: Value = params.read()?;
+        if let Some(answer) = self.1(method, &params) {
+            return result(&answer);
+        }
+        let answer: Value = call(self.0, method, params)
+            .map_err(|_| RpcError::new(SHARE_REFUSED, "the job is out of date"))?;
+        result(&answer)
+    }
+}
+
+fn changes(
+    pool: SocketAddr,
+    change: impl Fn(&str, &Value) -> Option<Value> + Send + Sync + 'static,
+) -> SocketAddr {
+    serve(Arc::new(Changes(pool, change)))
+}
+
+/// The job for another block on the tip of `node`, which names `log`.
+fn job_on(node: SocketAddr, job: u32, log: Hash32) -> (Work, Block) {
+    let mark = Mark { log, head: [7; 32] };
+    let (block, height) = operators_block(node, &mark);
+    let block = Block::decode(&block).unwrap();
+    (Work::of(job, height, &block).unwrap(), block)
+}
+
+/// If the pool could name another log in one job, its own block would look like somebody else's, and
+/// the miner would leave it. No other answer of this pool is wrong, and nothing would show it later.
+#[test]
+fn a_job_cannot_name_another_log() {
+    let split = Split::new("another-log");
+    let net = &split.net;
+    let lies = Arc::new(AtomicBool::new(false));
+    let (lying, node) = (lies.clone(), net.node);
+    let pool = changes(net.at, move |method, _| {
+        let lying = lying.load(Ordering::SeqCst);
+        match method {
+            "getwork" if lying => Some(json!(job_on(node, 90, [6; 32]).0)),
+            "getworkblock" if lying => Some(Value::Null),
+            _ => None,
+        }
+    });
+    let mut miner = split.miner(pool);
+    miner.step().unwrap();
+    // Now the miner's node has the pool's block, and the pool's node somebody else's.
+    while tip_of(net.node) != tip_of(split.other) {
+        send_to(split.other, &net.block(net.height()));
+        send_to(net.node, &{
+            let info: Value = call(split.other, "getchaininfo", json!({})).unwrap();
+            let at = json!({ "height": info["height"] });
+            let block: Value = call(split.other, "getblock", at).unwrap();
+            decode(&block["block"])
+        });
+    }
+    net.pool.refresh().unwrap();
+    let (_, own) = split.solved([1; 32]);
+    assert_eq!(send_to(split.other, &own), "active");
+    mine_and_send(net.node);
+    assert!(split.tied());
+    let kept = tip_of(split.other);
+    lies.store(true, Ordering::SeqCst);
+    let fault = miner.step().unwrap_err();
+    assert!(fault.contains("another log than the first"), "{fault}");
+    assert_eq!(tip_of(split.other), kept);
+    // A new job is no excuse.
+    lies.store(false, Ordering::SeqCst);
+    net.pool.refresh().unwrap();
+    let fault = miner.step().unwrap_err();
+    assert!(fault.contains("too often not on the tip"), "{fault}");
+    assert_eq!(tip_of(split.other), kept);
+}
+
+/// The miner's node stores what it is given for good. So it gets only blocks that cost as much work as
+/// its own tip, whatever height the pool names.
+#[test]
+fn a_pool_cannot_fill_the_disk_of_a_miners_node() {
+    let split = Split::new("disk");
+    mine_and_send(split.other);
+    let info: Value = call(split.other, "getchaininfo", json!({})).unwrap();
+    let height = info["height"].as_u64().unwrap();
+    assert_eq!(height, 2);
+    // A block right after the genesis block, and a job on it that says it is the third.
+    let start = start_node(&split.net.place.0.join("start"));
+    let cheap = mine_alone(start);
+    assert_eq!(send_to(start, &cheap), "active");
+    let (_, next) = job_on(start, 90, [6; 32]);
+    let mark = Mark {
+        log: [6; 32],
+        head: [7; 32],
+    };
+    let paid = [(OPERATOR, subsidy_at_height(height + 1))];
+    let forged = with_payments(next.clone(), height + 1, &mark, &paid).unwrap();
+    let work = Work::of(90, height + 1, &forged).unwrap();
+    let parent = json!({ "block": Hex(cheap.encode()), "job": 0 });
+    let asked = Arc::new(AtomicU64::new(0));
+    let count = asked.clone();
+    let pool = changes(split.net.at, move |method, _| match method {
+        "getwork" => Some(json!(work)),
+        "getparentblock" => {
+            count.fetch_add(1, Ordering::SeqCst);
+            Some(parent.clone())
+        }
+        _ => None,
+    });
+    let fault = split.miner(pool).step().unwrap_err();
+    assert!(fault.contains("too often not on the tip"), "{fault}");
+    // A node that has a block takes the next one.
+    assert_eq!(send_to(split.other, &next), "unknown_parent");
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
+}
+
+/// What the pool says about the block before its job is checked, and an honest one is asked again if
+/// the miner's node cannot take it yet.
+#[test]
+fn a_wrong_parent_is_noticed() {
+    let split = Split::new("parents");
+    let net = &split.net;
+    mine_and_send(split.other);
+    mine_and_send(net.node);
+    assert!(split.tied());
+    net.pool.refresh().unwrap();
+    let chosen = tip_of(net.node);
+
+    // Another block than the job's parent.
+    let first = json!({ "block": Hex(net.block(1).encode()), "job": null });
+    let pool = changes(net.at, move |method, _| {
+        (method == "getparentblock").then(|| first.clone())
+    });
+    let fault = split.miner(pool).step().unwrap_err();
+    assert_eq!(fault, "the pool's block is not the one before its job");
+
+    // One that no node takes: it pays more than there is. The job is on it all the same.
+    let params = json!({ "locking_digest": Hex(OPERATOR) });
+    let template: Value = call(split.other, "getblocktemplate", params).unwrap();
+    let mut bad = net.block(2);
+    let paid = [(OPERATOR, 2 * subsidy_at_height(2))];
+    bad = with_payments(bad, 2, &NO_LOG, &paid).unwrap();
+    let mut bytes = bad.encode();
+    assert!(solve(&mut bytes, &common::target(&template), 100_000));
+    let bad = Block::decode(&bytes).unwrap();
+    let mut on_bad = job_on(net.node, 90, [6; 32]).1;
+    on_bad.header.prev_hash = core_types::codec::block_id(&sha3, &bad.header);
+    let work = Work::of(90, 3, &on_bad).unwrap();
+    let pool = changes(net.at, move |method, _| match method {
+        "getwork" => Some(json!(work)),
+        "getparentblock" => Some(json!({ "block": Hex(bytes.clone()), "job": null })),
+        _ => None,
+    });
+    let fault = split.miner(pool).step().unwrap_err();
+    assert_eq!(fault, "your node refuses the block before the pool's job");
+
+    // A node whose clock is behind, and one that never changes.
+    for (status, asks) in [("side_branch", 1), ("too_early", 2)] {
+        let asked = Arc::new(AtomicU64::new(0));
+        let (count, sent) = (asked.clone(), AtomicU64::new(0));
+        let pool = changes(net.at, move |method, _| {
+            if method == "getparentblock" {
+                count.fetch_add(1, Ordering::SeqCst);
+            }
+            None
+        });
+        let node = changes(split.other, move |method, _| {
+            let first = method == "submitblock" && sent.fetch_add(1, Ordering::SeqCst) == 0;
+            first.then(|| json!({ "status": status }))
+        });
+        let mut miner = split.miner(pool);
+        miner.node = Some(node);
+        let done = miner.step();
+        assert_eq!(asked.load(Ordering::SeqCst), asks);
+        if status == "too_early" {
+            done.unwrap();
+            assert_eq!(json!(Hex(miner.parent)), chosen);
+            continue;
+        }
+        assert!(done.unwrap_err().contains("too often not on the tip"));
+    }
+}
+
+/// The block before a job stays the same when the node has moved on.
+#[test]
+fn the_parent_is_that_of_the_job() {
+    let net = network("parent");
+    net.mine(&mut [net.miner([1; 32], 3)], 2);
+    net.pool.refresh().unwrap();
+    let work = net.pool.work(&[1; 32]).unwrap();
+    let expected = net.block(2);
+    mine_and_send(net.node);
+    let parent: Value = call(net.at, "getparentblock", json!({ "job": work.job })).unwrap();
+    assert_eq!(decode(&parent["block"]), expected);
+    let context = pow_context(&sha3, &expected.header);
+    let log = parse_all(&net.log());
+    assert_eq!(parent["job"], json!(log.job_of(&context)));
+}
+
+/// After a new start, the pool's node goes back to the block that it had first. The pool has it take
+/// the pool's own one again, but never against more work.
+#[test]
+fn the_pool_keeps_its_block_after_a_new_start() {
+    let split = Split::new("keeps");
+    let net = &split.net;
+    let (job, own) = split.solved([1; 32]);
+    let foreign = mine_alone(net.node);
+    assert_eq!(send_to(net.node, &foreign), "active");
+    let accepted = net.submit(job, [1; 32], own.header.nonce).unwrap();
+    assert_eq!(accepted["block"], "active");
+    let kept = tip_of(net.node);
+    // This has the effect of a new start on the node.
+    let params = json!({ "block": Hex(foreign.encode()), "prefer": true });
+    let _: Value = call(net.node, "submitblock", params).unwrap();
+    assert_ne!(tip_of(net.node), kept);
+    net.pool.refresh().unwrap();
+    assert_eq!(tip_of(net.node), kept);
+    assert_eq!(net.audit().faults, [""; 0]);
+    let params = json!({ "block": Hex(foreign.encode()), "prefer": true });
+    let _: Value = call(net.node, "submitblock", params).unwrap();
+    mine_and_send(net.node);
+    let more = tip_of(net.node);
+    net.pool.refresh().unwrap();
+    assert_eq!(tip_of(net.node), more);
 }

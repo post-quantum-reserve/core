@@ -155,7 +155,7 @@ Each kind of line, and each way in which a block pays, is held to this as follow
 **The miner's program must also guarantee something that no log can show:**
 
 5. **Every block that this miner solves reaches a node that the operator does not control.**
-6. **The miner works only on blocks that its own node would take next.** So its work is not lost, whatever the pool says. Between two blocks at the same height the pool can choose, but never against a block of its own.
+6. **The miner works only on blocks that its own node would take next.** So its work is not lost, whatever the pool says. Between two blocks at the same height, on the same block, the pool can choose. If the node's tip is a block of the pool, the miner leaves it only for another one that the pool names as its own, and afterwards the program looks for that one in the log.
 7. **In each run, the pool can refuse at most five shares and a fifth of all as too late,** and answer with jobs that are not on the tip for at most 5 seconds and half of the time. Then the program stops. A slow answer with a good job is not limited (see below).
 
 An earlier version had only the audit. An operator that kept the miners' blocks out of the chain, and worked for itself outside the pool, then got all coins with a quarter of the work, and no audit can close that. These three do, for miners with a node of their own.
@@ -195,15 +195,23 @@ Of 160 random mixes, 25 were not noticed. The best of them got 8 percentage poin
 **Two blocks at the same height.** The pool and a miner can use different nodes, and each node keeps the block that it saw first. Neither passes the other one on, because it has no more work. If all miners of the network were in the pool, they would wait for ever for somebody to end the tie. So there are two rules, both only for blocks with exactly the same work:
 
 - The pool works on its own block, also if its node saw somebody else's first. Of two own blocks it keeps the first one.
-- If a job is on another block than the tip of the miner's node, at the same height, the program fetches that block from the pool (`getparentblock`). It gives the block to its own node, which checks it in full and then prefers it. The miner goes on with the job.
+- If a job is on another block than the tip of the miner's node, at the same height, the program fetches that block from the pool (`getparentblock`). If it follows the same block as the tip, the program gives it to its own node, which checks it in full and then prefers it. The miner goes on with the job.
 
-**The program does not leave a block of its pool for one of somebody else.** An operator who also mines alone could otherwise have the miners work against their own blocks. If the pool says that the other block is its own too, it has to name the job. The program looks for that job in the log afterwards, like for those that it worked on itself. A pool that claims a foreign block is found out this way, and an honest one cannot be blamed for a block of others that copies its tag. The program tells by this tag whether its own node's block is the pool's. A copied tag can therefore make a miner wait for the next block.
+The miner's node stores each such block for good. Two blocks on the same one have the same difficulty, so each costs the pool as much work as a real block. Without this condition, a pool filled the disk of a miner's node with 164 MB of nearly worthless blocks in 14.5 seconds `[measured in the review of the first version]`.
+
+**The program does not leave a block of its pool for one of somebody else.** An operator who also mines alone could otherwise have the miners work against their own blocks. If the pool says that the other block is its own too, it has to name the job. The program looks for that job in the log afterwards, like for those that it worked on itself. A pool that claims a foreign block is found out this way.
+
+The program tells by the tag whether its own node's block is the pool's. It compares the tag with the log that its first job named, and stops if a later job names another log. The rule has three limits:
+
+- It protects only a block that was the tip of the miner's node. If this node had the other block first, the miner works on that one, also if the pool's block is the miner's own.
+- Anybody can copy the tag into a block. If such a block is tied with another one of somebody else, miners whose nodes have the copy wait for the next block. `mine` counts this as time without a job on the tip and can blame an honest pool for it (section 9).
+- If two chains are tied over more than one block, the miner does not change. It waits until one of them is longer.
 
 Between two blocks of others, the miner takes the pool's choice. An operator who mines alone and keeps a block back until somebody else finds one can use this: all miners of the pool then work on the operator's block. This costs the miners nothing, because both blocks pay them nothing, but it hurts the miner of the other block. In other pools the operator has this power too.
 
 In tests with real programs, the pool and its miners used nodes of their own. With all miners in the pool, 24 of 325 solved blocks were lost and nobody stopped. With somebody else finding about two blocks in five, 25 to 32 of about 380 were lost, and no program blamed the pool `[measured, four runs]`. An earlier version stopped at the first tie.
 
-Which of two equal chains a node follows is not part of consensus, so no rule of the chain changes. After a restart, a node goes back to the block that it stored first, and the next job makes it change again.
+Which of two equal chains a node follows is not part of consensus, so no rule of the chain changes. After a restart, a node goes back to the block that it stored first. A miner's node changes again with the next job. The pool has its own node take the pool's block again before it makes the next job, unless the pool itself has started again too.
 
 **When a share solves the block, the program sends the block to its own node at the same moment as the share goes to the pool.** It does not wait for the pool's answer.
 
@@ -252,7 +260,7 @@ What a pool can do is count. Work worth *U* blocks finds no block with a probabi
 
 - **Connections from outside.** It listens only on the same computer, on the node's simple interface, with eight connections. A protocol for remote miners needs encryption, limits for each sender, and new jobs pushed to miners instead of fetched.
 - **Honest refusals.** `mine` calls it a fault if the pool refuses a share as too late while the miner's own node still has the same tip, or if the block of a refused share is in the chain later. On the local network both should use the same node. On a public network a block reaches one of them first now and then, and one of two blocks at the same height can win late. A few such refusals must be allowed, and a block that the miner's node has and the pool's node does not have yet is no fault of the audit. The two limits for late shares and for jobs behind the tip are for the local network. With a block every two minutes, both can be much lower. A share for a job that is more than 16 jobs old is refused as well, although the tip is the same. That takes about 80 seconds, which the test miner never needs.
-- **A tie that a miner waits out.** If a miner's node has a block of the pool and the pool's node has somebody else's at the same height, this miner has no work until the next block (section 7). That happens when the pool gets the other block first and then refuses the share for its own as too late. It is rare with two minutes between blocks, but `mine` counts the time as time without a job on the tip.
+- **A tie that a miner waits out.** If a miner's node has a block of the pool and the pool's node has somebody else's at the same height, this miner has no work until the next block (section 7). That happens when the pool gets the other block first and then refuses the share for its own as too late. The same happens if somebody copies the pool's tag into a block that is then tied, or if a tie is longer than one block. It is rare with two minutes between blocks, but `mine` counts the time as time without a job on the tip.
 - **One log for all miners.** A miner cannot tell whether others are shown the same log (section 7). The latest digests must stand where all miners see the same, for example with several people who audit the pool.
 - **The cost of the miner's check.** Its node checks each new job in full, twice: once to learn the time, and once for the job. With a full block this has not been measured. A miner that has seen the transactions before need not check their signatures again.
 - **Miners without a node** must trust the operator to pass their blocks on and to give out good jobs (section 7). They could send their blocks to several public nodes, and ask these for the tip and the difficulty.

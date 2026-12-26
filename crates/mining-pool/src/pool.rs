@@ -18,7 +18,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::net::SocketAddr;
 use std::path::Path;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 /// The name of the log in the pool's directory.
 pub const LOG_NAME: &str = "pool-log.jsonl";
@@ -97,6 +97,8 @@ struct State {
     compared: BTreeSet<(u64, Hash32)>,
     /// Found blocks that the node has not answered for.
     unsent: Vec<Vec<u8>>,
+    /// The last found block that became the node's tip, with its ID and height.
+    own: Option<(Arc<[u8]>, Hash32, u64)>,
     /// The number of lines after the last job, and the template that it was made from.
     latest: Option<(usize, Vec<u8>)>,
     /// Who asked for work on this tip, by the start of their nonces.
@@ -355,6 +357,7 @@ impl Pool {
                 active: Vec::new(),
                 compared: BTreeSet::new(),
                 unsent: Vec::new(),
+                own: None,
                 latest: None,
                 asked: BTreeMap::new(),
                 adopted: BTreeSet::new(),
@@ -394,6 +397,7 @@ impl Pool {
         let failed = |_| PoolError::Other("the pool failed and must be restarted");
         let _making = self.making.lock().map_err(failed)?;
         self.send_blocks()?;
+        self.keep_own()?;
         let mut payees = self.state()?.ledger.rules.usual_payees;
         // Another try is needed when a block arrives in between, or when there are more payees. Their
         // number only rises, up to the limit of the rules, so those tries end by themselves.
@@ -603,8 +607,36 @@ impl Pool {
         self.state()?.unsent.retain(|unsent| unsent != block);
         if submitted.status != "active" {
             eprintln!("A found block is {}.", submitted.status);
+            return Ok(submitted.status);
+        }
+        // Without this the block counts all the same.
+        let info: Result<ChainInfo, _> = call(self.node, "getchaininfo", json!({}));
+        let own = Block::decode(block).map(|block| block_id(&sha3, &block.header));
+        if let Some(info) = info.ok().filter(|info| own == Ok(info.tip.0)) {
+            self.state()?.own = Some((block.into(), info.tip.0, info.height));
         }
         Ok(submitted.status)
+    }
+
+    /// Makes the node take the pool's last block again. After a restart, a node goes back to the one of
+    /// two tied blocks that it stored first.
+    fn keep_own(&self) -> Result<(), PoolError> {
+        let Some((block, id, height)) = self.state()?.own.clone() else {
+            return Ok(());
+        };
+        let info: ChainInfo = call(self.node, "getchaininfo", json!({}))?;
+        if info.tip.0 == id || info.height < height {
+            return Ok(());
+        }
+        if info.height == height && !self.own_tip()? {
+            let params = json!({ "block": Hex(&block[..]), "prefer": true });
+            let submitted: Submitted = call(self.node, "submitblock", params)?;
+            if submitted.status == "active" {
+                return Ok(());
+            }
+        }
+        self.state()?.own = None;
+        Ok(())
     }
 
     /// Whether the last block of the node's chain is one of the pool's jobs.

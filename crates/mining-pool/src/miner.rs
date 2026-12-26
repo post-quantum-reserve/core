@@ -110,6 +110,8 @@ pub struct Miner {
     /// The block that the last job was on.
     pub parent: Hash32,
     counter: u64,
+    /// The log that the first job names. All others must name the same one.
+    log: Option<Hash32>,
     /// A tip that the miner's node keeps, although this other block was the parent of a job.
     kept: Option<(Hash32, Hash32)>,
     /// The last job that the miner's node accepted.
@@ -138,6 +140,7 @@ impl Miner {
             machine,
             parent: [0; 32],
             counter: 0,
+            log: None,
             kept: None,
             good: None,
             started: None,
@@ -224,6 +227,12 @@ impl Miner {
             let checked = work
                 .check()
                 .map_err(|e| format!("the pool's job is wrong: {e}"))?;
+            // The pool writes this into each job, so another one later could make its own blocks look
+            // like those of somebody else.
+            let log = *self.log.get_or_insert(checked.mark.log);
+            if log != checked.mark.log {
+                return Err("the pool's job is for another log than the first one".into());
+            }
             self.parent = checked.header.prev_hash;
             let Some(node) = self.node else {
                 return Ok((work, checked, None));
@@ -252,7 +261,7 @@ impl Miner {
         job: &Checked,
     ) -> Result<Option<Block>, String> {
         let failed = |e: CallError| e.to_string();
-        if !self.follow(node, work, &job.mark.log)? {
+        if !self.follow(node, work)? {
             return Ok(None);
         }
         if let Some((_, block)) = self.good.as_ref().filter(|good| good.0 == work.header.0) {
@@ -293,10 +302,13 @@ impl Miner {
     /// height, it now takes the pool's choice, because the miners who wait for the end of a tie may be
     /// the only ones who can end it. More work always wins, whatever the pool says.
     ///
+    /// Both must also follow the same block. Then they have the same difficulty, and a pool cannot fill
+    /// the disk of the miner's node with blocks of little work.
+    ///
     /// The miner leaves a block of the pool only for another one of the pool. An operator who also mines
     /// alone could otherwise have the miners work against their own blocks. The pool names the job of
     /// that other block, and [`Miner::check_log`] looks for it.
-    fn follow(&mut self, node: SocketAddr, work: &Work, log: &Hash32) -> Result<bool, String> {
+    fn follow(&mut self, node: SocketAddr, work: &Work) -> Result<bool, String> {
         let info = info(node)?;
         if info.tip.0 == self.parent {
             return Ok(true);
@@ -318,19 +330,27 @@ impl Miner {
         if block_id(&sha3, &block.header) != self.parent {
             return Err("the pool's block is not the one before its job".into());
         }
-        if job.is_none() {
-            let params = json!({ "height": info.height });
-            let own: Option<BlockAt> = call(node, "getblock", params).map_err(failed)?;
-            let own = own.map(|own| Block::decode(&own.block.0)).transpose();
-            let own = own.map_err(|_| "your node's block does not decode")?;
-            if own.is_none_or(|own| names(&own, log)) {
-                self.kept = Some(tied);
-                return Ok(false);
-            }
+        let params = json!({ "height": info.height });
+        let own: Option<BlockAt> = call(node, "getblock", params).map_err(failed)?;
+        let own = own.map(|own| Block::decode(&own.block.0)).transpose();
+        let own = own.map_err(|_| "your node's block does not decode")?;
+        // The node can have moved on in the meantime.
+        let own = own.filter(|own| block_id(&sha3, &own.header) == info.tip.0);
+        let Some(own) = own else {
+            return Ok(false);
+        };
+        let pools = job.is_none() && self.log.is_none_or(|log| names(&own, &log));
+        if own.header.prev_hash != block.header.prev_hash || pools {
+            self.kept = Some(tied);
+            return Ok(false);
         }
         let status = submit(node, &parent.0, true)?;
         if status == "invalid" {
             return Err("your node refuses the block before the pool's job".into());
+        }
+        // The clock of the miner's node is behind. It may take the block later.
+        if status == "too_early" {
+            return Ok(false);
         }
         if tip(node)? != self.parent {
             self.kept = Some(tied);

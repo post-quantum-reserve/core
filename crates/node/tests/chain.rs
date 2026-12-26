@@ -650,6 +650,31 @@ fn a_preferred_block_wins_a_tie() {
     assert_eq!(prefer(&mut store, &blocks[2]), (Added::SideBranch, name(3)));
 }
 
+/// If the disk fails while a block is preferred, nothing has changed, also for the next tie.
+#[test]
+fn a_failed_preference_leaves_no_trace() {
+    let blocks = [(1, 0), (2, 1), (12, 1)].map(|(n, on)| Block::new(n, on, EASY));
+    for reads in 0.. {
+        let disk = SimDisk::new(Fault::Never);
+        let mut store = open(&disk, TestIndex::default()).unwrap();
+        for block in &blocks {
+            store.add_block(&block.encode()).unwrap();
+        }
+        store.index().block_reads_until_failure.set(Some(reads));
+        let done = store.prefer_block(&blocks[2].encode());
+        store.index().block_reads_until_failure.set(None);
+        let Err(e) = done else {
+            assert_eq!(store.tip(), name(12));
+            assert!(reads > 1, "only {reads} reads");
+            break;
+        };
+        assert!(matches!(e, StoreError::Io(_)), "{e}");
+        let before = store.tip();
+        store.activate_best().unwrap();
+        assert_eq!(store.tip(), before);
+    }
+}
+
 /// Adds the blocks until the first error. Returns how many were acknowledged, genesis included.
 fn add_two_branches(disk: &SimDisk) -> usize {
     let Ok(mut store) = open_redb(disk) else {

@@ -422,10 +422,11 @@ impl<F: ArchiveFs, I: UtxoIndex, R: ChainRules> ChainStore<F, I, R> {
             return Ok(added);
         }
         let before = std::mem::replace(&mut self.preferred, number);
-        self.activate_best()?;
-        if number.is_some_and(|number| self.invalid.contains(&number)) {
+        let done = self.activate_best();
+        if done.is_err() || number.is_some_and(|number| self.invalid.contains(&number)) {
             self.preferred = before;
         }
+        done?;
         self.add_block(block)
     }
 
