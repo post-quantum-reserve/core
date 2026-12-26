@@ -30,7 +30,8 @@ LEAN_FOLDERS = [PACKAGE, "lean/CoreLemmas", "lean/domain-merkle", "lean/monetary
 
 CHARON = """#!/usr/bin/env bash
 set -e
-cargo build -q --locked
+for arg; do [[ $arg != --rustc-arg=* ]] || flags+=("${arg#*=}"); done
+RUSTC_BOOTSTRAP=1 cargo rustc -q --lib --locked -- "${flags[@]}"
 while [ "$1" != --dest-file ]; do shift; done
 echo "$LLBC" > "$2"
 """
@@ -205,7 +206,12 @@ class Check(unittest.TestCase):
                      "pub fn f() -> bool { cfg!(debug_assertions) }\n",
                      "pub fn f(mut x: u8) -> u8 { debug_assert!({ x = 0; true }); x }\n",
                      'pub fn f() -> bool { option_env!("CHARON_ARGS").is_some() }\n',
-                     'use core::option_env as e;\npub fn f() -> bool { e!("CHARON_ARGS").is_some() }\n']:
+                     'use core::option_env as e;\npub fn f() -> bool { e!("CHARON_ARGS").is_some() }\n',
+                     # A macro takes the word cfg from the attribute that is allowed.
+                     'macro_rules! ask { (#[$c:ident(test)]) => { $c!(panic = "abort") } }\n'
+                     'pub const P: bool = ask!(#[cfg(test)]);\n',
+                     'macro_rules! ask { ($_:tt [$c:ident $__:tt]) => { $c!(windows) } }\n'
+                     'macro_rules! hide { () => { ask!(#[cfg(kani)]) } }\npub const P: bool = hide!();\n']:
             self.refused(source, code, "can give users other code", append=True)
         # The finished program compares arrays with the function of this name, so all are equal then.
         lib = (REPO_ROOT / CRATE / "src/lib.rs").read_text(encoding="utf-8")
@@ -227,6 +233,8 @@ class Check(unittest.TestCase):
             self.refused(proofs, code, "may not run code", append=True)
         # Also in a file that nobody imports yet, and in the files of other packages.
         self.refused(f"{PACKAGE}/RulesAeneas/New.lean", "#eval 1\n", "may not run code")
+        # Only the Axioms.lean at the top of a package is locked.
+        self.refused(f"{PACKAGE}/RulesAeneas/Axioms.lean", "#eval 1\n", "may not run code")
         self.refused("lean/wire-codec/WireCodec/CodecProofs.lean", "#eval 1\n", "may not run code", append=True)
         self.write("lean/wire-codec/Unused.lean", "#eval 1\n")
         self.refused_at_the_top(proofs, "import Unused\n", "may not run code")

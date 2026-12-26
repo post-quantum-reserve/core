@@ -114,8 +114,8 @@ def Hashes {H : Type} (inst : HashFn H) (h : H) (M : UInt8 → List UInt8 → Li
 def Reads {L : Type} (inst : core.convert.AsRef L (Slice Std.U8)) (f : L → List UInt8) : Prop :=
   ∀ l, ∃ s, inst.as_ref l = ok s ∧ bytes s.val = f l
 
-/-- `root` is the locked `root`, for every hash function and every kind of leaf that always return.
-It answers `None` for no leaves, and for more leaves than half the address space. -/
+/-- `root` is the locked `root`, for every hash function and every kind of leaf that always return, with the
+same answer for the same input. It answers `None` for no leaves, and for more leaves than half the address space. -/
 def MerkleRootMatchesFor (root : ∀ {H L : Type}, HashFn H → core.convert.AsRef L (Slice Std.U8) →
     H → Slice L → Result (Option Digest32)) : Prop :=
   ∀ {H L : Type} (inst : HashFn H) (ref : core.convert.AsRef L (Slice Std.U8)) (h : H)

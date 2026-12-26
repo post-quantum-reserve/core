@@ -119,10 +119,11 @@ PY
 echo "=== Translating core-types ==="
 # Every function in the list of claims in Axioms.lean must be here. Charon follows calls, so everything
 # that these use is translated too. `--start-from` takes a method of a type by its path, as for `div_rem`.
-# The form `{core_types::u256::U256}::div_rem` fails.
+# The form `{core_types::u256::U256}::div_rem` fails. -Ztrace-macros prints the input and output of every macro
+# call, for the check below.
 (
   cd "$here/../../crates/core-types"
-  CARGO_TARGET_DIR="$tmp/target" charon cargo --preset=aeneas \
+  CARGO_TARGET_DIR="$tmp/target" charon cargo --preset=aeneas --rustc-arg=-Ztrace-macros \
     --start-from core_types::emission::scheduled_supply_after \
     --start-from core_types::emission::subsidy_at_height \
     --start-from core_types::merkle::domain_merkle_root \
@@ -131,20 +132,21 @@ echo "=== Translating core-types ==="
     --start-from core_types::asert::compress \
     --start-from core_types::asert::expand \
     --dest-file "$tmp/generated.llbc" -- --locked
-)
+) 2>&1 | tee "$tmp/charon.log"
 # The source can also ask how it is compiled, so refuse that in every file that the compiler read.
 # debug_assert! is code that a release build leaves out. Another file, such as /proc/self/environ or
 # .git/HEAD, can tell the source the same. And a #[no_mangle] function named bcmp replaces the one
-# that compares arrays in the finished program, which no translation shows.
+# that compares arrays in the finished program, which no translation shows. The word cfg in #[cfg(test)] is
+# harmless in an attribute, but a macro could take it from there and write cfg!(panic = "abort").
 if [ -n "$(find "$here/../.." -name .lake -prune -o -name $'*\n*' -print -quit)" ]; then
   echo "error: a file name with a line break hides a file from this check" >&2
   exit 1
 fi
-python3 -I - "$here/../.." "$tmp/target" <<'PY'
+python3 -I - "$here/../.." "$tmp/target" "$tmp/charon.log" <<'PY'
 import re, sys
 from pathlib import Path
 
-root, target = (Path(arg).resolve() for arg in sys.argv[1:])
+root, target, log = (Path(arg).resolve() for arg in sys.argv[1:])
 files = {name for deps in target.rglob("core_types-*.d")
          for name in re.findall(r"^(\S.*):$", deps.read_text(encoding="utf-8"), re.M)}
 if "crates/core-types/src/lib.rs" not in files:
@@ -158,6 +160,12 @@ for name in sorted(files):
                           r"|link_section|(?:global_)?asm)\b", text):
         sys.exit(f"error: {name}: only #[cfg(test)] and #[cfg(kani)] are allowed here, because"
                  f" {found[0]} can give users other code than the code that is proved")
+macros = log.read_text(encoding="utf-8")
+if "= note: expanding `" not in macros:
+    sys.exit("error: cannot tell what the macros of core-types do")
+if re.search(r"\bcfg", macros):
+    sys.exit("error: no macro of core-types may read or write cfg, because that can give users other code"
+             " than the code that is proved. The calls are listed above")
 PY
 # Aeneas writes what it finds in the Rust into the Lean file as it is. So `impl X<'/', '-'>` starts a comment
 # there, and a name such as λ is a keyword. The rules need neither.
