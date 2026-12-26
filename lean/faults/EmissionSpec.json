@@ -1,0 +1,272 @@
+{
+ "spec": "lean/monetary-invariants/MonetaryInvariants/EmissionSpec.lean",
+ "proofs": [
+  "MonetaryInvariants.EmissionProofs"
+ ],
+ "vectors": {
+  "export-emission-vectors": "vectors/emission_vectors.json"
+ },
+ "faults": [
+  {
+   "name": "MAX_SUPPLY_CAP 2099999999999999",
+   "edits": [
+    [
+     "def MAX_SUPPLY_CAP : Nat := 2100000000000000\n",
+     "def MAX_SUPPLY_CAP : Nat := 2099999999999999\n"
+    ]
+   ]
+  },
+  {
+   "name": "MAX_SUPPLY_CAP 2100000000000001",
+   "edits": [
+    [
+     "def MAX_SUPPLY_CAP : Nat := 2100000000000000\n",
+     "def MAX_SUPPLY_CAP : Nat := 2100000000000001\n"
+    ]
+   ]
+  },
+  {
+   "name": "MAX_SUPPLY_CAP 21000000",
+   "edits": [
+    [
+     "def MAX_SUPPLY_CAP : Nat := 2100000000000000\n",
+     "def MAX_SUPPLY_CAP : Nat := 21000000\n"
+    ]
+   ]
+  },
+  {
+   "name": "MAX_SUPPLY_CAP 4200000000000000",
+   "edits": [
+    [
+     "def MAX_SUPPLY_CAP : Nat := 2100000000000000\n",
+     "def MAX_SUPPLY_CAP : Nat := 4200000000000000\n"
+    ]
+   ]
+  },
+  {
+   "name": "MAX_SUPPLY_CAP 2100000000032768",
+   "edits": [
+    [
+     "def MAX_SUPPLY_CAP : Nat := 2100000000000000\n",
+     "def MAX_SUPPLY_CAP : Nat := 2100000000032768\n"
+    ]
+   ]
+  },
+  {
+   "name": "FRONTIER_PERIOD_BLOCKS 2629799",
+   "edits": [
+    [
+     "def FRONTIER_PERIOD_BLOCKS : Nat := 2629800\n",
+     "def FRONTIER_PERIOD_BLOCKS : Nat := 2629799\n"
+    ]
+   ]
+  },
+  {
+   "name": "FRONTIER_PERIOD_BLOCKS 2629801",
+   "edits": [
+    [
+     "def FRONTIER_PERIOD_BLOCKS : Nat := 2629800\n",
+     "def FRONTIER_PERIOD_BLOCKS : Nat := 2629801\n"
+    ]
+   ]
+  },
+  {
+   "name": "FRONTIER_PERIOD_BLOCKS 262980",
+   "edits": [
+    [
+     "def FRONTIER_PERIOD_BLOCKS : Nat := 2629800\n",
+     "def FRONTIER_PERIOD_BLOCKS : Nat := 262980\n"
+    ]
+   ]
+  },
+  {
+   "name": "U64_MAX 2 ^ 64",
+   "edits": [
+    [
+     "def U64_MAX : Nat := 2 ^ 64 - 1\n",
+     "def U64_MAX : Nat := 2 ^ 64\n"
+    ]
+   ]
+  },
+  {
+   "name": "U64_MAX 2 ^ 64 - 2",
+   "edits": [
+    [
+     "def U64_MAX : Nat := 2 ^ 64 - 1\n",
+     "def U64_MAX : Nat := 2 ^ 64 - 2\n"
+    ]
+   ]
+  },
+  {
+   "name": "U64_MAX 2 ^ 63",
+   "edits": [
+    [
+     "def U64_MAX : Nat := 2 ^ 64 - 1\n",
+     "def U64_MAX : Nat := 2 ^ 63\n"
+    ]
+   ]
+  },
+  {
+   "name": "FINAL_POSITIVE_U64_HEIGHT 18408599999997370199",
+   "edits": [
+    [
+     "def FINAL_POSITIVE_U64_HEIGHT : Nat := 18408599999997370200\n",
+     "def FINAL_POSITIVE_U64_HEIGHT : Nat := 18408599999997370199\n"
+    ]
+   ]
+  },
+  {
+   "name": "FINAL_POSITIVE_U64_HEIGHT 18408599999997370201",
+   "edits": [
+    [
+     "def FINAL_POSITIVE_U64_HEIGHT : Nat := 18408599999997370200\n",
+     "def FINAL_POSITIVE_U64_HEIGHT : Nat := 18408599999997370201\n"
+    ]
+   ]
+  },
+  {
+   "name": "FINAL_POSITIVE_HEIGHT C-2",
+   "edits": [
+    [
+     "(MAX_SUPPLY_CAP - 1) * FRONTIER_PERIOD_BLOCKS\n",
+     "(MAX_SUPPLY_CAP - 2) * FRONTIER_PERIOD_BLOCKS\n"
+    ]
+   ]
+  },
+  {
+   "name": "FINAL_POSITIVE_HEIGHT +1",
+   "edits": [
+    [
+     "(MAX_SUPPLY_CAP - 1) * FRONTIER_PERIOD_BLOCKS\n",
+     "(MAX_SUPPLY_CAP - 1) * FRONTIER_PERIOD_BLOCKS + 1\n"
+    ]
+   ]
+  },
+  {
+   "name": "FINAL_POSITIVE_HEIGHT -1",
+   "edits": [
+    [
+     "(MAX_SUPPLY_CAP - 1) * FRONTIER_PERIOD_BLOCKS\n",
+     "(MAX_SUPPLY_CAP - 1) * FRONTIER_PERIOD_BLOCKS - 1\n"
+    ]
+   ]
+  },
+  {
+   "name": "scheduled round up",
+   "edits": [
+    [
+     "MAX_SUPPLY_CAP * h / (h + FRONTIER_PERIOD_BLOCKS)\n",
+     "(MAX_SUPPLY_CAP * h + h + FRONTIER_PERIOD_BLOCKS - 1) / (h + FRONTIER_PERIOD_BLOCKS)\n"
+    ]
+   ]
+  },
+  {
+   "name": "scheduled +1",
+   "edits": [
+    [
+     "MAX_SUPPLY_CAP * h / (h + FRONTIER_PERIOD_BLOCKS)\n",
+     "MAX_SUPPLY_CAP * h / (h + FRONTIER_PERIOD_BLOCKS) + 1\n"
+    ]
+   ]
+  },
+  {
+   "name": "scheduled denom+1",
+   "edits": [
+    [
+     "MAX_SUPPLY_CAP * h / (h + FRONTIER_PERIOD_BLOCKS)\n",
+     "MAX_SUPPLY_CAP * h / (h + FRONTIER_PERIOD_BLOCKS + 1)\n"
+    ]
+   ]
+  },
+  {
+   "name": "scheduled h+1",
+   "edits": [
+    [
+     "MAX_SUPPLY_CAP * h / (h + FRONTIER_PERIOD_BLOCKS)\n",
+     "MAX_SUPPLY_CAP * (h + 1 + 1) / (h + 1 + FRONTIER_PERIOD_BLOCKS)\n"
+    ]
+   ]
+  },
+  {
+   "name": "scheduled divide first",
+   "edits": [
+    [
+     "MAX_SUPPLY_CAP * h / (h + FRONTIER_PERIOD_BLOCKS)\n",
+     "MAX_SUPPLY_CAP / (h + FRONTIER_PERIOD_BLOCKS) * h\n"
+    ]
+   ]
+  },
+  {
+   "name": "scheduled min cap linear",
+   "edits": [
+    [
+     "MAX_SUPPLY_CAP * h / (h + FRONTIER_PERIOD_BLOCKS)\n",
+     "min (MAX_SUPPLY_CAP - 1) (MAX_SUPPLY_CAP * h / (2 * FRONTIER_PERIOD_BLOCKS))\n"
+    ]
+   ]
+  },
+  {
+   "name": "subsidy genesis 1",
+   "edits": [
+    [
+     "def subsidyAtHeight : Nat → Nat\n  | 0 => 0\n",
+     "def subsidyAtHeight : Nat → Nat\n  | 0 => 1\n"
+    ]
+   ]
+  },
+  {
+   "name": "subsidy shifted late",
+   "edits": [
+    [
+     "scheduledSupplyAfter (h + 1) - scheduledSupplyAfter h\n",
+     "scheduledSupplyAfter h - scheduledSupplyAfter (h - 1)\n"
+    ]
+   ]
+  },
+  {
+   "name": "subsidy shifted early",
+   "edits": [
+    [
+     "scheduledSupplyAfter (h + 1) - scheduledSupplyAfter h\n",
+     "scheduledSupplyAfter (h + 2) - scheduledSupplyAfter (h + 1)\n"
+    ]
+   ]
+  },
+  {
+   "name": "subsidy +1",
+   "edits": [
+    [
+     "scheduledSupplyAfter (h + 1) - scheduledSupplyAfter h\n",
+     "scheduledSupplyAfter (h + 1) - scheduledSupplyAfter h + 1\n"
+    ]
+   ]
+  },
+  {
+   "name": "subsidy cumulative",
+   "edits": [
+    [
+     "scheduledSupplyAfter (h + 1) - scheduledSupplyAfter h\n",
+     "scheduledSupplyAfter (h + 1)\n"
+    ]
+   ]
+  },
+  {
+   "name": "cumulative start 1",
+   "edits": [
+    [
+     "def cumulativeBlockSupply : Nat → Nat\n  | 0 => 0\n",
+     "def cumulativeBlockSupply : Nat → Nat\n  | 0 => 1\n"
+    ]
+   ]
+  },
+  {
+   "name": "cumulative shifted",
+   "edits": [
+    [
+     "subsidyAtHeight (h + 1)\n\n",
+     "subsidyAtHeight h\n\n"
+    ]
+   ]
+  }
+ ]
+}

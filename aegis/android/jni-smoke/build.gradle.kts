@@ -13,8 +13,23 @@ java { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaV
 // The app's own files, copied as-is so this test compiles what ships. Vault.kt
 // needs the Android Keystore, so src/Vault.kt stands in for it.
 val nativeKt = tasks.register<Sync>("nativeKt") {
-    from("../app/src/main/java/org/continuon/aegis") { include("Native.kt", "ElectrumLink.kt", "CoverGuard.kt", "SealedFile.kt", "Aegis.kt", "ChainSync.kt", "TrezorRun.kt") }
+    from("../app/src/main/java/org/continuon/aegis") { include("Native.kt", "ElectrumLink.kt", "CoverGuard.kt", "SealedFile.kt", "Aegis.kt", "ChainSync.kt", "TrezorRun.kt", "Amounts.kt", "PickedFile.kt") }
     into(layout.buildDirectory.dir("native"))
+}
+
+// The promise machine (promises/README.md) also runs the real Vault.kt. Only
+// the clock differs: it reads the machine's.
+val promisesKt = tasks.register<Sync>("promisesKt") {
+    from("../app/src/main/java/org/continuon/aegis") { include("Native.kt", "ElectrumLink.kt", "SealedFile.kt", "Aegis.kt", "ChainSync.kt", "Vault.kt") }
+    into(layout.buildDirectory.dir("promises"))
+    val clock = "System.currentTimeMillis()"
+    val mine = "promises.Clock.millis()"
+    filter { it.replace(clock, mine) }
+    doLast {
+        // A second place that reads the clock needs a look: is it the machine's too?
+        val n = destinationDir.walk().filter { it.isFile }.sumOf { it.readText().split(mine).size - 1 }
+        if (n != 1) throw GradleException("The app reads the clock in $n places, expected 1 (Aegis.now).")
+    }
 }
 
 sourceSets {
@@ -22,12 +37,17 @@ sourceSets {
         kotlin.srcDir("src")
         kotlin.srcDir(nativeKt)
     }
+    create("promises") {
+        kotlin.srcDir("promises")
+        kotlin.srcDir(promisesKt)
+    }
 }
 
 dependencies {
     // org.json as Android itself ships it (AOSP, Apache-2.0), from the
     // Robolectric build of the Android 15 framework; test-only, never shipped.
     implementation("org.robolectric:android-all:15-robolectric-12650502")
+    "promisesImplementation"("org.robolectric:android-all:15-robolectric-12650502")
 }
 
 application {
@@ -38,8 +58,19 @@ application {
         "-Daegis.fixture=" + rootDir.resolve("../../../crates/aegis-chain/tests/data/regtest_server.json").canonicalPath,
         // A payment and a software Trezor's replies, written by aegis-jni's Rust tests.
         "-Daegis.trezor=" + rootDir.resolve("../../../crates/aegis-jni/tests/data/trezor_payment.json").canonicalPath,
+        "-Daegis.app=" + rootDir.resolve("../app/src/main/java").canonicalPath,
         "-Daegis.tls=" + rootDir.resolve("build/tls").canonicalPath,
     )
+}
+
+// Writes the class path, so that run.sh can start several machines at once.
+tasks.register("promisesPath") {
+    val path = sourceSets["promises"].runtimeClasspath
+    val out = layout.buildDirectory.file("promises-path.txt")
+    dependsOn("promisesClasses")
+    inputs.files(path)
+    outputs.file(out)
+    doLast { out.get().asFile.writeText(path.asPath) }
 }
 
 // As the app's task: every component the smoke test compiles or runs with,
@@ -47,7 +78,7 @@ application {
 // exception (such as the Kotlin compiler's LGPL trove4j) cannot become a
 // dependency here either.
 tasks.register("shippedComponents") {
-    val classpaths = listOf("compileClasspath", "runtimeClasspath").map { configurations.named(it) }
+    val classpaths = listOf("compileClasspath", "runtimeClasspath", "promisesCompileClasspath", "promisesRuntimeClasspath").map { configurations.named(it) }
     val out = layout.buildDirectory.file("shipped-components.txt")
     outputs.file(out)
     // A licence gate input: always regenerate, never trust an old list.

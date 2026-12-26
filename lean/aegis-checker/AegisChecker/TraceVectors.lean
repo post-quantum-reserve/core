@@ -74,7 +74,7 @@ def coolingDone : Nat := now - 29 * day
 
 /-- The fixture payment as recorded by a MATCH at `now`. -/
 def released : ApprovalRecord :=
-  { txid := txA, confirmedAt := now, debit := 51000, paid := [("payee", 50000)]
+  { txid := txA, confirmedAt := now, debit := 51000, paid := [⟨"payee", payeeScript, 50000⟩]
     reserved := [changeScript 0], inputs := [coinA], status := .released
     hold := none, releaseAt := coolingDone, intended := none }
 
@@ -197,6 +197,52 @@ def t1_remove_payee : StateTrace :=
       { op := .removePayee "payee", out := .cancelled [txA]
         post := { tight with payees := [] }, reserved := [] }] }
 
+/-- The payee's address again, as a payee called "again", added at `now + 1 hour`. -/
+def againEntry (monthCap : Option Nat) : PayeeEntry :=
+  { name := "again"
+    addresses := [{ script := payeeScript, addedAt := now + hour, method := .scanned }]
+    coolingOff := day, cap := none, dayCap := none, monthCap := monthCap }
+def again (monthCap : Option Nat) : State := { afterA with payees := [againEntry monthCap] }
+
+/-- 40,000 to the same address from coin B, change to internal index 1. Debit 41,000. -/
+def payAgain : Psbt :=
+  { psbt [inp (wkey .external 1) (fund 2 (wkey .external 1) 200000)]
+      [pay 40000, own 159000 (wkey .internal 1)] with txid := txB }
+
+/-- The payment over the new payee's 30-day cap, held a day from Confirm. -/
+def againHeld : ApprovalRecord :=
+  { txid := txB, confirmedAt := now + hour + day, debit := 41000
+    paid := [⟨"again", payeeScript, 40000⟩]
+    reserved := [changeScript 1], inputs := [coinB], status := .held
+    hold := some { txid := txB, confirmedAt := now + hour + day, tipAtConfirm := 200
+                   caps := [(.payeeMonth "again", 89999)] }
+    releaseAt := now + hour + 2 * day, intended := none }
+
+/-- 50,000 was approved to the payee. Removing it and adding its address under another
+name leaves that counted: 50,000 + 40,000 is over a 30-day cap of 89,999. -/
+def t1_payee_again : StateTrace :=
+  { name := "payee_added_again_keeps_its_total", init := afterA
+    steps := [
+      { op := .removePayee "payee", out := .cancelled []
+        post := { afterA with payees := [] }, reserved := resA },
+      { op := .addPayee wAccount "again" payeeScript .scanned day (clk (now + hour)), out := .ok
+        post := again none, reserved := resA },
+      { op := .setRule (.payeeMonthCap "again" (some 89999)) (clk (now + hour))
+        out := .effectiveAt (now + hour), post := again (some 89999), reserved := resA },
+      { op := .confirm (at' (now + hour + day)) payAgain
+        out := .held txB (now + hour + 2 * day)
+        post := withApprovals (again (some 89999)) [released, againHeld]
+        reserved := resA ++ [(changeScript 1, txB)] }] }
+
+/-- At 90,000 the same payment fits. -/
+def t1_payee_again_at_cap : StateTrace :=
+  { name := "payee_added_again_at_its_cap", init := again (some 90000)
+    steps := [
+      { op := .confirm (at' (now + hour + day)) payAgain, out := .showQr txB
+        post := withApprovals (again (some 90000))
+          [released, { againHeld with status := .released, hold := none, releaseAt := now + hour + day }]
+        reserved := resA ++ [(changeScript 1, txB)] }] }
+
 /-! ### 2. The two clocks -/
 
 /-- Two hours: the furthest the phone may run ahead when something is dated. -/
@@ -270,7 +316,7 @@ def payBob : Psbt :=
 def withBob : State := { base with payees := [payeeEntry, bobEntry now] }
 
 def bobHeld : ApprovalRecord :=
-  { txid := txB, confirmedAt := now + hour, debit := 51000, paid := [("bob", 50000)]
+  { txid := txB, confirmedAt := now + hour, debit := 51000, paid := [⟨"bob", bobScript, 50000⟩]
     reserved := [changeScript 1], inputs := [coinB], status := .held
     hold := some { txid := txB, confirmedAt := now + hour, tipAtConfirm := 200, caps := [] }
     releaseAt := now + day, intended := none }
@@ -395,7 +441,7 @@ def lowMonth (l : List ApprovalRecord) : State :=
   { base with rules := { rules with monthCap := 100000 }, approvals := l }
 
 def secondRecord (t i : Nat) : ApprovalRecord :=
-  { txid := txB, confirmedAt := t, debit := 51000, paid := [("payee", 50000)]
+  { txid := txB, confirmedAt := t, debit := 51000, paid := [⟨"payee", payeeScript, 50000⟩]
     reserved := [changeScript i], inputs := [coinB], status := .released
     hold := none, releaseAt := coolingDone, intended := none }
 
@@ -748,6 +794,7 @@ def t0_refusals : StateTrace :=
 
 def stateTraces : List StateTrace := [
   t1_confirm_match, t1_confirm_wait_release, t1_cancel, t1_observe, t1_set_rule, t1_remove_payee,
+  t1_payee_again, t1_payee_again_at_cap,
   t2_confirm, t2_add_payee, t2_add_address, t2_loosen, t2_release, t2_cooling,
   t3_tightened, t3_loosening, t3_replaces,
   t4_cancel, t4_spent_by_other, t4_spent_by_self,
@@ -770,7 +817,7 @@ structure LedgerDecodeCase where
   expect : Option DecodedLedger
 
 def rawV2 (t : Txid) (status : String) : RawApprovalEntry :=
-  { txid := t, confirmedAt := now, debit := 51000, paid := [("payee", 50000)]
+  { txid := t, confirmedAt := now, debit := 51000, paid := [⟨"payee", payeeScript, 50000⟩]
     reserved := [changeScript 0], inputs := [coinA], statusName := status
     voidedFlag := none, minedFlag := none
     hold := if status == "held" then some { holdAt now with txid := t } else none
@@ -789,7 +836,7 @@ def shown (t : Txid) : RawExtraEntry :=
 
 /-- The record expected from `rawV2` or `rawV1`. -/
 def decoded (t : Txid) (s : Status) (held : Bool := false) : ApprovalRecord :=
-  { txid := t, confirmedAt := now, debit := 51000, paid := [("payee", 50000)]
+  { txid := t, confirmedAt := now, debit := 51000, paid := [⟨"payee", payeeScript, 50000⟩]
     reserved := [changeScript 0], inputs := [coinA], status := s
     hold := if held then some { holdAt now with txid := t } else none
     releaseAt := now + day, intended := none }

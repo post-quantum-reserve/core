@@ -1,4 +1,5 @@
 //! Budgets for traffic that a peer sends without being asked (`docs/p2p-wire.md` §11, C6 to C8),
+//! and for the transactions that it delivers (C16 and C21),
 //! who shares them (G29), and which addresses have come most often (§11.3).
 
 use super::peers::Group;
@@ -18,50 +19,69 @@ pub const HALF_LIFE: Duration = Duration::from_secs(600);
 pub const SITES: u64 = 100;
 
 /// Parts of one token, chosen so that one token per 10 s is one part per nanosecond.
-const TOKEN: i128 = 10_000_000_000;
+const TOKEN: i64 = 10_000_000_000;
+
+/// The parts of `n` tokens.
+fn parts(n: u64) -> i64 {
+    i64::try_from(n).unwrap_or(i64::MAX).saturating_mul(TOKEN)
+}
 
 /// A budget that refills at a steady rate up to its burst. A charge may take it below zero.
+///
+/// The numbers have 64 bits, because a node remembers thousands of budgets. That is enough for a
+/// burst of 900 million tokens, and sums stop at the ends of the range.
 #[derive(Debug, Clone)]
 pub struct Bucket {
-    burst: i128,
-    per_nanosecond: i128,
-    level: i128,
+    burst: i64,
+    per_nanosecond: i64,
+    level: i64,
     at: Duration,
 }
 
 impl Bucket {
     /// A full budget of `burst` tokens that gets `per_10_s` tokens every 10 seconds.
     pub fn new(burst: u64, per_10_s: u64, now: Duration) -> Self {
-        let burst = i128::from(burst) * TOKEN;
+        let burst = parts(burst);
         Bucket {
             burst,
-            per_nanosecond: i128::from(per_10_s),
+            per_nanosecond: i64::try_from(per_10_s).unwrap_or(i64::MAX),
             level: burst,
             at: now,
         }
     }
 
     fn refill(&mut self, now: Duration) {
-        let passed = now.saturating_sub(self.at).as_nanos() as i128;
-        self.level = self.burst.min(self.level + passed * self.per_nanosecond);
+        let passed = i64::try_from(now.saturating_sub(self.at).as_nanos()).unwrap_or(i64::MAX);
+        let gained = passed.saturating_mul(self.per_nanosecond);
+        self.level = self.burst.min(self.level.saturating_add(gained));
         self.at = self.at.max(now);
     }
 
     /// When at least one token is there, which is `now` or later.
     pub fn open_at(&mut self, now: Duration) -> Duration {
         self.refill(now);
-        let missing = TOKEN - self.level;
+        let missing = TOKEN.saturating_sub(self.level);
         if missing <= 0 {
             return now;
         }
-        let wait = (missing + self.per_nanosecond - 1) / self.per_nanosecond;
+        let wait = missing.saturating_add(self.per_nanosecond - 1) / self.per_nanosecond;
         now + Duration::from_nanos(u64::try_from(wait).unwrap_or(u64::MAX))
     }
 
     /// Takes `n` tokens, also when that leaves less than zero.
     pub fn charge(&mut self, n: u64, now: Duration) {
         self.refill(now);
-        self.level -= i128::from(n) * TOKEN;
+        self.level = self.level.saturating_sub(parts(n));
+    }
+
+    /// Gives back `n` tokens of an earlier charge.
+    pub fn refund(&mut self, n: u64, now: Duration) {
+        self.refill(now);
+        self.level = self.burst.min(self.level.saturating_add(parts(n)));
+    }
+
+    pub fn is_open(&mut self, now: Duration) -> bool {
+        self.open_at(now) == now
     }
 
     /// Takes as many of `n` tokens as there are.
@@ -69,12 +89,13 @@ impl Bucket {
         self.refill(now);
         let whole = usize::try_from(self.level / TOKEN).unwrap_or(0);
         let taken = n.min(whole);
-        self.level -= taken as i128 * TOKEN;
+        self.level -= taken as i64 * TOKEN;
         taken
     }
 }
 
-/// What one address, or one outbound connection, may still send without being asked.
+/// What one address, or one outbound connection, may still send without being asked, and what it may
+/// still cost with transactions.
 #[derive(Debug)]
 pub struct Budgets {
     /// C6, payload bytes.
@@ -83,6 +104,10 @@ pub struct Budgets {
     frames: Bucket,
     /// C8.
     addresses: Bucket,
+    /// C16.
+    pub signatures: Bucket,
+    /// C21, payload bytes.
+    pub transactions: Bucket,
 }
 
 impl Budgets {
@@ -91,6 +116,8 @@ impl Budgets {
             bytes: Bucket::new(1 << 20, 163_840, now),
             frames: Bucket::new(1_000, 500, now),
             addresses: Bucket::new(1_000, 1, now),
+            signatures: Bucket::new(64, 80, now),
+            transactions: Bucket::new(4 << 20, 655_360, now),
         }
     }
 

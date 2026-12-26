@@ -1,4 +1,4 @@
-import Mersenne31
+import Mersenne31.Mersenne31Spec
 
 open Mersenne31
 

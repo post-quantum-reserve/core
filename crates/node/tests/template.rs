@@ -184,12 +184,15 @@ fn genesis() -> (Hash32, Vec<u8>) {
 }
 
 fn open(careless: bool) -> Store {
+    open_on(SimDisk::new(Fault::Never), careless)
+}
+
+fn open_on(disk: SimDisk, careless: bool) -> Store {
     let (genesis_id, genesis) = genesis();
     let rules = Rules {
         genesis_id,
         spending: ToySpend { careless },
     };
-    let disk = SimDisk::new(Fault::Never);
     let index = TestIndex::default();
     ChainStore::open(disk, 100_000, index, rules, genesis_id, &genesis).unwrap()
 }
@@ -376,4 +379,30 @@ fn a_store_that_must_be_reopened_answers_nothing() {
     assert!(matches!(next, Err(StoreError::NeedsReopen)));
     let answer = store.check_template(&block.encode());
     assert!(matches!(answer, Err(StoreError::NeedsReopen)));
+}
+
+/// A full disk usually stops the archive first, because it grows with every block. It then refuses
+/// all further blocks, so there is nothing to mine either, and `pqr-node` sees that it has to start
+/// again.
+#[test]
+fn a_failed_write_of_a_block_asks_for_a_reopen() {
+    let never = SimDisk::new(Fault::Never);
+    open_on(never.clone(), false);
+    for later in 0..2 {
+        // The write of the next block, and its sync.
+        let disk = SimDisk::new(Fault::Once(never.changes_made() + later));
+        let mut store = open_on(disk, false);
+        let block = template(&store, vec![coinbase(1, &[50])]);
+        let mined = mine(block.clone());
+        assert!(matches!(store.add_block(&mined), Err(StoreError::Io(_))));
+        // The disk works again, but not this store.
+        assert!(matches!(
+            store.add_block(&mined),
+            Err(StoreError::NeedsReopen)
+        ));
+        let next = store.next_block().map(|_| ());
+        assert!(matches!(next, Err(StoreError::NeedsReopen)));
+        let answer = store.check_template(&block.encode());
+        assert!(matches!(answer, Err(StoreError::NeedsReopen)));
+    }
 }

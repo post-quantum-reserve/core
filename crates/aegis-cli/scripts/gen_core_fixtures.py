@@ -521,6 +521,14 @@ class CoreNode:
 # 1. P01 32-case real-key byte fixtures & answer key
 # ---------------------------------------------------------------------------
 
+def both_branches(core: "CoreNode", receive_only: str) -> str:
+    """The account descriptor for a `/0/*` one. Aegis refuses the receive branch
+    alone. Core's `descriptor` field would hold only the first branch, but its
+    `checksum` is the one of the text it was given."""
+    d = receive_only.replace("/0/*", "/<0;1>/*")
+    return f"{d}#{core.call_json('getdescriptorinfo', d)['checksum']}"  # type: ignore[index,call-overload]
+
+
 def build_p01_suite(core: CoreNode) -> tuple[dict[str, object], dict[str, object], list[dict[str, object]]]:
     seed = sha256(b"aegis-p01-regtest-master-seed-v1")
     master = ExtPrivKey.from_seed(seed)
@@ -606,7 +614,7 @@ def build_p01_suite(core: CoreNode) -> tuple[dict[str, object], dict[str, object
         "network": "regtest",
         "now": now,
         "account": {
-            "descriptor": enrolled_descriptor,
+            "descriptor": both_branches(core, desc_raw),
             "highest_used": {"external": 3, "internal": None},
             "window": {"external": 20, "internal": 20},
         },
@@ -1313,7 +1321,7 @@ def build_taproot_recording(core: CoreNode) -> dict[str, object]:
         "network": "regtest",
         "now": now,
         "account": {
-            "descriptor": ext_pub_desc,
+            "descriptor": both_branches(core, ext_pub_raw),
             "highest_used": {"external": 0, "internal": None},
             "window": {"external": 20, "internal": 20},
         },

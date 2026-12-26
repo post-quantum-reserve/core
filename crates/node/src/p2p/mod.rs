@@ -42,6 +42,7 @@ pub mod memory;
 pub mod message;
 pub mod network;
 pub mod peers;
+pub mod relay;
 pub mod served;
 pub mod service;
 pub mod session;

@@ -325,6 +325,58 @@ pub fn aegis_qr::cbor::write_text(&mut alloc::vec::Vec<u8>, &str)
 pub fn aegis_qr::cbor::write_uint(&mut alloc::vec::Vec<u8>, u64)
 pub mod aegis_qr::crc32
 pub fn aegis_qr::crc32::crc32(&[u8]) -> u32
+pub mod aegis_qr::descriptor
+pub enum aegis_qr::descriptor::Branches
+pub aegis_qr::descriptor::Branches::Both
+pub aegis_qr::descriptor::Branches::Change
+pub aegis_qr::descriptor::Branches::Receive
+pub aegis_qr::descriptor::Branches::Unnamed
+impl core::clone::Clone for aegis_qr::descriptor::Branches
+pub fn aegis_qr::descriptor::Branches::clone(&self) -> Self
+impl core::cmp::Eq for aegis_qr::descriptor::Branches
+impl core::cmp::PartialEq for aegis_qr::descriptor::Branches
+pub fn aegis_qr::descriptor::Branches::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_qr::descriptor::Branches
+pub fn aegis_qr::descriptor::Branches::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for aegis_qr::descriptor::Branches
+impl core::marker::StructuralPartialEq for aegis_qr::descriptor::Branches
+pub enum aegis_qr::descriptor::DescriptorError
+pub aegis_qr::descriptor::DescriptorError::Bracket
+pub aegis_qr::descriptor::DescriptorError::ChangeOnly
+pub aegis_qr::descriptor::DescriptorError::Checksum
+pub aegis_qr::descriptor::DescriptorError::Fingerprint
+pub aegis_qr::descriptor::DescriptorError::Key
+pub aegis_qr::descriptor::DescriptorError::KeyType
+pub aegis_qr::descriptor::DescriptorError::Lines
+pub aegis_qr::descriptor::DescriptorError::NoOrigin
+pub aegis_qr::descriptor::DescriptorError::NotAPair
+pub aegis_qr::descriptor::DescriptorError::NotAtPath
+pub aegis_qr::descriptor::DescriptorError::Path
+pub aegis_qr::descriptor::DescriptorError::ReceiveOnly
+pub aegis_qr::descriptor::DescriptorError::Script
+pub aegis_qr::descriptor::DescriptorError::TwoAccounts
+pub aegis_qr::descriptor::DescriptorError::UnknownFingerprint
+pub aegis_qr::descriptor::DescriptorError::Unsupported
+pub aegis_qr::descriptor::DescriptorError::WrongNetwork
+pub aegis_qr::descriptor::DescriptorError::WrongPath
+pub aegis_qr::descriptor::DescriptorError::WrongPath::coin: u32
+pub aegis_qr::descriptor::DescriptorError::WrongPath::purpose: u32
+impl core::clone::Clone for aegis_qr::descriptor::DescriptorError
+pub fn aegis_qr::descriptor::DescriptorError::clone(&self) -> Self
+impl core::cmp::Eq for aegis_qr::descriptor::DescriptorError
+impl core::cmp::PartialEq for aegis_qr::descriptor::DescriptorError
+pub fn aegis_qr::descriptor::DescriptorError::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_qr::descriptor::DescriptorError
+pub fn aegis_qr::descriptor::DescriptorError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for aegis_qr::descriptor::DescriptorError
+pub fn aegis_qr::descriptor::DescriptorError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for aegis_qr::descriptor::DescriptorError
+impl core::marker::StructuralPartialEq for aegis_qr::descriptor::DescriptorError
+pub fn aegis_qr::descriptor::consistent(&aegis_check::bip32::Enrollment) -> core::result::Result<(), aegis_qr::descriptor::DescriptorError>
+pub fn aegis_qr::descriptor::kind_of(aegis_qr::account::AccountScript) -> aegis_check::rules::ScriptKind
+pub fn aegis_qr::descriptor::read_account(&str) -> core::result::Result<aegis_check::bip32::Enrollment, aegis_qr::descriptor::DescriptorError>
+pub fn aegis_qr::descriptor::read_line(&str) -> core::result::Result<(aegis_check::bip32::Enrollment, aegis_qr::descriptor::Branches), aegis_qr::descriptor::DescriptorError>
+pub fn aegis_qr::descriptor::supported(&aegis_check::bip32::Enrollment, aegis_check::address::Network) -> core::result::Result<(), aegis_qr::descriptor::DescriptorError>
 pub mod aegis_qr::fountain
 pub enum aegis_qr::fountain::FountainError
 pub aegis_qr::fountain::FountainError::Checksum
