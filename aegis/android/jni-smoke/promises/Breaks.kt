@@ -126,11 +126,11 @@ enum class Break(val promise: Int, val says: String?, val history: Machine.() ->
     }),
 
     /**
-     * A clock before 1970 passes for the far future. After blocks from the
-     * future, a loosened limit is then in force. The app dies during that sync,
-     * or it would save the limit as in force already ([AHEAD_LOOSER]).
+     * A clock before 1970 passed for the far future. After blocks from the
+     * future, a loosened limit was then in force. The app dies during that sync,
+     * or it would save the limit as in force already ([AHEAD_LOOSER]). Fixed in #693.
      */
-    F23(2, "with a clock before 1970 the looser rule day_cap is in force", {
+    F23(2, null, {
         for (n in 0..40) Machine(emptySet()).run {
             limit("day_cap", 9_000_000)
             Clock.skew = 400 * DAY
