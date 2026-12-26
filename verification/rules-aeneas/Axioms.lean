@@ -1,10 +1,10 @@
-import Lean
+import LeanExport.Basic
 
 /-!
-Audit of the proofs, in the style of `lean/monetary-invariants/Axioms.lean`: the compiled
-environment is read with `importModules`, never from the printed output of an elaborated file. Run
-`lake build` first. It writes every module of this repository that the proofs use to the first file, and
-it reads the second one, which `check.sh` writes.
+What the proofs have to show. This file reads the compiled statements in `RulesAeneas/RustSpec.lean` with
+`importModules`, checks that they are about the right functions, and writes a challenge: the theorems in the list
+of claims below, without their proofs. `check.sh` then lets `lake comparator` judge the proofs against it. Nothing
+here loads a proof file, because such a file can run code while it is built and so change any compiled file.
 
 This file and `RulesAeneas/RustSpec.lean` are G1-locked, so a statement cannot be weakened, or left
 out of this list, without a maintainer's approval.
@@ -12,9 +12,8 @@ out of this list, without a maintainer's approval.
 
 open Lean
 
-def allowedAxioms : List Name := [``propext, ``Classical.choice, ``Quot.sound]
-
 structure Claim where
+  /-- The theorem that proves `stmt`. -/
   thm : Name
   /-- The statement: a condition from `RustSpec.lean` applied to `rust`. -/
   stmt : Name
@@ -22,7 +21,7 @@ structure Claim where
   rust : Name
   /-- Its path in the Rust. `check.sh` gives it to Charon as a place to start from. -/
   path : String
-  /-- Proves that some other function fails the condition. -/
+  /-- The theorem that some function fails the condition. -/
   refutation : Name
 
 /-- Every statement in `RustSpec.lean`. -/
@@ -111,63 +110,25 @@ def app? : Expr → Option (Name × Expr)
   | .app (.const p _) c => some (p, c)
   | _ => none
 
-/-- Checks one claim. `started` has the name in Lean and the path of each function that Charon found when
-it looked up the paths in `check.sh`. -/
-def checkClaim (env : Environment) (started : Array String) (c : Claim) : IO (List String) := do
+/-- Checks one claim, and gives the theorems for it. `started` has the name in Lean and the path of each function
+that Charon found when it looked up the paths in `check.sh`. -/
+def checkClaim (env : Environment) (started : Array String) (c : Claim) : IO (List String × List (Name × Expr)) := do
   let mut errors : List String := []
-  let typeOf (n : Name) : Option Expr := match env.find? n with
-    | some (.thmInfo t) => some t.type
-    | _ => none
-  if typeOf c.thm != some (mkConst c.stmt) then
-    errors := s!"{c.thm} is not a theorem that proves {c.stmt}" :: errors
-  if (typeOf c.refutation).isNone then errors := s!"{c.refutation} is not a theorem" :: errors
-  match ((env.find? c.stmt).bind (·.value?)).bind app? with
-  | some (p, .const f _) =>
-    for (n, mod) in [(c.stmt, `RulesAeneas.RustSpec), (p, `RulesAeneas.RustSpec),
-        (c.rust, `RulesAeneas.Generated)] do
-      if moduleOf? env n != some mod then errors := s!"{n} is not defined in {mod}" :: errors
-    if f != c.rust then errors := s!"{c.stmt} is not about {c.rust}" :: errors
-    match (typeOf c.refutation).bind (·.not?) |>.bind app? with
-    | some (q, other) =>
-      if q != p || other.getAppFn.constName? == some f then
-        errors := s!"{c.refutation} does not refute {p} for another function" :: errors
-    | none => errors := s!"{c.refutation} does not say ¬ {p} f" :: errors
-  | _ => errors := s!"{c.stmt} is not a condition applied to one function" :: errors
   -- Two functions in the Rust can have the same name in Lean, such as `emission::f` and a method `f` of a
   -- type `emission`. If `emission.rs` has only `pub use other::f`, the translation leaves out `other::f`.
   unless started.contains s!"{c.rust} {c.path}" do
     errors := s!"{c.rust} is not the function that users call as {c.path}" :: errors
-  return errors
-
-/-- Checks every axiom that `names` depend on. `sorry` is one too.
-
-Two modules may both have a theorem `T` with the same type. When Lean imports both, it keeps only one of
-the proofs. So one module could prove `T` with `sorry` and another with `U`, and the same for `U` with
-`T`. Lean could then keep the two that prove each other, and `collectAxioms` finds no axiom. So this
-follows the proofs in all modules, and not only the ones that Lean keeps. -/
-def checkAxioms (env : Environment) (names : List Name) : List String := Id.run do
-  let mut repeated : NameMap (List ConstantInfo) := {}
-  for i in [0:env.header.moduleData.size] do
-    for info in env.header.moduleData[i]!.constants do
-      let some first := env.getModuleIdxFor? info.name | continue
-      if first.toNat != i then
-        let others := (repeated.find? info.name).getD
-          (env.header.moduleData[first.toNat]!.constants.toList.filter (·.name == info.name))
-        repeated := repeated.insert info.name (info :: others)
-  let mut errors : List String := []
-  let mut todo := names.map fun n => (n, n)
-  let mut seen : NameSet := .ofList names
-  while true do
-    let (n, user) :: rest := todo | break
-    todo := rest
-    for info in (repeated.find? n).getD (env.find? n).toList do
-      if info matches .axiomInfo _ then
-        unless allowedAxioms.contains n do errors := s!"{user} uses the axiom {n}" :: errors
-      for used in info.getUsedConstantsAsSet do
-        unless seen.contains used do
-          seen := seen.insert used
-          todo := (used, n) :: todo
-  return errors
+  let some (p, .const f _) := ((env.find? c.stmt).bind (·.value?)).bind app?
+    | return (s!"{c.stmt} is not a condition applied to one function" :: errors, [])
+  for (n, mod) in [(c.stmt, `RulesAeneas.RustSpec), (p, `RulesAeneas.RustSpec), (c.rust, `RulesAeneas.Generated)] do
+    if moduleOf? env n != some mod then errors := s!"{n} is not defined in {mod}" :: errors
+  if f != c.rust then errors := s!"{c.stmt} is not about {c.rust}" :: errors
+  let some (.forallE _ function _ _) := (env.find? p).map ConstantInfo.type
+    | return (s!"{p} is not a condition on one function" :: errors, [])
+  let (u, _) ← (Meta.getLevel function).toIO { fileName := "", fileMap := default } { env }
+  -- `∃ f, ¬ p f`
+  let refuted := mkApp2 (.const ``Exists [u]) function (.lam `f function (mkNot (.app (.const p []) (.bvar 0))) .default)
+  return (errors, [(c.thm, .const c.stmt []), (c.refutation, refuted)])
 
 /-- The namespaces that `Generated.lean` opens, and the empty one. -/
 def opened : List Name := [.anonymous, `Aeneas, `Aeneas.Std, `Aeneas.Std.Result,
@@ -339,30 +300,47 @@ def checkNames (env : Environment) : List String := Id.run do
             errors := s!"the variable {x} of {n} hides {short f}" :: errors
   return errors
 
+/-- Lean's kernel has its own code for these and does not look at their definitions. So `lake comparator` wants them
+in the challenge and in the proofs, and compares them. It stops if one is missing here. -/
+def builtin : List Name := [``Quot, ``Quot.mk, ``Quot.lift, ``Quot.ind, ``Nat, ``Nat.add, ``Nat.sub, ``Nat.mul, ``Nat.pow,
+  ``Nat.gcd, ``Nat.div, ``Nat.mod, ``Nat.beq, ``Nat.ble, ``Nat.land, ``Nat.lor, ``Nat.xor, ``Nat.shiftLeft,
+  ``Nat.shiftRight, ``String, ``String.ofList, ``String.mk, ``Char, ``Char.ofNat, ``List, ``eagerReduce, ``optParam,
+  ``autoParam, ``semiOutParam, ``outParam]
+
+def allowedAxioms : List Name := [``propext, ``Classical.choice, ``Quot.sound]
+
 def main (args : List String) : IO UInt32 := do
-  initSearchPath (← findSysroot)
-  let env ← importModules #[{ module := `RulesAeneas }] {} 0
-  let [used, started] := args | throw (IO.userError "usage: axioms USED STARTED, as in check.sh")
+  let [started, folder] := args | throw (IO.userError "usage: Axioms.lean STARTED FOLDER, as in check.sh")
   let started ← IO.FS.lines started
-  let root ← IO.FS.realPath (".." / "..")
-  let ours ← env.header.moduleNames.filterM fun n => do
-    let path := (← IO.FS.realPath (← findOLean n)).components
-    let folder := path.take (path.length - n.components.length)
-    return root.components.isPrefixOf folder && !("/".intercalate folder).contains "/.lake/packages/"
-  IO.FS.writeFile used ("\n".intercalate (ours.toList.map toString) ++ "\n")
+  initSearchPath (← findSysroot)
+  let mut env ← importModules #[{ module := `RulesAeneas.RustSpec }] {} 0
   let mut errors := checkNames env ++ checkModels env
-  for c in claims do errors := errors ++ (← checkClaim env started c)
-  -- Every statement must be proved, and nothing in this package may be assumed.
-  let names := env.constants.map₁.toList.map (·.1) |>.filter fun n =>
-    ((moduleOf? env n).map (·.getRoot)) == some `RulesAeneas
-  errors := errors ++ checkAxioms env (claims.flatMap (fun c => [c.thm, c.refutation]) ++ names)
-  let top := (env.getModuleIdx? `RulesAeneas).bind (env.header.moduleData[·.toNat]?)
-  if top.any (!·.constNames.isEmpty) then
-    errors := "RulesAeneas.lean may only import, so it may not declare anything" :: errors
-  for n in names do
+  for (n, _) in env.constants.map₁.toList do
     if moduleOf? env n == some `RulesAeneas.RustSpec && n.toString.endsWith "Stmt" &&
         !claims.any (·.stmt == n) then
       errors := s!"{n} is not in the list of claims" :: errors
-  IO.println s!"{claims.length} statements, {names.length} constants checked"
-  for e in errors do IO.eprintln s!"error: {e}"
-  return if errors.isEmpty then 0 else 1
+  let mut theorems := []
+  for c in claims do
+    let (wrong, found) ← checkClaim env started c
+    errors := errors ++ wrong
+    theorems := theorems ++ found
+  unless errors.isEmpty do
+    for e in errors do IO.eprintln s!"error: {e}"
+    return 1
+  for (name, type) in theorems do
+    -- Nothing reads the value, because the challenge has no proofs.
+    match env.addDeclCore 0 0 (.thmDecl { name, type, levelParams := [], value := type }) none (doCheck := false) with
+    | .ok more => env := more
+    | .error _ => throw (IO.userError s!"cannot add {name}")
+  let names := theorems.map (·.1)
+  let all := names ++ allowedAxioms ++ builtin
+  IO.FS.writeFile (folder / "names") ("\n".intercalate (all.map toString) ++ "\n")
+  IO.FS.writeFile (folder / "comparator.json") <| Json.compress <| json% {
+    challenge_module: "RulesAeneas.RustSpec",
+    solution_module: "RulesAeneas",
+    theorem_names: $(names.map toString),
+    permitted_axioms: $(allowedAxioms.map toString)
+  }
+  LeanExport.dumpEnv env all
+  IO.eprintln s!"{claims.length} statements"
+  return 0

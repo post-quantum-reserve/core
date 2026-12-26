@@ -83,9 +83,7 @@ class AxiomAuditTests(unittest.TestCase):
                 (path / f"{name}.lean").write_text(text, encoding="utf-8")
                 built = self.command("lean", "-o", f"{name}.olean", f"{name}.lean", cwd=path, **env)
                 self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
-            # verification/rules-aeneas takes a file to write and a list of functions. The others take nothing.
-            (path / "started").touch()
-            return self.command("lean", "--run", str(audit), "used", "started", cwd=path, **env)
+            return self.command("lean", "--run", str(audit), cwd=path, **env)
 
     def test_lean_packages(self) -> None:
         """Audit each package as it is, with one more theorem in its root module and AxiomCheck.lean."""
@@ -123,7 +121,9 @@ class AxiomAuditTests(unittest.TestCase):
 
     def test_verification_packages(self) -> None:
         """These need Mathlib, so audit a stand-in."""
-        packages = sorted({path.parent for path in ROOT.glob("verification/*/lakefile.*")})
+        # Axioms.lean of rules-aeneas reads no proof. test_rules_aeneas_check.py plants one for its check.sh.
+        packages = sorted({path.parent for path in ROOT.glob("verification/*/lakefile.*")}
+                          - {ROOT / "verification/rules-aeneas"})
         self.assertTrue(packages)
         for package in packages:
             with self.subTest(package=package.name):

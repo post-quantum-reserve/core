@@ -101,7 +101,7 @@ class Steps(unittest.TestCase):
             "rust-toolchain.toml", ".gitattributes", "crates/.gitattributes", "verification/rules-aeneas/check.sh",
             "verification/rules-aeneas/RulesAeneas/Generated.lean",
             ".github/workflows/rules-aeneas.yml", "scripts/test_rules_aeneas_check.py",
-            "scripts/release-toolchain.env", "crates/Cargo.toml",
+            "scripts/release-toolchain.env", "scripts/repro_build.sh", "crates/Cargo.toml",
         ]:
             with self.subTest(path=path):
                 self.commit(path, "changed")

@@ -69,7 +69,7 @@ jobs:
             crates/core-types lean verification Cargo.toml Cargo.lock crates/Cargo.toml \
             ':(glob)**/.cargo' ':(glob)**/.cargo/**' ':(glob)**/rust-toolchain*' \
             ':(glob)**/.gitattributes' .github/workflows/rules-aeneas.yml \
-            scripts/release-toolchain.env scripts/test_rules_aeneas_check.py
+            scripts/release-toolchain.env scripts/repro_build.sh scripts/test_rules_aeneas_check.py
           then
             echo "::notice::No input of the rule code proofs changed, so they were not run again."
             echo "changed=false" >> "$GITHUB_OUTPUT"
@@ -79,7 +79,11 @@ jobs:
 
       - name: Install the pinned tools
         if: steps.inputs.outputs.changed != 'false'
-        run: bash verification/rules-aeneas/install.sh "$RUNNER_TEMP/tools"
+        run: |
+          set -euo pipefail
+          command -v bwrap || { sudo apt-get update -q && sudo apt-get install -y -q bubblewrap; }
+          bwrap --unshare-all --ro-bind / / true
+          bash verification/rules-aeneas/install.sh "$RUNNER_TEMP/tools"
 
       - name: Translate, compare and build the proofs
         if: steps.inputs.outputs.changed != 'false'
@@ -91,6 +95,6 @@ jobs:
 
       # The docs job of ci-gates.yml runs these too, but without Lean. They are not locked, so they
       # run last: nothing that they do can change what was checked above.
-      - name: Test check.sh with the real Lean
+      - name: Test check.sh with the real tools
         if: steps.inputs.outputs.changed != 'false'
         run: PATH="$RUNNER_TEMP/tools/bin:$PATH" python3 -I scripts/test_rules_aeneas_check.py -v

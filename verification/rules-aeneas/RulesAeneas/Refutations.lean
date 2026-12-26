@@ -18,43 +18,43 @@ namespace RulesAeneas
 private theorem ok_inj {α : Type} {a b : α} (h : (ok a : Result α) = ok b) : a = b := by
   simpa using h
 
-theorem scheduled_supply_refuted : ¬ ScheduledSupplyMatchesFor fun _ => ok 0#u64 := fun h => by
+theorem scheduled_supply_refuted : ∃ f, ¬ ScheduledSupplyMatchesFor f := ⟨fun _ => ok 0#u64, fun h => by
   obtain ⟨r, hr, hv⟩ := h 1#u64
   obtain rfl := ok_inj hr
   revert hv
-  decide
+  decide⟩
 
-theorem subsidy_refuted : ¬ SubsidyMatchesFor fun _ => ok 0#u64 := fun h => by
+theorem subsidy_refuted : ∃ f, ¬ SubsidyMatchesFor f := ⟨fun _ => ok 0#u64, fun h => by
   obtain ⟨r, hr, hv⟩ := h 1#u64
   obtain rfl := ok_inj hr
   revert hv
-  decide
+  decide⟩
 
 /-- The number one. -/
 private def one : u256.U256 := Array.make 4#usize [1#u64, 0#u64, 0#u64, 0#u64]
 
 private theorem toNat_one : toNat one = 1 := by decide
 
-theorem div_rem_refuted : ¬ DivRemMatchesFor fun _ _ => ok none := fun h => by
+theorem div_rem_refuted : ∃ f, ¬ DivRemMatchesFor f := ⟨fun _ _ => ok none, fun h => by
   obtain ⟨o, ho, hv⟩ := h one one
   obtain rfl := ok_inj ho
-  simp [toNat_one] at hv
+  simp [toNat_one] at hv⟩
 
-theorem compress_refuted : ¬ CompressMatchesFor fun _ => ok 0#u32 := fun h => by
+theorem compress_refuted : ∃ f, ¬ CompressMatchesFor f := ⟨fun _ => ok 0#u32, fun h => by
   obtain ⟨n, hn, hv⟩ := h one
   obtain rfl := ok_inj hn
   rw [toNat_one] at hv
   revert hv
-  decide
+  decide⟩
 
 /-- `0x01010000`, the shortest encoding of the target one. -/
 private def nBitsOne : Std.U32 := 16842752#u32
 
-theorem expand_refuted : ¬ ExpandMatchesFor fun _ => ok none := fun h => by
+theorem expand_refuted : ∃ f, ¬ ExpandMatchesFor f := ⟨fun _ => ok none, fun h => by
   obtain ⟨o, ho, hv⟩ := h nBitsOne
   obtain rfl := ok_inj ho
   rw [show WireCodec.canonicalNBits nBitsOne.val = true by decide] at hv
-  simp at hv
+  simp at hv⟩
 
 private def zeroHash : WireCodec.Hash32 := ⟨List.replicate 32 0, by decide⟩
 
@@ -89,9 +89,7 @@ private theorem must_accept (x : WireCodec.BlockHeader) :
   obtain ⟨_, _, hv, -⟩ := hv
   cases hv
 
-theorem header_read_refuted :
-    ¬ HeaderReadMatchesFor fun r => ok (.Err codec.CodecError.UnexpectedEnd, r) :=
-  must_accept header
+theorem header_read_refuted : ∃ f, ¬ HeaderReadMatchesFor f := ⟨_, must_accept header⟩
 
 /-- The rules refuse the empty input, so accepting every input is wrong too, whatever comes back. -/
 theorem header_read_must_refuse (v : codec.BlockHeader) :
@@ -103,7 +101,7 @@ theorem header_read_must_refuse (v : codec.BlockHeader) :
   cases hv
 
 /-- One leaf and a hash that always returns zeros: the rules give this a root. -/
-theorem merkle_root_refuted : ¬ MerkleRootMatchesFor fun _ _ _ _ => ok none := fun h => by
+theorem merkle_root_refuted : ∃ f, ¬ MerkleRootMatchesFor @f := ⟨fun _ _ _ _ => ok none, fun h => by
   let zeros : Digest32 := Array.repeat 32#usize 0#u8
   obtain ⟨o, ho, hv⟩ := h (BuiltinFn (Std.U8 × Slice Std.U8) Digest32)
     ⟨fun s : Slice Std.U8 => ok s⟩ (fun _ => ok zeros) (fun _ _ => bytes zeros.val)
@@ -112,6 +110,6 @@ theorem merkle_root_refuted : ¬ MerkleRootMatchesFor fun _ _ _ _ => ok none := 
   obtain rfl := ok_inj ho
   rw [Slice.from_val, ite_eq_right (by simp)] at hv
   obtain ⟨_, hv, -⟩ := hv
-  cases hv
+  cases hv⟩
 
 end RulesAeneas

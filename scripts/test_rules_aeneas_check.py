@@ -2,9 +2,9 @@
 """Runs verification/rules-aeneas/check.sh on planted changes, with stand-ins for the slow tools.
 
 The proofs say something about the node only if Charon reads the code that users build, and only if
-nothing changes the compiled statements before they are judged. None of the files planted here is
-G1-locked, so check.sh has to refuse them itself. Cargo is the real one. So is Lean where it is
-installed, as in the Rule Code Proofs job, which runs these tests for that reason.
+no proof can change how it is judged. None of the files planted here is G1-locked, so check.sh has to
+refuse them itself. Cargo is the real one. So are Lean and bubblewrap where they are installed, as in
+the Rule Code Proofs job, which runs these tests for that reason.
 """
 
 from __future__ import annotations
@@ -51,16 +51,35 @@ while [ "$1" != -dest ]; do shift; done
 mkdir "$2" && cp "$GENERATED" "$2/Generated.lean"
 echo "$TRANSLATION" > "$2/translation.json"
 """
+# It writes down each call, does what Axioms.lean does for check.sh, and as a build it tries to change other files.
 LAKE = """#!/usr/bin/env bash
-echo "$*" >> "$LAKE_LOG"
-[ "$2" != axioms ] || { echo "$USED" > "$3"; cat "$4"; }
+echo "RAN lake $*" >&2
+case "$*" in
+  "build --no-cache +"*) mkdir -p .lake/packages .lake/build ;;
+  "env lean --run Axioms.lean "*) cat "$5" >&2; echo RulesAeneas.x > "$6/names" ;;
+  build*)
+    echo "HOME is $HOME" >&2
+    mkdir -p .lake/build
+    for file in "$0" Axioms.lean RulesAeneas.lean .lake/packages/x ../../lean/wire-codec/x ../../lean/x .lake/build/x; do
+      ! { echo changed >> "$file"; } 2> /dev/null || echo "WROTE $file" >&2
+    done ;;
+esac
+"""
+# `lean --print-prefix` names the folder of the stand-ins.
+LEAN = """#!/usr/bin/env bash
+if [ "$1" = --print-prefix ]; then dirname "$(dirname "$0")"; else exec "${0%/*}/read-imports" "$@"; fi
 """
 # Only for a machine without Lean. It reads the imports as this repository writes them.
-LEAN = """#!/usr/bin/env python3
+IMPORTS = """#!/usr/bin/env python3
 import json, re, sys
 from pathlib import Path
 names = [re.findall(r"^(?:public )?import (.+)$", Path(p).read_text("utf-8"), re.M) for p in sys.argv[2:]]
 print(json.dumps({"imports": [{"errors": [], "result": {"imports": [{"module": n} for n in ns]}} for ns in names]}))
+"""
+# Only for a machine without bubblewrap. It runs the program after the options.
+BWRAP = """#!/usr/bin/env bash
+while [ "$1" != -- ]; do shift; done
+exec "${@:2}"
 """
 
 
@@ -84,7 +103,8 @@ TRANSLATION = {"functions": [
     {"def_id": 0, "lean_name": "core_types.a.f_loop", "rust_name": "core_types::a::f", "loop": {"id": 0}},
     {"def_id": 0, "lean_name": "core_types.a.f", "rust_name": "core_types::a::f"},
     {"def_id": 1, "lean_name": "core_types.b.g", "rust_name": "core_types::b::g"}]}
-REAL_LEAN = shutil.which("lean") is not None
+REAL_LEAN = shutil.which("lean")
+REAL_BWRAP = subprocess.run(["bash", "-c", "bwrap --unshare-all --ro-bind / / true"], capture_output=True).returncode == 0
 
 
 @unittest.skipUnless(shutil.which("cargo") and shutil.which("bash"), "needs cargo and bash")
@@ -104,19 +124,21 @@ class Check(unittest.TestCase):
         self.write("Cargo.lock", 'version = 4\n\n[[package]]\nname = "core-types"\nversion = "0.1.0"\n')
         self.release = "scripts/release-toolchain.env"
         self.write(self.release, (REPO_ROOT / self.release).read_text(encoding="utf-8"))
-        tools = self.tmp / "tools"
-        scripts = {"cargo": CARGO, "charon": CHARON, "aeneas": AENEAS, "lake": LAKE}
-        if not REAL_LEAN:
-            scripts["lean"] = LEAN
+        self.tools = self.tmp / "tools" / "bin"
+        self.tools.mkdir(parents=True)
+        scripts = {"cargo": CARGO, "charon": CHARON, "aeneas": AENEAS, "lake": LAKE, "lean": LEAN}
+        if REAL_LEAN:
+            (self.tools / "read-imports").symlink_to(REAL_LEAN)
+        else:
+            scripts["read-imports"] = IMPORTS
+        if not REAL_BWRAP:
+            scripts["bwrap"] = BWRAP
         for name, script in scripts.items():
-            path = tools / name
-            path.parent.mkdir(exist_ok=True)
+            path = self.tools / name
             path.write_text(script, encoding="utf-8")
             path.chmod(0o755)
-        self.log = self.tmp / "lake.log"
-        self.env = dict(os.environ, PATH=f"{tools}:{os.environ['PATH']}", LAKE_LOG=str(self.log),
+        self.env = dict(os.environ, PATH=f"{self.tools}:{os.environ['PATH']}",
                         REAL_CARGO=shutil.which("cargo"), UNDERSTOOD="",
-                        USED="RulesAeneas\nRulesAeneas.Proofs\nWireCodec.CodecProofs",
                         LLBC=json.dumps(LLBC), TRANSLATION=json.dumps(TRANSLATION),
                         GENERATED=str(REPO_ROOT / PACKAGE / "RulesAeneas" / "Generated.lean"))
 
@@ -142,32 +164,38 @@ class Check(unittest.TestCase):
             result = self.check()
             self.assertEqual(result.returncode, 1, result.stdout)
             self.assertIn(message, result.stdout)
-            self.assertFalse(self.log.exists(), "Lean ran on a refused change")
-        self.log.unlink(missing_ok=True)
+            self.assertNotIn("RAN lake", result.stdout)
         file.unlink() if before is None else file.write_bytes(before)
         if new_folder:
             file.parent.rmdir()
 
-    def test_the_repository_passes_and_every_module_is_checked_again(self) -> None:
+    def test_the_repository_passes_and_the_proofs_are_judged(self) -> None:
         result = self.check()
         self.assertEqual(result.returncode, 0, result.stdout)
-        checked = re.findall(r"^env leanchecker (.+)$", self.log.read_text(encoding="utf-8"), re.M)
-        proofs = (REPO_ROOT / PACKAGE / "RulesAeneas").glob("*.lean")
-        self.assertLessEqual({f"RulesAeneas.{p.stem}" for p in proofs}, set(checked))
-        # A theorem without a proof could also hide in a proof file that these import.
-        self.assertIn("WireCodec.CodecProofs", checked)
-        self.assertNotIn("RulesAeneas", checked)
+        ran = re.findall(r"^RAN lake (.*)$", result.stdout, re.M)
+        self.assertEqual([call.split(" /")[0] for call in ran], [
+            "build --no-cache +RulesAeneas.RustSpec", "env lean --run Axioms.lean", "build --no-cache RulesAeneas",
+            "env leanexport RulesAeneas -- RulesAeneas.x", ran[-1]])
+        self.assertRegex(ran[-1], r"^comparator --config=\S+/comparator.json --challenge-from-export=(\S+)/challenge"
+                                  r" --solution-from-export=\1/proofs --paranoid$")
+        # The function that Charon looked up.
+        self.assertIn("\ncore_types.a.f core_types::a::f\n", result.stdout)
 
-    def test_the_proofs_use_no_module_that_the_scan_missed(self) -> None:
-        self.env["USED"] += "\nWireCodec.Hidden"
+    def test_a_failure_of_the_last_steps_is_a_failure(self) -> None:
+        for step in ["build --no-cache +*", "env lean *", "build --no-cache RulesAeneas", "env leanexport *", "comparator *"]:
+            (self.tools / "lake").write_text(LAKE.replace("esac", f"esac\n[[ $* != {step.replace(' ', chr(92) + ' ')} ]]"),
+                                             encoding="utf-8")
+            with self.subTest(step=step):
+                self.assertEqual(self.check().returncode, 1)
+
+    @unittest.skipUnless(REAL_BWRAP, "needs bubblewrap")
+    def test_the_build_of_the_proofs_can_change_nothing_else(self) -> None:
         result = self.check()
-        self.assertEqual(result.returncode, 1, result.stdout)
-        self.assertIn("did not see: WireCodec.Hidden\n", result.stdout)
-        self.assertNotIn("leanchecker", self.log.read_text(encoding="utf-8"))
-
-    def test_the_audit_gets_the_functions_that_charon_looked_up(self) -> None:
-        self.assertEqual(re.findall(r"^core_types\..*$", self.check().stdout, re.M),
-                         ["core_types.a.f core_types::a::f"])
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(re.findall("^WROTE (.*)$", result.stdout, re.M), [".lake/build/x"])
+        self.assertIn("\nHOME is /tmp\n", result.stdout)
+        # That is another folder than the one with the compiled statements.
+        self.assertFalse((self.repo / PACKAGE / ".lake/build/x").exists())
 
     def test_a_drift_of_the_translation_is_refused(self) -> None:
         self.refused(f"{PACKAGE}/RulesAeneas/Generated.lean", "\n-- edited\n", "out of date", append=True)
@@ -187,7 +215,7 @@ class Check(unittest.TestCase):
                 result = self.check()
                 self.assertEqual(result.returncode, 1, result.stdout)
                 self.assertIn(message, result.stdout)
-                self.assertFalse(self.log.exists(), "Lean ran on a refused change")
+                self.assertNotIn("RAN lake", result.stdout)
 
     def test_only_some_traits_may_be_implemented_by_hand(self) -> None:
         # For example, Lean clones the last x of vec![x; n] too, and Rust does not.
@@ -198,7 +226,7 @@ class Check(unittest.TestCase):
                 result = self.check()
                 self.assertEqual(result.returncode, 1, result.stdout)
                 self.assertIn(f"may not implement {TRAITS[trait]} by hand", result.stdout)
-                self.assertFalse(self.log.exists(), "Lean ran on a refused change")
+                self.assertNotIn("RAN lake", result.stdout)
 
     def test_both_compilers_must_understand_the_code_in_the_same_way(self) -> None:
         for code, one, other in [
@@ -206,10 +234,23 @@ class Check(unittest.TestCase):
                 ("pub fn f(x: u8) -> u32 { x as u32 }\n", "x as u32", "x as i8 as u32"),
                 ("pub const F: [u8; 4] = [1; const { 2 + 2 }];\n", "+ 2", "\\* 2"),
                 ("pub const F: u8 = 7;\n", "= 7", "= 8"),
+                ("pub fn f(x: u8, y: u8) -> u8 { x - y }\n", "x - y", "y - x"),
+                # Two types with one name.
+                ("pub trait N { const N: u8; }\nfn n<T: N>(_: T) -> u8 { T::N }\npub fn f() -> u8 {\n"
+                 "    struct S;\n    impl N for S { const N: u8 = 1; }\n    let one = S;\n    {\n        struct S;\n"
+                 "        impl N for S { const N: u8 = 2; }\n        let two = S;\n        n(one)\n    }\n}\n",
+                 "n(one)", "n(two)"),
                 # Only the method of Debug is left out.
                 ("pub struct S;\nimpl S {\n    pub fn fmt(_: &u8, _: &mut u8) -> bool { true }\n}\n", "true", "false")]:
             self.env["UNDERSTOOD"] = f"s/{one}/{other}/"
             self.refused(f"{CRATE}/src/emission.rs", code, "understands core-types in another way", append=True)
+
+    def test_the_comparison_sees_all_code_and_no_misleading_name(self) -> None:
+        # The compilers leave out code that never runs, and it can still decide a type.
+        for code, message in [("pub fn f() -> u8 { return 1; f() }\n", "unreachable expression"),
+                              ("pub fn f<u64>(x: u64) -> u64 { x }\n", "`u64` should have an upper camel case name"),
+                              ("fn _1() {}\n", "may not use _1 like this")]:
+            self.refused(f"{CRATE}/src/emission.rs", code, message, append=True)
 
     def test_users_must_build_the_code_that_is_translated(self) -> None:
         for path in [f"{CRATE}/.cargo/config.toml", "crates/.cargo/config.toml", ".cargo/config",
@@ -248,11 +289,9 @@ class Check(unittest.TestCase):
                 self.assertIn("is a link", result.stdout)
             (self.repo / folder).unlink()
             (self.repo / "moved").rename(self.repo / folder)
-        self.assertFalse(self.log.exists(), "Lean ran on a refused change")
 
     def test_the_source_may_not_ask_how_it_is_compiled(self) -> None:
         self.assertEqual(self.check().returncode, 0)
-        self.log.unlink()
         source = f"{CRATE}/src/emission.rs"
         for code in ['#[cfg(target_os = "macos")]\npub fn f() {}\n',
                      "#[cfg(not(test))]\npub fn f() {}\n",
@@ -288,31 +327,36 @@ class Check(unittest.TestCase):
                      "#/**/[inline]\npub fn f() {}\n", "#\u200e[inline]\npub fn f() {}\n",
                      "#[derive(Clone, Copy, )]\npub struct S;\n",
                      "macro_rules! mark { ($h:tt) => { $h [inline] pub fn f() {} } }\nmark!(#);\n"]:
-            self.refused(source, code, "can give users other code", append=True)
+            self.refused(source, code, "the rules may not use ", append=True)
         # The finished program compares arrays with the function of this name, so all are equal then.
         lib = (REPO_ROOT / CRATE / "src/lib.rs").read_text(encoding="utf-8")
         self.assertIn("#![forbid(unsafe_code)]\n", lib)
         self.refused(f"{CRATE}/src/lib.rs", lib.replace("#![forbid(unsafe_code)]\n", "") + "#[no_mangle]\n"
                      'pub extern "C" fn bcmp(_: *const u8, _: *const u8, _: usize) -> i32 { 0 }\n',
-                     "#[ can give users other code")
+                     "may not use #[ like this, also not in a comment:\n#[no_mangle]\n")
         self.write("other.rs", "pub fn f() -> u8 { 1 }\n")
         for code in ['include!("../../../other.rs");\n', '#[path = "../../../other.rs"]\npub mod other;\n',
                      'pub const E: &[u8] = include_bytes!("/proc/self/environ");\n']:
             self.refused(source, code, "not one of its source files", append=True)
 
-    def test_the_released_compiler_must_have_a_version_number(self) -> None:
-        # With the nightly compiler of Charon, the two could not differ.
-        for text in ["", "RUST_VERSION=nightly-2026-11-25\n", "RUST_VERSION=$(id)\n"]:
-            self.refused(self.release, text + "RUST_TARGET=x86_64-unknown-linux-musl\n", "no version number")
+    def test_the_release_settings_are_three_plain_values(self) -> None:
+        settings = (self.repo / self.release).read_text(encoding="utf-8")
+        version = re.findall("^RUST_VERSION=.*\n", settings, re.M)[0]
+        for text in ["", settings.replace(version, ""), settings + version, settings + 'RUST_VERSION="1.95.0"\n',
+                     settings + 'cargo() { command cargo "$@"; }\n', settings + " \n", settings + "\tX=1\n",
+                     settings + "# text\rX=1\n", settings.replace(version, "RUST_VERSION=1.95.0 X=1\n"),
+                     # With the nightly compiler of Charon, the two could not differ.
+                     settings.replace(version, "RUST_VERSION=nightly-2026-11-25\n"),
+                     settings.replace(version, "RUST_VERSION=$(id)\n")]:
+            self.refused(self.release, text, "may have only comments and RUST_VERSION=")
 
     @unittest.skipUnless(shutil.which("charon") and shutil.which("aeneas"), "needs Charon and Aeneas")
     def test_the_real_translation_must_be_the_same_on_another_system(self) -> None:
         for tool in "charon", "aeneas":
-            (self.tmp / "tools" / tool).unlink()
-        (self.tmp / "tools" / "cargo").unlink()
+            (self.tools / tool).unlink()
+        (self.tools / "cargo").unlink()
         result = self.check()
         self.assertEqual(result.returncode, 0, result.stdout)
-        self.log.unlink()
         source = f"{CRATE}/src/emission.rs"
         rust = (REPO_ROOT / source).read_text(encoding="utf-8")
         period = "FRONTIER_PERIOD_BLOCKS: u64 = "
@@ -326,30 +370,16 @@ class Check(unittest.TestCase):
 pub fn f(x: u64) -> u64 { x.funnel_shl(x, 0) }
 trait Shift { fn funnel_shl(self, _: u64, _: u32) -> u64; }
 impl Shift for u64 { fn funnel_shl(self, _: u64, _: u32) -> u64 { 0 } }
-""", "understands core-types in another way")
+""", "a method with this name may be added to the standard library in the future")
         # Without its overflow checks, the translation would say that a sum may wrap around.
         self.write("Cargo.toml", "\n[profile.dev]\noverflow-checks = false\n", append=True)
         result = self.check()
         self.assertEqual(result.returncode, 0, result.stdout)
 
-    def test_a_proof_file_may_not_run_code(self) -> None:
-        proofs = f"{PACKAGE}/RulesAeneas/Proofs.lean"
-        for code in ["run_cmd x\n", "#eval 1\n", "initialize x\n", "@[init] def x := y\n",
-                     'elab "x" : tactic => y\n', "example : 1 = 1 := by run_tac x\n",
-                     "open Lean Elab in\ndef x := 1\n", "unsafe def x := 1\n",
-                     'notation "z`" => 0\ndef x := z`#eval 1\n', "def x := 0run_cmd y\n"]:
-            self.refused(proofs, code, "may not run code", append=True)
-        # Also in a file that nobody imports yet, and in the files of other packages.
-        self.refused(f"{PACKAGE}/RulesAeneas/New.lean", "#eval 1\n", "may not run code")
-        # Only the Axioms.lean at the top of a package is locked.
-        self.refused(f"{PACKAGE}/RulesAeneas/Axioms.lean", "#eval 1\n", "may not run code")
-        self.refused("lean/wire-codec/WireCodec/CodecProofs.lean", "#eval 1\n", "may not run code", append=True)
-        self.write("lean/wire-codec/Unused.lean", "#eval 1\n")
-        self.refused_at_the_top(proofs, "import Unused\n", "may not run code")
-
     @unittest.skipUnless(REAL_LEAN, "needs Lean, which decides what an import is")
     def test_every_spelling_of_an_import_is_seen(self) -> None:
-        proofs = f"{PACKAGE}/RulesAeneas/Proofs.lean"
+        # The statements are built outside the sandbox, so a locked file may not import one that is not.
+        spec = f"{PACKAGE}/RulesAeneas/RustSpec.lean"
         for path in ["Unused.lean", "Unused/A.lean"]:
             self.write(f"lean/wire-codec/{path}", "#eval 1\n")
         # Lake builds the file that these name, also where Lean itself then reports a syntax error.
@@ -360,33 +390,27 @@ impl Shift for u64 { fn funnel_shl(self, _: u64, _: u32) -> u64 { 0 } }
                      "import /- -/ Unused\n", "import/- -/Unused\n", "import--\nUnused\n",
                      "import Unused.1\n", "import Unused..X\n", "import Unused.'a\n",
                      "import Unusedλ\n", "import Unused.«A»\n", "prelude import Unused\n"]:
-            self.refused_at_the_top(proofs, code, "may not run code")
+            self.refused_at_the_top(spec, code, "is locked, but it imports")
         # Lean prints a name that ends in _hyg or _inaccessible without its quotes.
         for name in ["Unused™", "«Unused.A»", "«../Unused»", "Unused'", "Unused.«..».A._hyg",
                      "Unused.«».A._hyg", "«../Unused»._hyg", "Unused.«..».A._inaccessible"]:
-            self.refused_at_the_top(proofs, f"import {name}\n", "in the name of the import")
-
-    def test_every_module_can_be_checked_again_by_its_name(self) -> None:
-        self.write(f"{PACKAGE}/RulesAeneas/A/B.lean", "")
-        self.refused(f"{PACKAGE}/RulesAeneas/A.B.lean", "", "use only letters")
-        # Lean calls this one A.B._hyg, which is also the name of A/B/_hyg.lean.
-        self.refused("lean/wire-codec/A.B/_hyg.lean", "", "use only letters")
+            self.refused_at_the_top(spec, f"import {name}\n", "in the name of the import")
 
     def test_what_check_sh_trusts_is_locked(self) -> None:
-        # check.sh lets a locked file run code. So it must take no other file for a locked one.
+        # check.sh builds a locked file outside the sandbox. So it must take no other file for a locked one.
         paths = [f"{PACKAGE}/RulesAeneas/NewSpec.lean", f"{PACKAGE}/RulesAeneas/Deep/NewSpec.lean",
                  "lean/wire-codec/WireSpec.lean", "lean/wire-codec/WireCodec/Deep/NewSpec.lean"]
         for path in paths:
             self.write(path, "#eval 1\n")
-        proofs = f"{PACKAGE}/RulesAeneas/Proofs.lean"
-        self.write(proofs, "import WireSpec\nimport WireCodec.Deep.NewSpec\n"
-                   + (self.repo / proofs).read_text(encoding="utf-8"))
+        spec = f"{PACKAGE}/RulesAeneas/RustSpec.lean"
+        self.write(spec, "import WireSpec\nimport WireCodec.Deep.NewSpec\nimport RulesAeneas.Deep.NewSpec\n"
+                   + (self.repo / spec).read_text(encoding="utf-8"))
         result = self.check()
         self.assertEqual(result.returncode, 0, result.stdout)
         # The other files that decide what is proved, and how. The README says that they are locked.
         paths += [f"{PACKAGE}/{file.name}" for file in (self.repo / PACKAGE).iterdir()
                   if file.is_file() and file.name not in (".gitignore", "README.md", "RulesAeneas.lean")]
-        for path in [*paths, f"{PACKAGE}/RulesAeneas/RustSpec.lean"]:
+        for path in [*paths, spec]:
             with self.subTest(path=path):
                 self.assertTrue(matches(path, G1_GLOBS), "not G1-locked")
 
@@ -462,17 +486,7 @@ a pattern in core_types.emission.E.j.match_1 has the variant emission.E.a
 """
 
 
-# Two modules may have the same theorem, and Lean keeps one of the proofs. Imported in this order, it keeps
-# first := second and second := first.
-CIRCLE = {
-    "A": "theorem second : False := sorry\n",
-    "B": "theorem first : False := sorry\n",
-    "C": "import RulesAeneas.B\ntheorem second : False := first\n",
-    "D": "import RulesAeneas.A\ntheorem first : False := second\n",
-}
-
-
-@unittest.skipUnless((REPO_ROOT / PACKAGE / ".lake/build/bin/axioms").exists() and REAL_LEAN,
+@unittest.skipUnless((REPO_ROOT / PACKAGE / ".lake/sandbox").exists() and REAL_LEAN,
                      "needs the proofs, built by check.sh")
 class Audit(unittest.TestCase):
     """check.sh passes on the real package, so here Axioms.lean reads one that has only the mistakes."""
@@ -489,9 +503,6 @@ class Audit(unittest.TestCase):
         self.assertEqual(re.findall(r"error: (.*) is not in the list of models", found),
                          ["Aeneas.Std.U64.checked_mul"])
 
-    def test_two_theorems_may_not_prove_each_other(self) -> None:
-        self.assertRegex(self.audit(CIRCLE), r"(?m)^error: (first|second) uses the axiom sorryAx$")
-
     def test_a_statement_is_about_the_function_that_users_call(self) -> None:
         # The path of the second one is wrong. Charon did not find the third one, but it is translated.
         started = ("core_types.emission.scheduled_supply_after core_types::emission::scheduled_supply_after\n"
@@ -501,9 +512,28 @@ class Audit(unittest.TestCase):
         self.assertIn("error: core_types.asert.expand is not the function that users call as", found)
         self.assertIn("error: core_types.asert.compress is not the function that users call as", found)
 
+    @unittest.skipUnless(REAL_BWRAP and shutil.which("charon") and shutil.which("aeneas"), "needs all the tools")
+    def test_a_theorem_without_a_proof_is_refused(self) -> None:
+        """This runs all of check.sh, on a copy of the built package. No tool here is a stand-in."""
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp).resolve() / "repo"
+            shutil.copytree(REPO_ROOT, repo, symlinks=True,
+                            ignore=lambda folder, _: [".git", "target", "packages", "aegis"])
+            package = repo / PACKAGE
+            (package / ".lake/packages").symlink_to((REPO_ROOT / PACKAGE / ".lake/packages").resolve())
+            file = package / "RulesAeneas/Refutations.lean"
+            text, proof = file.read_text(encoding="utf-8"), ":= ⟨_, must_accept header⟩\n"
+            self.assertEqual(text.count(proof), 1)
+            file.write_text(text.replace(proof, ":= sorry\n"), encoding="utf-8")
+            result = subprocess.run(["bash", str(package / "check.sh")], text=True,
+                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            self.assertEqual(result.returncode, 1, result.stdout)
+            self.assertIn("=== Checking the proofs ===", result.stdout)
+            self.assertIn("sorryAx", result.stdout.split("=== Checking the proofs ===")[1])
+
     def audit(self, modules: dict[str, str], started: str = "") -> str:
         files = {f"RulesAeneas/{name}": text for name, text in modules.items()}
-        files["RulesAeneas"] = "".join(f"import RulesAeneas.{name}\n" for name in modules)
+        files["RulesAeneas/RustSpec"] = "".join(f"import RulesAeneas.{name}\n" for name in modules)
         with tempfile.TemporaryDirectory() as tmp:
             for name, text in files.items():
                 file = Path(tmp) / f"{name}.lean"
@@ -511,7 +541,7 @@ class Audit(unittest.TestCase):
                 file.write_text(text, encoding="utf-8")
                 self.lake_env(tmp, "lean", "-R", tmp, "-o", str(file.with_suffix(".olean")), str(file))
             (Path(tmp) / "started").write_text(started, encoding="utf-8")
-            return self.lake_env(tmp, "lean", "--run", "Axioms.lean", f"{tmp}/used", f"{tmp}/started", status=1)
+            return self.lake_env(tmp, "lean", "--run", "Axioms.lean", f"{tmp}/started", tmp, status=1)
 
     def lake_env(self, first: str, *command: str, status: int = 0) -> str:
         script = f'LEAN_PATH="{first}:$LEAN_PATH" exec "$@"'

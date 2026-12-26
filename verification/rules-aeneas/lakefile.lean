@@ -13,8 +13,3 @@ require «wire-codec» from "../../lean/wire-codec"
 
 @[default_target]
 lean_lib RulesAeneas
-
-@[default_target]
-lean_exe axioms where
-  root := `Axioms
-  supportInterpreter := true
