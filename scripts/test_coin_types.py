@@ -143,18 +143,24 @@ class Figures(unittest.TestCase):
             parent_time = time + published
 
     def test_whole_swap_after_a_fall_in_hashrate(self):
-        """The funding is buried at a lower hashrate, the secret is shown, and the
-        attack on the claim starts from the difficulty of that moment."""
-        for speed in (1, 0.85, 0.7, 0.55, 0.4):
+        """Hashrate falls while the funding is being buried, at least a day before the
+        secret is shown. The attack on the claim starts from the state of that moment."""
+        self.assertEqual(ct.refund_limit(0.4, 1), 14_300)
+        self.assertEqual(ct.refund_limit(0.39, 1), float("inf"))  # do not show it
+        for speed, normal in itertools.product((1, 0.85, 0.7, 0.55, 0.4), (0, 2_160, 3_600)):
             height, seconds, work = 10_000, 1_200_000.0, 0.0
+            mined = []
             while work < 4_320:
-                target = self.asert(height, int(seconds))
-                work += self.ANCHOR / target
-                seconds += 120 * self.ANCHOR / target / speed
+                block = self.ANCHOR / self.asert(height, int(seconds))
+                seconds += 120 * block / (speed if work >= normal else 1)
+                work += block
                 height += 1
+                mined.append((seconds, block))
             left = ct.SWAP_BLOCKS - (height - 10_000)
             difficulty = self.ANCHOR / self.asert(height, int(seconds))
-            limit = ct.refund_limit(difficulty)
+            last_day = sum(block for time, block in mined if time > seconds - 86_400) / 720
+            self.assertAlmostEqual(last_day, speed, delta=0.01)
+            limit = ct.refund_limit(difficulty, speed)
             # The public chain keeps this hashrate, or returns to the usual one.
             slow, usual = (
                 self.branch(4_320, int(120 * 4_320 / after), height, int(seconds))
@@ -164,7 +170,11 @@ class Figures(unittest.TestCase):
             self.assertLessEqual(slow, limit)
             if speed >= 0.7:
                 self.assertGreaterEqual(left, limit)
-            if speed == 0.4:
+            if (speed, normal) == (0.4, 3_600):
+                # Difficulty alone would allow it, and the branch would win.
+                self.assertLess(ct.refund_limit(difficulty, 1), left)
+                self.assertGreater(slow, left)
+            if (speed, normal) == (0.4, 0):
                 # 6,000 blocks are left, but a branch can be longer: do not show it.
                 self.assertGreater(left, 6_000)
                 self.assertGreater(usual, left)

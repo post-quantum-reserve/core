@@ -345,7 +345,7 @@ def spendables_with_open_inputs() -> int:
 ATTACK_WORK = 4_320  # RFC §6.2: 3 times the usual hashrate for two days, in normal blocks
 FUNDING_DEPTH = ATTACK_WORK  # rule 3: work on top of the funding
 REFUND_BLOCKS = 6_000  # rule 4: blocks left when the secret is first shown, at usual difficulty
-SLOW = 0.4  # no side may lose a coin if hashrate falls to this share of normal
+SLOW = 0.4  # lowest row of rule 4, and the hashrate that the other chain's lock allows for
 SLOW_SWAP = 0.7  # a swap can still finish if hashrate falls to this share of normal
 SWAP_BLOCKS = 15_000  # rule 4: from the funding to `refund_height`
 
@@ -363,11 +363,12 @@ def private_blocks(work: float, difficulty: float = 1, hashrate: float = 1) -> i
     return round(1440 * math.log2(1 + math.log(2) * w * 2 ** (w / hashrate) / difficulty))
 
 
-def refund_limit(difficulty: float) -> float:
-    """Rule 4: blocks that must be left when the secret is first shown at this share
-    of the usual difficulty. It takes the next lower of the rows 100 %, 90 %, ... 40 %,
-    because difficulty follows a fall in hashrate late. Below 40 % the answer is never."""
-    share = math.floor(min(difficulty, 1) * 10 + 1e-9) / 10
+def refund_limit(difficulty: float, hashrate: float) -> float:
+    """Rule 4: blocks that must be left when the secret is first shown at these shares
+    of the usual difficulty and, over the last day, the usual hashrate. The lower one
+    counts, because difficulty needs days to follow a fall in hashrate. It is rounded
+    down to one of the rows 100 %, 90 %, ... 40 %. Below 40 % the answer is never."""
+    share = math.floor(min(difficulty, hashrate, 1) * 10 + 1e-9) / 10
     if share < SLOW:
         return math.inf
     return math.ceil(private_blocks(ATTACK_WORK, share, share) / 100) * 100
@@ -457,6 +458,7 @@ def quotes() -> list[str]:
     swap_params = len(EX_SWAP.params())
     checks = max_signatures_per_block()
     slow_days = days_for_work(FUNDING_DEPTH, SLOW)
+    late = 2 ** (blocks_in_days(2, 0.45) / 1440 - 1)  # difficulty two days after a fall to 45 %
     settled_blocks = -(-FUNDING_DEPTH // SLOW_SWAP)  # each holds SLOW_SWAP of the usual work
     return [
         f"| `key_count` = `n` | 1 | `1..={MAX_KEYS}` |",
@@ -490,9 +492,12 @@ def quotes() -> list[str]:
         f"At least **{n(REFUND_BLOCKS)} blocks** are left before `refund_height`",
         *(
             f"| {share} % | {n(private_blocks(ATTACK_WORK, share / 100, share / 100))} "
-            f"| {n(refund_limit(share / 100))} |"
+            f"| {n(refund_limit(share / 100, share / 100))} |"
             for share in (100, 90, 80, 70, 60, 50, 40)
         ),
+        f"Two days after a fall to 45 %, difficulty is still at about {late * 100:.0f} %. That row "
+        f"asks for {n(refund_limit(late, 1))} blocks, but a branch can reach about "
+        f"{round(private_blocks(ATTACK_WORK, late, 0.45), -2):,}",
         f"falls to {SLOW * 100:.0f} % just after the secret is shown, "
         f"such a branch can reach about "
         f"{round(private_blocks(ATTACK_WORK, 1, SLOW), -2):,} blocks",
@@ -508,8 +513,8 @@ def quotes() -> list[str]:
         f"At {SLOW_SWAP * 100:.0f} % of the usual hashrate and difficulty, "
         f"burying the funding takes "
         f"{n(int(settled_blocks))} blocks",
-        f"With the {n(refund_limit(SLOW_SWAP))} blocks of rule 4 that makes "
-        f"{n(int(settled_blocks) + refund_limit(SLOW_SWAP))}, rounded up to {n(SWAP_BLOCKS)}",
+        f"With the {n(refund_limit(SLOW_SWAP, SLOW_SWAP))} blocks of rule 4 that makes "
+        f"{n(int(settled_blocks) + refund_limit(SLOW_SWAP, SLOW_SWAP))}, rounded up to {n(SWAP_BLOCKS)}",
         f"At the normal rate, {n(SWAP_BLOCKS)} blocks take about "
         f"{days_for_blocks(SWAP_BLOCKS, 1):.0f} days. At {SLOW * 100:.0f} % they take "
         f"about {days_for_blocks(SWAP_BLOCKS, SLOW):.1f} days",

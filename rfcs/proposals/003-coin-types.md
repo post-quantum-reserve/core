@@ -258,7 +258,7 @@ The digests are computed. The keys are filler bytes, not real public keys.
 1. **Use a new secret and new keys for every swap.**
 2. **Check the secret's length on the Bitcoin side** with `OP_SIZE 32 OP_EQUALVERIFY`. Otherwise a 33-byte secret could claim the bitcoins while our side rejects it, and one party could take both.
 3. **Wait until the funding is buried.** Whoever funds second first waits until the other funding is buried. Whoever made the secret waits until the second funding is buried before showing it. On our chain, "buried" means under the work of at least **4,320 normal blocks**, about six days. A normal block is one at the difficulty that fits the usual hashrate. A wallet may accept less only if it names the weaker assumption, such as "nobody will rent more hashrate than the network has for one hour to take this amount".
-4. **Require a long refund time.** At least **6,000 blocks** are left before `refund_height` when the secret is first shown. If difficulty is below its usual level at that moment, more are needed, as the table below shows. If too few are left, do not show it. At least **15,000 blocks** lie between the funding and `refund_height`, so that both waits still fit when hashrate falls to 70 %. The lock on the other chain ends only when a refund at `refund_height` is buried as in rule 3.
+4. **Require a long refund time.** At least **6,000 blocks** are left before `refund_height` when the secret is first shown. If difficulty at that moment or the hashrate of the last day is below its usual level, more are needed, as the table below shows. If too few are left, do not show it. At least **15,000 blocks** lie between the funding and `refund_height`, so that both waits still fit when hashrate falls to 70 %. The lock on the other chain ends only when a refund at `refund_height` is buried as in rule 3.
 5. **Claim as soon as rules 3 and 4 allow it,** and treat `refund_height` as a hard stop.
 6. **A joint signature counts as used once you hand it over.** Nothing on the chain shows that the other side holds it.
    - Give up the claim only if you made the secret, nobody else knows it and you will never show it, or after your own coin on the other chain is back and buried.
@@ -283,9 +283,9 @@ The digests are computed. The keys are filler bytes, not real public keys.
 
 The limit is rounded up to 6,000. At the normal rate that takes a little over eight days.
 
-*When difficulty has fallen.* The same work then gives more blocks, and the slower public chain takes longer to catch up. A wallet looks up the difficulty at the moment it shows the secret, and takes the next lower row, because difficulty follows a fall in hashrate late. Below 40 % it does not show the secret:
+*When difficulty has fallen.* The same work then gives more blocks, and the slower public chain takes longer to catch up. When a wallet is about to show the secret, it looks up the difficulty and measures the hashrate of the last day: the work of the blocks mined in that day, divided by 720 normal blocks. It takes the lower share and rounds it down to a row. Below 40 % it does not show the secret:
 
-| Difficulty, share of the usual | Most blocks on the branch | Blocks that must be left |
+| Difficulty or hashrate, share of the usual | Most blocks on the branch | Blocks that must be left |
 | --- | --- | --- |
 | 100 % | 5,962 | 6,000 |
 | 90 % | 6,627 | 6,700 |
@@ -295,7 +295,9 @@ The limit is rounded up to 6,000. At the normal rate that takes a little over ei
 | 50 % | 11,609 | 11,700 |
 | 40 % | 14,227 | 14,300 |
 
-`[estimate]`: one historical case and a smooth model of difficulty do not bound what an attacker could do. The table also assumes that hashrate stays at the level that difficulty fits. If it falls afterwards, a held branch wins for longer. If it falls to 40 % just after the secret is shown, such a branch can reach about 12,300 blocks. The side with the refund can cause part of such a fall by switching off their own miners. An attacker with 10 times the hashrate, or one who lasts longer than two days, defeats both limits.
+Difficulty alone is not enough, because it needs days to follow a fall in hashrate. Two days after a fall to 45 %, difficulty is still at about 73 %. That row asks for 8,500 blocks, but a branch can reach about 11,800.
+
+`[estimate]`: one historical case and a smooth model of difficulty do not bound what an attacker could do. The table also assumes that hashrate has not just fallen below the chosen row, and does not do so afterwards. If it does, a held branch wins for longer. If it falls to 40 % just after the secret is shown, such a branch can reach about 12,300 blocks. The side with the refund can cause part of such a fall by switching off their own miners. An attacker with 10 times the hashrate, or one who lasts longer than two days, defeats both limits.
 
 **Where 15,000 comes from.** Rule 3 counts work and rule 4 counts blocks, so the two numbers cannot simply be added. At 70 % of the usual hashrate and difficulty, burying the funding takes 6,172 blocks. With the 8,500 blocks of rule 4 that makes 14,672, rounded up to 15,000. If hashrate falls further, the swap stops: too few blocks are left, and rule 4 forbids showing the secret. Both sides then take their coins back. A longer lock would let a swap finish at a lower hashrate, but it would also hold the coins for longer when a swap fails.
 
@@ -423,11 +425,11 @@ This RFC makes none of these changes. They come in one re-lock. The whole-block 
 ## 10. Verification Artifacts
 
 - [`scripts/coin_types.py`](../../scripts/coin_types.py) is a small reference model of the layouts and conditions, with signature checks left abstract. It computes the digests, the sizes and weights, and the limits of §6.2.
-- [`scripts/test_coin_types.py`](../../scripts/test_coin_types.py) runs in CI. It requires the table rows and sentences that hold those values to be in this text word for word. It builds the three address digests from bytes written out by hand, tests the reject cases that need no real signature, and tries every 1- and 2-branch policy over three keys. It also runs the attack of §6.2 rule 4 block by block with the exact difficulty rule, for eight publication times, the length of a swap at four hashrates, and that attack after a funding buried at five hashrates. Signatures in the wrong order, or moved to another branch or coin, need real signatures, so the model cannot reject them. Other numbers here, such as the branch counts in §4.2 and §5, are not checked by CI.
+- [`scripts/test_coin_types.py`](../../scripts/test_coin_types.py) runs in CI. It requires the table rows and sentences that hold those values to be in this text word for word. It builds the three address digests from bytes written out by hand, tests the reject cases that need no real signature, and tries every 1- and 2-branch policy over three keys. It also runs the attack of §6.2 rule 4 block by block with the exact difficulty rule, for eight publication times, the length of a swap at four hashrates, and that attack after hashrate fell to five levels at three moments before the secret is shown. Signatures in the wrong order, or moved to another branch or coin, need real signatures, so the model cannot reject them. Other numbers here, such as the branch counts in §4.2 and §5, are not checked by CI.
 - [`scripts/coin_swap_search.py`](../../scripts/coin_swap_search.py) is the search behind §6.2 rule 6. The same tests run it.
 
 **These are tests, not proofs.** The draft Lean model mentioned in §5 covered an earlier form that listed exact groups of signers and had no joint path. It does not cover this version. There is no Rust code yet.
 
 ## 11. Open Question
 
-**The three swap limits** of 4,320 blocks of work on the funding, 6,000 blocks before the refund and 15,000 blocks in all (§6.2). When difficulty is low, the second one rises. They are advice, so they can be changed at any time, also after launch.
+**The three swap limits** of 4,320 blocks of work on the funding, 6,000 blocks before the refund and 15,000 blocks in all (§6.2). When difficulty or hashrate is low, the second one rises. They are advice, so they can be changed at any time, also after launch.
