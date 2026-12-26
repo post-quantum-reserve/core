@@ -46,7 +46,7 @@ The ten-year founding period is a design choice under test ([#126](https://githu
 
 - **Is there a tail emission?** No. Issuance shrinks toward zero and, through rounding to whole atoms, eventually reaches it. Total supply always stays below 21 million.
 - **Why not copy Bitcoin's halvings?** A sudden 50% (or 75%) drop in miner income is a predictable shock. A smooth curve avoids it, and it keeps more coins for later generations.
-- **Does anyone control the schedule?** No. It is a fixed function of block height, checked by every node. The Testnet v0 schedule is specified and proved in Lean 4 (`lean/monetary-invariants`), and the Rust code is tested against it. No node enforces it yet ([`ARCHITECTURE.md`](../ARCHITECTURE.md) §4.2).
+- **Does anyone control the schedule?** No. It is a fixed function of block height, checked by every node. The Testnet v0 schedule is specified and proved in Lean 4 (`lean/monetary-invariants`), and the Rust code is tested against it. No node is ready for real use yet. The test node `pqr-node` enforces the schedule, but its rules are not admitted to consensus ([`ARCHITECTURE.md`](../ARCHITECTURE.md) §4.2).
 
 ---
 
