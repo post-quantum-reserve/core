@@ -3,13 +3,14 @@ caller's machine may not bring into the APK (#651)."""
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 # Each stand-in writes down where it ran and which homes it was given.
-RECORD = 'echo "$(basename "$0")|$PWD|$RUSTUP_HOME|$CARGO_HOME|$GRADLE_USER_HOME|${RUSTUP_TOOLCHAIN-}|${ORG_GRADLE_PROJECT_x-}${RUSTUP_DIST_SERVER-}${GRADLE_OPTS-}${JAVA_TOOL_OPTIONS-}${LIBRARY_PATH-}|$AEGIS_GRADLE_CACHE|$ANDROID_USER_HOME|$*" >> "$LOG"\n'
+RECORD = 'echo "$(basename "$0")|$PWD|$RUSTUP_HOME|$CARGO_HOME|$GRADLE_USER_HOME|${RUSTUP_TOOLCHAIN-}|${ORG_GRADLE_PROJECT_x-}${RUSTUP_DIST_SERVER-}${GRADLE_OPTS-}${JAVA_TOOL_OPTIONS-}${LIBRARY_PATH-}${CCC_OVERRIDE_OPTIONS-}${CC_aarch64_linux_android-}|$AEGIS_GRADLE_CACHE|$ANDROID_USER_HOME|$*" >> "$LOG"\n'
 CARGO = """[ "$2" = build ] || exit 1
 [ -z "$(ls "$CARGO_HOME")" ] || [ -e "$CARGO_HOME/mine" ] || exit 9
 touch "$CARGO_HOME/mine"
@@ -38,7 +39,7 @@ class ReleaseBuild(unittest.TestCase):
         (self.root / "scripts").mkdir()
         (self.root / "scripts/check_gradle_licences.py").write_text("")
         for name, body in (("rustup", RECORD), ("cargo", RECORD + CARGO), ("rustc", "echo /sysroot\n"),
-                           ("java", f'echo \'openjdk version "{pins["JDK_MAJOR"]}.0.1"\' >&2\n')):
+                           ("java", f'[ -z "${{JAVA_TOOL_OPTIONS-}}${{JDK_JAVA_OPTIONS-}}${{_JAVA_OPTIONS-}}" ]\necho \'openjdk version "{pins["JDK_MAJOR"]}.0.1"\' >&2\n')):
             self.tool(self.top / "bin" / name, body)
         sdk = self.top / "sdk"
         for f, text in ((f"ndk/{pins['NDK_VERSION']}", f"Pkg.Revision = {pins['NDK_VERSION']}\n"), ("platforms/android-35", "Pkg.Revision=2\n")):
@@ -50,7 +51,7 @@ class ReleaseBuild(unittest.TestCase):
             (self.home / f).write_text("altered")
         self.env = {"PATH": f"{self.top / 'bin'}:{os.environ['PATH']}", "HOME": str(self.home), "LOG": str(self.top / "log"), "ANDROID_HOME": str(sdk),
                     "CARGO_HOME": str(self.home / ".cargo"), "GRADLE_USER_HOME": str(self.home / ".gradle"), "RUSTUP_HOME": str(self.home / ".rustup"),
-                    "RUSTUP_TOOLCHAIN": "nightly", "RUSTUP_DIST_SERVER": "https://example.com", "GRADLE_OPTS": "-Dx=y", "JAVA_TOOL_OPTIONS": "-Dx=y", "LIBRARY_PATH": "/x",
+                    "RUSTUP_TOOLCHAIN": "nightly", "RUSTUP_DIST_SERVER": "https://example.com", "GRADLE_OPTS": "-Dx=y", "JAVA_TOOL_OPTIONS": "-Dx=y", "LIBRARY_PATH": "/x", "CCC_OVERRIDE_OPTIONS": "+x", "CC_aarch64_linux_android": "/x",
                     "AEGIS_GRADLE_CACHE": "/x", "ANDROID_USER_HOME": "/x", "ORG_GRADLE_PROJECT_x": "1"}
 
     def tool(self, path, body):
@@ -99,6 +100,37 @@ class ReleaseBuild(unittest.TestCase):
         r = self.build()
         self.assertEqual((r.returncode, (self.top / "log").exists()), (1, False))
         self.assertIn(str(f), r.stderr)
+
+    def test_the_gate_loads_no_python_file_in_place_of_pythons_own(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            scripts = Path(tmp) / "scripts"
+            scripts.mkdir()
+            for name in ("aegis_release_gate.py", "aegis_apk_surface.py"):
+                shutil.copy(ROOT / "scripts" / name, scripts)
+            for name in ("subprocess", "tempfile", "struct"):
+                (scripts / f"{name}.py").write_text("raise SystemExit('planted')")
+            r = subprocess.run([sys.executable, "-I", scripts / "aegis_release_gate.py", "--help"], capture_output=True, text=True)
+            self.assertNotIn("planted", r.stderr + r.stdout)
+
+    def test_gradle_stops_at_a_script_that_nobody_reviewed(self):
+        here = self.root / "aegis/android"
+        shutil.copy(ROOT / "aegis/android/gradle.sh", here)
+        self.tool(self.top / "bin/curl", "echo downloading >&2\nexit 7\n")
+        def run():
+            return subprocess.run([here / "gradle.sh", "help"], env={"PATH": self.env["PATH"], "HOME": str(self.home)}, capture_output=True, text=True).stderr
+        (here / ".gradle").mkdir()  # Gradle's own folder, and what a build leaves behind
+        (here / "app/build").mkdir(parents=True)
+        (here / "app/build/x.gradle").write_text("")
+        (here / "settings.gradle.kts").write_text("")
+        self.assertIn("downloading", run())
+        for name in ("settings.gradle", "build.gradle", "app/build.gradle", "settings.gradle.dcl", "gradle/gradle-daemon-jvm.properties", "buildSrc"):
+            f = here / name
+            f.parent.mkdir(exist_ok=True)
+            f.mkdir() if name == "buildSrc" else f.write_text("")
+            err = run()
+            self.assertIn(name, err)
+            self.assertNotIn("downloading", err)
+            f.rmdir() if name == "buildSrc" else f.unlink()
 
 
 if __name__ == "__main__":

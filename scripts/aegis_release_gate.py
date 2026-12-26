@@ -32,7 +32,7 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "scripts"))  # python3 -I leaves it out
+sys.path.append(str(ROOT / "scripts"))  # python3 -I leaves it out; last, so that no file there replaces one of Python's
 import aegis_apk_surface  # noqa: E402
 
 ACCEPTED = ROOT / "aegis" / "android" / "accepted-findings.json"
@@ -140,14 +140,17 @@ def mobsf(scan: dict, sha256: str, libraries: set[str], classes: set[str]) -> di
     if not logs or (bad := [x["status"] for x in logs if x["exception"]]):
         raise Bad(f"MobSF did not finish: {', '.join(bad) if logs else 'it kept no log'}")
     # All stay empty when the decompiler reads nothing. The app opens its one connection in Kotlin.
-    if not scan["code_analysis"].get("summary") or not scan.get("android_api", {}).get("api_tcp"):
-        raise Bad("MobSF did not read the app's code")
+    tcp = scan.get("android_api", {}).get("api_tcp", {}).get("files", {})
+    if not scan["code_analysis"].get("summary") or not any(f.lstrip("/").startswith("org/continuon/aegis/") for f in tcp):
+        raise Bad(f"MobSF did not read the app's code: it found connections only in {sorted(tcp)}")
     # A decompiler that crashed leaves no entry in the log, only fewer files (mobsf.sh lists them).
     # `classes` comes from the APK's own bytecode, not from MobSF, so a class that was never reached is missed here.
     if not classes or (missed := sorted(classes - set(scan["java_files"]))):
         raise Bad(f"MobSF did not decompile {', '.join(missed) if classes else 'the app: it has no classes'}")
     for rule, f in scan["code_analysis"]["findings"].items():
         if f["metadata"]["severity"] in serious:
+            if not f["files"]:
+                out[f"code {rule} (no file)"] = f["metadata"]["description"]
             for file, at in f["files"].items():
                 out[f"code {rule} {file} x{len(at.split(','))}"] = f"{f['metadata']['description']} (line {at})"
     if not libraries or libraries != {lib["name"] for lib in scan["binary_analysis"]}:
@@ -184,9 +187,11 @@ def own_crates(top: str = "crates/aegis-jni") -> set[str]:
         manifest = tomllib.loads((folder / "Cargo.toml").read_text())
         # Anywhere else, in_app could take the code for a test or for another crate's.
         library, script = manifest.get("lib", {}).get("path", "src/lib.rs"), manifest.get("package", {}).get("build", "build.rs")
-        if not re.fullmatch(r"src/(?!.*\.\.).+", library) or script not in ("build.rs", True, False):
+        if not re.fullmatch(r"src/(?!.*\.\.).+\.rs", library) or script not in ("build.rs", True, False):
             raise Bad(f"{name} keeps its code outside src/ and build.rs, where this may not see it")
         for part in (manifest, *manifest.get("target", {}).values()):
+            if "build_dependencies" in part:
+                raise Bad(f"{name} writes build-dependencies with an underscore, which cargo reads and this does not")
             for entry in (*part.get("dependencies", {}).values(), *part.get("build-dependencies", {}).values()):
                 if isinstance(entry, dict) and entry.get("workspace"):
                     raise Bad(f"{name} takes a dependency from the workspace table, which this does not read")
@@ -207,11 +212,13 @@ def in_app(uri: str) -> bool:
 
 
 def app_sources() -> set[str]:
-    out = {p.relative_to(ROOT).as_posix() for top in ("aegis/android/app/src", *own_crates()) for p in (ROOT / top).rglob("*")
-           if p.suffix in (".kt", ".java", ".rs")}
+    files = [p for top in ("aegis/android/app/src", *own_crates()) for p in (ROOT / top).rglob("*")]
+    if links := [p.relative_to(ROOT).as_posix() for p in files if p.is_symlink()]:
+        raise Bad(f"{links[0]} is a link, and what is behind it would not be counted as the app's")
+    out = {p.relative_to(ROOT).as_posix() for p in files if p.suffix in (".kt", ".java", ".rs")}
     out = {u for u in out if in_app(u)}
     for u in sorted(out):
-        if u.endswith(".rs") and re.search(r"#!?\[[^\]]*\bpath\s*=|\binclude!", (ROOT / u).read_text()):
+        if u.endswith(".rs") and re.search(r'\binclude\b|\bpath\s*=\s*r?#*"', (ROOT / u).read_text()):
             raise Bad(f"{u} takes code from a file by its path, which may be one that is not counted as the app's")
     return out
 

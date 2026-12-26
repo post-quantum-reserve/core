@@ -278,7 +278,7 @@ class Scanners(unittest.TestCase):
 
     def scan(self):
         return {"sha256": "aa", "manifest_analysis": {"manifest_findings": []}, "certificate_analysis": {"certificate_findings": []},
-                "network_security": {"network_findings": []}, "code_analysis": {"findings": {}, "summary": {"high": 0, "info": 1}}, "android_api": {"api_tcp": {"files": {}, "metadata": {}}},
+                "network_security": {"network_findings": []}, "code_analysis": {"findings": {}, "summary": {"high": 0, "info": 1}}, "android_api": {"api_tcp": {"files": {"org/continuon/aegis/A.java": "5"}, "metadata": {}}},
                 "logs": [{"status": "Decompiling APK to Java with JADX", "exception": None}], "java_files": ["kotlin.K", "org.continuon.aegis.A"],
                 "binary_analysis": [{"name": f"lib/{a}/l.so", "nx": {"severity": "info", "description": "d"}} for a in "xy"],
                 "trackers": {"trackers": []}, "domains": {}, "firebase_urls": [],
@@ -302,6 +302,9 @@ class Scanners(unittest.TestCase):
                 gate.mobsf(self.scan() | {"logs": logs}, "aa", libs)
         with self.assertRaises(gate.Bad):
             gate.mobsf(self.scan() | {"android_api": {"api_get_system_service": {}}}, "aa", libs)
+        for files in ({}, {"com/google/zxing/A.java": "5"}):
+            with self.assertRaises(gate.Bad):
+                gate.mobsf(self.scan() | {"android_api": {"api_tcp": {"files": files, "metadata": {}}}}, "aa", libs)
         # As MobSF reports it when its decompiler times out.
         for part in ("android_api", "code_analysis", "binary_analysis"):
             with self.assertRaises(gate.Bad):
@@ -311,6 +314,7 @@ class Scanners(unittest.TestCase):
             lambda s: s["certificate_analysis"]["certificate_findings"].append(["warning", "text", "title"]),
             lambda s: s["network_security"]["network_findings"].append({"severity": "high", "description": "d", "scope": ["*"]}),
             lambda s: s["code_analysis"]["findings"].update(r={"metadata": {"severity": "warning", "description": "d"}, "files": {"f": "1"}}),
+            lambda s: s["code_analysis"]["findings"].update(r={"metadata": {"severity": "high", "description": "d"}, "files": {}}),
             lambda s: s["binary_analysis"][0]["nx"].update(severity="high"),
             lambda s: s["trackers"]["trackers"].append({"name": "T"}),
             lambda s: s["domains"].update({"example.com": {}}),
@@ -382,12 +386,13 @@ class Scanners(unittest.TestCase):
                                ("b", '[target."cfg(unix)".dependencies]\nc = {path = "../c"}\n[build-dependencies]\nd = {path = "../d"}'),
                                ("c", '[lib]\npath = "src/c.rs"'), ("d", ""), ("no", ""), ("w", "[dependencies]\nx.workspace = true"),
                                ("o", f'[dependencies]\nx = {{path = "../../{root.name}-out"}}'), ("g", '[dependencies]\nx = {path = "../gone"}'),
-                               ("l", '[lib]\npath = "impl/lib.rs"'), ("m", '[lib]\npath = "src/../impl/lib.rs"'), ("s", '[package]\nbuild = "codegen.rs"')):
+                               ("l", '[lib]\npath = "impl/lib.rs"'), ("m", '[lib]\npath = "src/../impl/lib.rs"'), ("s", '[package]\nbuild = "codegen.rs"'),
+                               ("u", '[build_dependencies]\nb = {path = "../b"}'), ("i", '[lib]\npath = "src/implementation.in"')):
                 (root / name).mkdir()
                 (root / name / "Cargo.toml").write_text(text)
             with mock.patch.object(gate, "ROOT", root):
                 self.assertEqual(gate.own_crates("a"), {"a", "b", "c", "d"})
-                for bad in "wlmsog":
+                for bad in "wlmsogui":
                     with self.assertRaises(gate.Bad, msg=bad):
                         gate.own_crates(bad)
                 for table in ("patch.crates-io", "replace"):
@@ -427,10 +432,17 @@ class Scanners(unittest.TestCase):
                 f.parent.mkdir(parents=True)
                 f.write_text('mod path;\nconst X: &str = include_str!("x");\n')
                 self.assertEqual(gate.app_sources(), {"aegis/x/src/lib.rs"})
-                for line in ('#[path = "../tests/y.rs"]\nmod y;', '#[ path="y.rs" ]\nmod y;', '#[cfg_attr(unix, path = "y.rs")]\nmod y;', 'include!("../tests/y.rs");'):
+                for line in ('#[path = "../tests/y.rs"]\nmod y;', '#[ path="y.rs" ]\nmod y;', '#[cfg_attr(unix, path = "y.rs")]\nmod y;', 'include!("../tests/y.rs");',
+                             'include ! ("../tests/y.rs");', '# [path = "../tests/y.rs"] mod y;', 'use core::include as pull; pull!("../tests/y.rs");',
+                             '#[cfg_attr(not(feature = "]"), path = "../tests/y.rs")] mod y;'):
                     f.write_text(line)
                     with self.assertRaises(gate.Bad, msg=line):
                         gate.app_sources()
+                f.write_text("")
+                (Path(tmp) / "hidden").mkdir()
+                (f.parent / "sub").symlink_to(Path(tmp) / "hidden")
+                with self.assertRaisesRegex(gate.Bad, "is a link"):
+                    gate.app_sources()
 
     def test_osv_needs_both_databases(self):
         with tempfile.TemporaryDirectory() as tmp:

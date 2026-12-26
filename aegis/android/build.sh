@@ -52,20 +52,21 @@ release)
     echo "$here/local.properties can point Gradle at another Android SDK. Remove it." >&2
     exit 1
   fi
-  java="${JAVA_HOME:+$JAVA_HOME/bin/}java"
-  if ! "$java" -version 2>&1 | grep -q "version \"$JDK_MAJOR\\."; then
-    echo "The release build needs JDK $JDK_MAJOR." >&2
-    exit 1
-  fi
-  # Settings of the caller that would change the APK.
+  # Settings of the caller that would change the APK, or what the tools below say.
   for name in $(compgen -e); do
     case "$name" in
-    CARGO_BUILD_* | CARGO_PROFILE_* | CARGO_TARGET_* | CARGO_ENCODED_RUSTFLAGS | CARGO_INCREMENTAL | RUSTFLAGS | RUSTC* | RUSTUP_* | CFLAGS* | LDFLAGS* | LIBRARY_PATH | COMPILER_PATH | CPATH | C_INCLUDE_PATH | \
+    CARGO_BUILD_* | CARGO_PROFILE_* | CARGO_TARGET_* | CARGO_ENCODED_RUSTFLAGS | CARGO_INCREMENTAL | RUSTFLAGS | RUSTC* | RUSTUP_* | CFLAGS* | LDFLAGS* | CC | CC_* | CXX | CXX_* | AR | AR_* | CCC_OVERRIDE_OPTIONS | \
+      HOST_* | TARGET_* | SOURCE_DATE_EPOCH | CARGO_SOURCE_* | CARGO_REGISTR* | LD_PRELOAD | LD_AUDIT | LIBRARY_PATH | COMPILER_PATH | CPATH | C_INCLUDE_PATH | \
       ORG_GRADLE_PROJECT_* | GRADLE_OPTS | JAVA_OPTS | JAVA_TOOL_OPTIONS | _JAVA_OPTIONS | JDK_JAVA_OPTIONS | ANDROID_PREFS_ROOT)
       unset "$name"
       ;;
     esac
   done
+  java="${JAVA_HOME:+$JAVA_HOME/bin/}java"
+  if ! "$java" -version 2>&1 | grep -q "version \"$JDK_MAJOR\\."; then
+    echo "The release build needs JDK $JDK_MAJOR." >&2
+    exit 1
+  fi
   # New homes, because these tools check a hash when they download a file, not
   # when they use the unpacked copy: a crate edited in the caller's cargo home
   # would go into the APK without a message (#651).

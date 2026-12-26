@@ -17,6 +17,12 @@ sha256=bd71102213493060956ec229d946beee57158dbd89d0e62b91bca0fa2c5f3531
 
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
+# Gradle takes these files too, some in place of the .kts files that are reviewed.
+other=$(cd "$here" && find . -name build -prune -o \( \( -name '*.gradle' -o -name '*.gradle.dcl' -o -name gradle-daemon-jvm.properties \) ! -type d -o -name buildSrc \) -print)
+if [ -n "$other" ]; then
+  echo "gradle.sh: Gradle would read these files, which are not part of this build. Remove them:" $other >&2
+  exit 1
+fi
 python3 "$root/scripts/check_gradle_licences.py"
 
 cache="${AEGIS_GRADLE_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/aegis-gradle}"
