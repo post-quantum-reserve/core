@@ -29,6 +29,7 @@ object Phone {
         Keys.keys.clear(); Keys.certs.clear()
         Clock.skew = 0
         Clock.booted = Clock.real - 1000
+        lost = 0
         Aegis.uptime = { Clock.real - Clock.booted }
         start()
     }
@@ -53,9 +54,17 @@ object Phone {
 
     /** After a power cut the phone starts again, and with it the clock that counts from there. */
     fun restart(lost: Int = 0) {
-        if (Disk.powerCut || lost > 0) Clock.booted = Clock.real
+        if (Disk.powerCut || lost > 0) reboot()
         stop(); Disk.revive(lost); start()
     }
+
+    /** At most this much time is missing from the app's count: what was counted
+     * since its last save. Every wait may end that much later (promise 2). */
+    var lost = 0L
+        private set
+
+    /** The phone itself starts again, so [Clock.booted] does. The app's process must follow. */
+    fun reboot() { lost += Clock.real - Clock.booted; Clock.booted = Clock.real }
 }
 
 /** One thing that happens. The same [seed] in the same state does the same. */
@@ -92,8 +101,8 @@ class Machine(private val open: Set<Break>, private val log: (String) -> Unit = 
     private var ahead = false
     /**
      * The clock was set back while a server hid the newest blocks (#631). A date
-     * from then on may be wrong, and the promise is about the wait: whether a
-     * payment is shown too early ([handed]) or a rule is in force too early.
+     * from then on may be wrong, but no wait may end early by it: [handed] and
+     * [Model.early] go by the real time.
      */
     private var tricked = false
     /** What an honest server's blocks had paid at that sync. */
@@ -170,7 +179,7 @@ class Machine(private val open: Set<Break>, private val log: (String) -> Unit = 
     }
     /** Promise 2: no record is dated much before or after the owner asked for it, or its wait would be too short or never end. */
     private fun dates(v: JSONObject): String? {
-        fun off(what: String, at: Long, real: Long?) = if (real != null && at !in real - EARLY..real + EARLY) "$what is dated ${(at - real) / 360 / 10.0} h off" else null
+        fun off(what: String, at: Long, real: Long?, late: Long = 0) = if (real != null && at !in real - EARLY..real + EARLY + late) "$what is dated ${(at - real) / 360 / 10.0} h off" else null
         for (p in v.getJSONArray("payees").objects()) for (a in p.getJSONArray("addresses").objects()) {
             off("the payee ${p.getString("name")}", a.getLong("added_at"), possible.firstNotNullOfOrNull { it.payees[p.getString("name")]?.since?.get(a.getString("script")) })?.let { return it }
         }
@@ -179,7 +188,9 @@ class Machine(private val open: Set<Break>, private val log: (String) -> Unit = 
         }
         for (x in v.getJSONArray("pending").objects()) {
             val asked = possible.flatMap { m -> m.rules.values + m.payees.values.flatMap { it.caps.values + it.cooling } }.filter { it.next != null }.map { it.asked + DAY }
-            if (asked.none { off("", x.getLong("at"), it) == null }) return "a looser rule takes effect at the wrong time: $x"
+            // The time left is the phone's own count, and a wrong clock shows its end in its own terms.
+            val late = if (Clock.skew == 0L) Phone.lost else Long.MAX_VALUE / 2
+            if (asked.none { off("", x.getLong("at"), it, late) == null }) return "a looser rule takes effect at the wrong time: $x"
         }
         return null
     }
@@ -216,6 +227,8 @@ class Machine(private val open: Set<Break>, private val log: (String) -> Unit = 
         when (s.what) {
             What.WAIT -> {
                 w.pass(listOf(300L, HOUR, 6 * HOUR, 23 * HOUR, 26 * HOUR, 26 * HOUR, 3 * DAY).random(r) + r.nextLong(HOUR))
+                // The hourly alarm, unless Android held it back.
+                if (r.nextBoolean()) shaky(r) { count() }
                 // Trouble does not last, or little else would happen.
                 if (r.nextBoolean()) Clock.skew = 0
                 if (r.nextBoolean()) w.lies = Lies()
@@ -236,7 +249,7 @@ class Machine(private val open: Set<Break>, private val log: (String) -> Unit = 
             What.INCOME -> w.pay((if (shown.isEmpty()) Account.at(0, r.nextInt(8)).script else unhex(shown.random(r))), 50_000L + r.nextLong(900_000))
             What.BYPASS -> bypass(r)
             What.CLOCK -> clock(r)
-            What.RESTART -> { if (r.nextInt(3) == 0) Clock.booted = Clock.real; Phone.restart(); agree(listOf(model), "after a restart") }
+            What.RESTART -> { if (r.nextInt(3) == 0) { if (r.nextBoolean()) count(); Phone.reboot() }; Phone.restart(); agree(listOf(model), "after a restart") }
             What.OLD_FILES -> oldFiles(r)
             What.BACKUP -> shaky(r) { backup(r) }
             What.BACKDATE -> if (Break.CLOCK_BACK !in open) backdate(r)
@@ -244,6 +257,9 @@ class Machine(private val open: Set<Break>, private val log: (String) -> Unit = 
         agree(listOf(model), "after ${s.what}")
         File(Phone.dir, "aegis.sealed").takeIf { it.exists() }?.readBytes()?.let { b -> if (oldFiles.lastOrNull()?.contentEquals(b) != true) oldFiles += b }
     }
+
+    /** What the hourly alarm does (Reminders.kt). */
+    fun count() = ask("save the count", model, { Aegis.saveTimer() })
 
     /** The stored chain data when the last step began. */
     private var chainWas: ByteArray? = null
@@ -529,7 +545,7 @@ class Machine(private val open: Set<Break>, private val log: (String) -> Unit = 
         if (!fresh(Aegis.DATED, true)) return null
         val old = model.payments[t.txid]
         val over = over(model.copy(payments = model.payments - t.txid), t)
-        val now = Payment(t, if (decision == "MATCH") At.RELEASED else At.HELD, Clock.real, if (over.isNotEmpty()) Clock.real + DAY - EARLY else 0, over,
+        val now = Payment(t, if (decision == "MATCH") At.RELEASED else At.HELD, Clock.real, if (over.isNotEmpty()) Clock.real + DAY else 0, over,
             model.rules.getValue("payment_cap").loosest, if (paid(t).isEmpty()) 0 else debit(t), paid(t), built, model.payees.filterValues { p -> paid(t).keys.any { it in p.since } }.keys)
         val after = if (old != null && old.at != At.SETTLED) model else model.copy(payments = model.payments + (t.txid to now))
         if (decision == "WAIT") waitShown(s.opt("release_time"), t, over)
@@ -544,7 +560,7 @@ class Machine(private val open: Set<Break>, private val log: (String) -> Unit = 
     private fun waitShown(shown: Any?, t: Tx, over: Map<String, Long>) {
         if (Clock.skew != 0L) return // counted from the phone's clock, and Confirm refuses a wrong one
         val ends = model.payees.values.filter { p -> paid(t).keys.any { it in p.since } }.map { p ->
-            p.since.filterKeys { it in paid(t) }.values.max().let { it - p.cooling.loosest to it - p.cooling.value } }
+            p.since.filterKeys { it in paid(t) }.values.max().let { it - p.cooling.loosest to it - p.cooling.value + Phone.lost } }
         val early = maxOf(ends.maxOfOrNull { it.first } ?: 0, if (over.isEmpty()) 0 else Clock.real + DAY) - EARLY
         val late = maxOf(ends.maxOfOrNull { it.second } ?: 0, Clock.real + DAY) + EARLY
         if (shown == null || shown == JSONObject.NULL) must(6, early <= Clock.real) { "the summary names no wait, and ${(early - Clock.real) / HOUR} h are left" }
@@ -610,7 +626,7 @@ class Machine(private val open: Set<Break>, private val log: (String) -> Unit = 
         for ((script, sats) in p.paid) {
             val (name, payee) = model.payees.entries.firstOrNull { script in it.value.since }?.toPair() ?: throw Broken(1, "$sats sats go to an address that is not enrolled")
             val waited = Clock.real - payee.since.getValue(script)
-            must(2, waited >= -payee.cooling.loosest - EARLY) { "$name was added ${waited / 360 / 10.0} h ago and is paid" }
+            must(2, waited >= -payee.cooling.loosest) { "$name was added ${waited / 360 / 10.0} h ago and is paid" }
         }
         must(3, Clock.real >= p.waits) { "a payment over a limit is shown ${(Clock.real - p.confirmed) / 360 / 10.0} h after Confirm" }
         fun cap(k: String) = model.rules.getValue(k).loosest
@@ -857,7 +873,8 @@ class Machine(private val open: Set<Break>, private val log: (String) -> Unit = 
         val b = build(name, hex(script), 21_000)
         must(8, b?.optString("result") == "held") { "no payment to a new payee: $b" }
         w.pass(27 * HOUR)
-        Clock.booted = Clock.real
+        count()
+        Phone.reboot()
         Phone.restart()
         val c = release(b!!.getString("txid"))
         must(8, c?.optString("result") == "show") { "the payment is not released after its wait: $c" }

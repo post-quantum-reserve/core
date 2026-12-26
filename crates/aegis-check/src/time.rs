@@ -12,7 +12,9 @@
 //!   before the synced tip ([`Clocks::date`]). That tip may itself be old, and
 //!   nothing here can tell, because a clock set back to the time of the sync
 //!   agrees with it. The caller must pass a tip synced recently by a clock
-//!   nobody can set, as the app's `Aegis.datedChain` does. Dating is
+//!   nobody can set, as the app's `Aegis.datedChain` does. A wrong date still
+//!   ends no wait early where the state has a [`crate::timer::Timer`]:
+//!   [`RuleTime::since`] then counts from the later date. Dating is
 //!   refused while the phone clock runs more than [`MAX_CLOCK_AHEAD`] ahead of
 //!   the MTP, since a record dated into the future would stay counted, or keep
 //!   a delay running, for the whole skew.
@@ -127,6 +129,24 @@ impl RuleTime {
     /// as the rules compute them, so nothing wraps near `u64::MAX`.
     pub const fn reached(self, deadline: u128) -> bool {
         self.0 as u128 >= deadline
+    }
+
+    /// The date from which a record made at `date` counts when the phone's
+    /// timer has measured `waited` seconds since ([`crate::timer`]): never
+    /// before `date`, and never longer ago than it has waited. A deadline
+    /// `n` seconds after this one is reached only if both have passed `n`.
+    pub(crate) fn since(self, date: u64, waited: u64) -> u64 {
+        date.max(self.0.saturating_sub(waited))
+    }
+
+    /// `secs` from now on this clock.
+    pub(crate) const fn after(self, secs: u64) -> u64 {
+        self.0.saturating_add(secs)
+    }
+
+    /// How far `deadline` is away on this clock.
+    pub(crate) const fn until(self, deadline: u64) -> u64 {
+        deadline.saturating_sub(self.0)
     }
 }
 

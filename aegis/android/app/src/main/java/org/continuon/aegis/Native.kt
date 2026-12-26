@@ -43,7 +43,12 @@ object Native {
     @JvmStatic external fun bbqrFrames(data: ByteArray, isPsbt: Boolean, maxChars: Int): String
 
     // Checker and state (aegis-check)
-    @JvmStatic external fun appOpen(config: ByteArray?, ledger: ByteArray?): Long
+    /** [uptime] is the seconds since the phone started, sleep included ([Aegis.uptime]). */
+    @JvmStatic external fun appOpen(config: ByteArray?, ledger: ByteArray?, uptime: Long): Long
+    /** Bring the waits up to [uptime]. Nobody can set that clock, unlike `now` (§3.1). */
+    @JvmStatic external fun appTick(h: Long, uptime: Long): Boolean
+    /** Save how long the waits have run, so that a restart loses little of it. */
+    @JvmStatic external fun appSaveTimer(h: Long, sink: Sink): String
     @JvmStatic external fun lastError(): String
     @JvmStatic external fun appFree(h: Long)
     @JvmStatic external fun appView(h: Long, now: Long, mtp: Long): String
