@@ -86,6 +86,11 @@ elif sys.argv[2] == "Toy" and "other := 9" not in text:
             with mock.patch.dict(os.environ, PATH=f"{tmp}{os.pathsep}{os.environ['PATH']}"):
                 broken = {"name": "x", "edits": [["spare := 1", "broken"]]}
                 self.assertEqual(spec_faults.verdict(package.parent, data, broken)[0], "does not compile")
+                # With stale vectors every fault would look caught, so nothing may run.
+                spec_faults.require_clean(package, data)
+                vectors.write_text("old row\n", encoding="utf-8")
+                with self.assertRaisesRegex(SystemExit, "update the vectors first"):
+                    spec_faults.require_clean(package, data)
 
 
 if __name__ == "__main__":

@@ -91,6 +91,25 @@ def broken(package: Path, output: str) -> str:
     return ", ".join(names[:4]) or (re.findall(r"error: (.*)", output) or ["?"])[0][:120]
 
 
+def changed_vectors(package: Path, data: dict) -> str:
+    """The first committed vector file that the package no longer exports, or ""."""
+    for exe, vectors in data["vectors"].items():
+        ok, output = lake(package, "exe", exe)
+        if not ok or output.encode() != (ROOT / vectors).read_bytes():
+            return vectors
+    return ""
+
+
+def require_clean(package: Path, data: dict) -> None:
+    """Stop if the unchanged tree fails already: every fault would then look caught."""
+    ok, output = lake(package, "build")
+    if not ok:
+        raise SystemExit(f"the unchanged tree does not build:\n{output[-2000:]}")
+    stale = changed_vectors(package, data)
+    if stale:
+        raise SystemExit(f"the unchanged tree does not export {stale}: update the vectors first")
+
+
 def verdict(lean: Path, data: dict, fault: dict) -> tuple[str, str]:
     """(result, detail) for one planted fault. The spec file is restored afterwards."""
     _, folder, *rest = Path(data["spec"]).parts
@@ -105,10 +124,9 @@ def verdict(lean: Path, data: dict, fault: dict) -> tuple[str, str]:
         ok, output = lake(package, "build", *data["proofs"])
         if not ok:
             return "caught", "proofs: " + broken(package, output)
-        for exe, vectors in data["vectors"].items():
-            ok, output = lake(package, "exe", exe)
-            if not ok or output.encode() != (ROOT / vectors).read_bytes():
-                return "caught", f"vectors: {vectors}"
+        stale = changed_vectors(package, data)
+        if stale:
+            return "caught", f"vectors: {stale}"
         ok, output = lake(package, "build", module.split(".")[0])
         if not ok:
             return "caught", "other proofs: " + broken(package, output)
@@ -126,12 +144,7 @@ def run(data: dict, chosen: list[dict], jobs: int) -> int:
             copy = Path(tmp) / str(index) / "lean"
             shutil.copytree(ROOT / "lean", copy, symlinks=True)
             folders.put(copy)
-        package = Path(data["spec"]).parts[1]
-        first = folders.queue[0] / package
-        for args in [("build",), *(("exe", exe) for exe in data["vectors"])]:
-            ok, output = lake(first, *args)
-            if not ok:
-                raise SystemExit(f"the unchanged tree fails: lake {' '.join(args)}\n{output[-2000:]}")
+        require_clean(folders.queue[0] / Path(data["spec"]).parts[1], data)
 
         def one(fault: dict) -> tuple[dict, str, str]:
             copy = folders.get()
