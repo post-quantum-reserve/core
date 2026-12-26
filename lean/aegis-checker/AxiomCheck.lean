@@ -7,6 +7,7 @@ import AegisChecker
 #print axioms Aegis.Checker.statements_nonvacuous
 #print axioms Aegis.Checker.match_outputs
 #print axioms Aegis.Checker.match_amounts
+#print axioms Aegis.Checker.match_address_caps
 #print axioms Aegis.Checker.match_silent_fields
 #print axioms Aegis.Checker.match_payee_amounts
 #print axioms Aegis.Checker.Vectors.vsize_wpkh_1_2
@@ -21,6 +22,7 @@ import AegisChecker
 #print axioms Aegis.Accounting.wait_hold_and_precedence
 #print axioms Aegis.Accounting.rolling_accounting_and_loosening
 #print axioms Aegis.Accounting.operation_effects
+#print axioms Aegis.Accounting.on_chain_counts
 #print axioms Aegis.Accounting.protections_hold
 #print axioms Aegis.Accounting.accounting_statements_nonvacuous
 #print axioms Aegis.Persistence.ledger_decoding_strictness

@@ -8,7 +8,7 @@
 
 use aegis_check::psbt::{decode, DecodeResult};
 use aegis_check::rules::{Chain, OutPoint, PerChain, TxOut};
-use aegis_check::state::Method;
+use aegis_check::state::{Method, Status};
 use aegis_check::tx::{self, Tx, TxIn};
 use aegis_jni::app::{address_script, parse_descriptor, parse_setting, App, Sink};
 use aegis_jni::codec::{config_decode, hex, ledger_decode, txid_display, unhex};
@@ -400,8 +400,70 @@ fn removing_a_payee_cancels_its_holds() {
     assert_eq!(app.remove_payee(&mut noauth, "Bob", NOW + 1)["result"], "error");
     let r = app.remove_payee(&mut m, "Bob", NOW + 1);
     assert_eq!(r["cancelled"][0], txid.as_str(), "{r}");
-    let (_, _, _, l) = ledger_decode(&m.last().2).unwrap();
-    assert!(l.is_empty(), "extras of cancelled payments are dropped");
+    // Out of sight, but on record: it counts again if it turns up on chain.
+    assert_eq!(app.view(NOW + 1, NOW + 1)["approvals"], json!([]));
+    let (a, _, _, l) = ledger_decode(&m.last().2).unwrap();
+    assert_eq!((a.len(), a[0].status, l.len()), (1, Status::Cancelled, 1));
+}
+
+/// A payment confirmed again after a cancel is a new record, also when the clock
+/// was set back to the very second of the old one.
+#[test]
+fn a_payment_confirmed_again_after_a_cancel_is_dated_anew() {
+    let (mut app, mut m, id, _) = one_approval(true);
+    assert_eq!(app.cancel(&mut m, &id, NOW)["result"], "ok");
+    assert_eq!(app.observe_chain(&mut m, &chain(NOW + 2 * DAY), NOW + 2 * DAY)["result"], "ok");
+    let (psbt, _) = wallet_psbt(BOB_SCRIPT, 50_000, 160);
+    let r = app.confirm(&mut m, &psbt, &chain(NOW), NOW, None);
+    assert_eq!(r["error"], "ClockBehind", "{r}");
+    let t = NOW + 2 * DAY;
+    let r = app.confirm(&mut m, &psbt, &chain(t), t, None);
+    assert_eq!(r["result"], "show", "{r}");
+    assert_eq!(app.state.approvals[0].confirmed_at, t);
+}
+
+/// F-37: a payment that waits is signed without the phone and mined, and the
+/// owner cancels it or removes its payee. Seen by the phone before or after
+/// that, it counts in the daily limit.
+#[test]
+fn a_payment_on_chain_counts_after_a_cancel_or_without_its_payee() {
+    for remove in [false, true] {
+        for seen_first in [false, true] {
+            let at = format!("remove {remove}, seen first {seen_first}");
+            let (mut app, mut m) = enrolled();
+            assert_eq!(app.add_payee(&mut m, "Bob", BOB, Method::Scanned, DAY, NOW, NOW - 3600, UNUSED)["result"], "ok");
+            let (first, _) = wallet_psbt(BOB_SCRIPT, 50_000, 154);
+            let r = app.confirm(&mut m, &first, &chain(NOW), NOW, None);
+            assert_eq!(r["result"], "held", "{at}: {r}");
+            let id = r["txid"].as_str().unwrap().to_string();
+            let debit = app.state.approvals[0].debit;
+            let DecodeResult::Ok(p) = decode(&first) else { panic!() };
+            let coin = p.inputs[0].prevout;
+            let t = NOW + 600;
+            let spend = json!([{"txid": txid_display(&coin.txid), "vout": coin.vout, "by": id, "n": 1}]).to_string();
+            let sync = |app: &mut App, m: &mut Mem| {
+                assert_eq!(app.observe_chain(m, &chain_with(t, "[]", "[]", &spend), t)["result"], "ok");
+            };
+            if seen_first {
+                sync(&mut app, &mut m);
+            }
+            let r = if remove { app.remove_payee(&mut m, "Bob", t) } else { app.cancel(&mut m, &id, t) };
+            let want = if seen_first && !remove { "already_confirmed" } else { "ok" };
+            assert_eq!(r["result"], want, "{at}: {r}");
+            let mut app = reopen(&m);
+            if !seen_first {
+                assert_eq!(app.view(t, t)["approvals"], json!([]), "{at}");
+                sync(&mut app, &mut m);
+            }
+            let v = app.view(t, t);
+            assert_eq!((&v["approvals"][0]["status"], &v["approvals"][0]["exposed"]), (&json!("on_chain"), &json!(false)), "{at}");
+            // Room for one of the two in a day.
+            let limit = json!({"kind": "day_cap", "value": debit + 1}).to_string();
+            assert_eq!(app.set_rule(&mut m, parse_setting(&limit).unwrap(), t, t - 3600)["result"], "ok");
+            let (second, _) = wallet_psbt(ALICE_SCRIPT, 50_000, 155);
+            assert_eq!(app.check(&second, &chain(t), t, None)["decision"], "WAIT", "{at}");
+        }
+    }
 }
 
 #[test]
@@ -812,7 +874,16 @@ fn missing_intent_survives_another_write_as_cancel_only() {
     assert_eq!(app.state.approvals[0].debit, 52_081);
     assert!(sink.writes.is_empty());
     assert_eq!(app.cancel(&mut sink, &id, t)["result"], "ok");
-    assert!(reopen(&sink).state.approvals.is_empty());
+    // Cancelled and written again, its instruction is still unavailable, and
+    // that keeps nobody from confirming the payment afresh.
+    let mut app = reopen(&sink);
+    assert_eq!(app.state.approvals[0].status, Status::Cancelled);
+    assert_eq!(app.view(t, t)["approvals"], json!([]));
+    assert_eq!(app.check(&psbt, &chain(t), t, None)["decision"], "MATCH");
+    assert_eq!(app.confirm(&mut sink, &psbt, &chain(t), t, None)["result"], "show");
+    let app = reopen(&sink);
+    assert_eq!((app.state.approvals.len(), app.extras.len()), (1, 1));
+    assert_eq!(app.state.approvals[0].status, Status::Released);
 }
 
 #[test]
@@ -1423,6 +1494,14 @@ fn cancel_says_whether_a_settled_payment_was_ever_shown() {
         let r = app.cancel(&mut Mem::default(), &txid, NOW + 60);
         assert_eq!(r["result"], "already_exposed", "{r}");
     }
+    // One confirmation is enough, before the six that settle it (#551).
+    let (mut app, mut m, txid, prev) = one_approval(true);
+    let one = json!([{"txid": txid_display(&prev.txid), "vout": prev.vout, "by": txid, "n": 1}]);
+    let c = chain_with(NOW + 60, "[]", "[]", &one.to_string());
+    let r = app.release(&mut m, &txid, &c, NOW + 60);
+    assert!(r.to_string().contains("signed another way"), "{r}");
+    let r = app.cancel(&mut Mem::default(), &txid, NOW + 60);
+    assert_eq!(r["result"], "already_confirmed", "{r}");
     // Held, then its input spent by another transaction: tombstoned.
     let (mut app, mut m, txid, prev) = one_approval(true);
     observe(&mut app, &mut m, &prev, &other, NOW + 60);
@@ -2744,6 +2823,90 @@ fn an_earlier_payment_is_this_one_only_if_it_pays_the_same_and_nothing_else() {
     app.add_payee(&mut m, "Alice Smith", ALICE, Method::Scanned, DAY, NOW, NOW - 3600, UNUSED);
     let r = app.build(&request(30_000, "2", false, false).replace("Alice", "Alice Smith"), &c, NOW);
     assert_eq!((&r["result"], &r["payments"][0]["same"]), (&Value::from("already"), &Value::from(false)), "{r}");
+}
+
+/// Alice was paid 50,000, then removed and added again as `name` with a limit of
+/// 60,000 in 30 days. The findings for 5,000 and for 50,000 more, two days later,
+/// with the ledger passed through `edit` in between.
+fn paid_again_as(name: &str, edit: impl Fn(&mut Value)) -> [Value; 2] {
+    let (mut app, mut m) = enrolled();
+    let r = app.confirm(&mut m, &wallet_psbt(ALICE_SCRIPT, 50_000, 171).0, &chain(NOW), NOW, None);
+    assert_eq!(r["result"], "show", "{r}");
+    assert_eq!(app.remove_payee(&mut m, "Alice", NOW)["result"], "ok");
+    let r = app.add_payee(&mut m, name, ALICE, Method::Scanned, DAY, NOW, NOW - 3600, UNUSED);
+    assert_eq!(r["result"], "ok", "{r}");
+    let cap = json!({"kind": "payee_month_cap", "payee": name, "value": 60_000}).to_string();
+    let r = app.set_rule(&mut m, parse_setting(&cap).unwrap(), NOW, NOW - 3600);
+    assert_eq!(r["result"], "ok", "{r}");
+    let (cfg, _, ledger) = m.last().clone();
+    let mut doc: Value = serde_json::from_slice(&ledger).unwrap();
+    edit(&mut doc);
+    let app = App::open(Some(&cfg), Some(doc.to_string().as_bytes())).unwrap();
+    let t = NOW + 2 * DAY;
+    [5_000, 50_000].map(|sats| app.check(&wallet_psbt(ALICE_SCRIPT, sats, 172).0, &chain(t), t, None)["decision"].clone())
+}
+
+/// §5.2: the limits follow the address through a removal, a new name and a
+/// restart, also for an approval stored before scripts were kept.
+#[test]
+fn a_payee_added_again_keeps_its_total_after_a_restart() {
+    assert_eq!(paid_again_as("Tea house", |_| {}), ["MATCH", "WAIT"]);
+    assert_eq!(paid_again_as("Alice", |_| {}), ["MATCH", "WAIT"]);
+    let old = |doc: &mut Value| {
+        let paid = &mut doc["approvals"][0]["paid"];
+        assert_eq!(*paid, json!([["Alice", ALICE_SCRIPT, 50_000]]));
+        *paid = json!([["Alice", 50_000]]);
+    };
+    assert_eq!(paid_again_as("Alice", old), ["MATCH", "WAIT"]);
+    assert_eq!(paid_again_as("Tea house", old), ["MATCH", "WAIT"]);
+}
+
+/// A payment approved before scripts were kept goes on after the update: the
+/// ledger then held one total per name. Alice is paid at two addresses.
+#[test]
+fn an_approval_from_before_scripts_were_kept_is_still_usable() {
+    let funding = wallet_psbt_with(ALICE_SCRIPT, 50_000, 0, true, 0).2;
+    let c = synced_wallet(NOW, &funding);
+    let psbt = wallet_pays(&funding, &[(20_000, BOB_SCRIPT), (30_000, ALICE_SCRIPT)]);
+    for held in [true, false] {
+        let (mut app, mut m) = enrolled();
+        app.add_payee(&mut m, "Alice", BOB, Method::Scanned, DAY, NOW - 29 * DAY, NOW - 29 * DAY - 3600, UNUSED);
+        if held {
+            let cap = parse_setting(r#"{"kind": "payment_cap", "value": 10000}"#).unwrap();
+            assert_eq!(app.set_rule(&mut m, cap, NOW, NOW - 3600)["result"], "ok");
+        }
+        let r = app.confirm(&mut m, &psbt, &c, NOW, None);
+        assert_eq!(r["result"], if held { "held" } else { "show" }, "{r}");
+        let id = r["txid"].as_str().unwrap().to_string();
+        let (cfg, _, ledger) = m.last().clone();
+        let mut doc: Value = serde_json::from_slice(&ledger).unwrap();
+        let now = json!([["Alice", BOB_SCRIPT, 20_000], ["Alice", ALICE_SCRIPT, 30_000]]);
+        assert_eq!(doc["approvals"][0]["paid"], now);
+        doc["approvals"][0]["paid"] = json!([["Alice", 50_000]]);
+        let open = |doc: &Value| App::open(Some(&cfg), Some(doc.to_string().as_bytes())).unwrap();
+        let mut app = open(&doc);
+        let t = NOW + DAY + 3600;
+        let mut later = synced_wallet(t, &funding);
+        later.chain.mtp = t - 3600;
+        if held {
+            let r = app.confirm(&mut m, &psbt, &c, NOW, None);
+            assert_eq!(r["result"], "held", "{r}");
+            let r = app.release(&mut m, &id, &later, t);
+            assert_eq!(r["result"], "show", "{r}");
+        } else {
+            let r = app.confirm(&mut m, &psbt, &c, NOW, None);
+            assert_eq!(r["result"], "show", "{r}");
+        }
+        // A Trezor payment goes through this too.
+        let at = if held { t } else { NOW };
+        let r = app.redisplay(&mut m, &id, if held { &later } else { &c }, at);
+        assert_eq!(r["result"], "show", "{r}");
+        // Totals that differ from the transaction's stay as they were, and are refused.
+        doc["approvals"][0]["paid"] = json!([["Alice", 49_999]]);
+        let mut bad = open(&doc);
+        let r = if held { bad.release(&mut m, &id, &later, t) } else { bad.redisplay(&mut m, &id, &c, NOW) };
+        assert_eq!(r["error"], "Changed", "{r}");
+    }
 }
 
 /// Which address counts, and which earlier payments are in force: only this

@@ -21,7 +21,8 @@ use std::fmt::{self, Write};
 use aegis_chain::wallet::{Snapshot, UsedScript, WalletTx};
 use aegis_check::address::Network;
 use aegis_check::rules::{
-    Amount, Bytes, CapKind, Chain, ChainState, HoldRecord, OutPoint, PerChain, Rules, TxOut, Txid,
+    Amount, Bytes, CapKind, Chain, ChainState, HoldRecord, OutPoint, Paid, PerChain, Rules, TxOut,
+    Txid,
 };
 use aegis_check::signed::{Approved, SignedNonce};
 use aegis_check::state::{
@@ -462,17 +463,21 @@ pub fn status_name(s: Status) -> &'static str {
         Status::Released => "released",
         Status::Voided => "voided",
         Status::Mined => "mined",
+        Status::OnChain => "on_chain",
+        Status::Cancelled => "cancelled",
     }
 }
 
 /// The current ledger document version. Version 1 kept `voided` and `mined`
 /// flags beside a held/released status, and versions 1 and 2 have no record of
 /// receive addresses given out. Both are still read (and migrated), but only
-/// version 3 is written. The config document stays at version 1.
+/// version 3 is written. Only version 3 has the statuses `on_chain` and
+/// `cancelled`, so a build from before them refuses a ledger that holds one.
+/// The config document stays at version 1.
 pub const LEDGER_VERSION: u64 = 3;
 
 /// An approval's status from a ledger of version `v`. Version 1's
-/// (status, voided, mined) triples map one to one onto the four statuses;
+/// (status, voided, mined) triples map one to one onto its four statuses;
 /// combinations no version-1 build could write are refused.
 fn status_parse(o: &Map<String, Value>, v: u64) -> R<Status> {
     let name = str_of(o, "status")?;
@@ -498,6 +503,8 @@ fn status_parse(o: &Map<String, Value>, v: u64) -> R<Status> {
         "released" => Ok(Status::Released),
         "voided" => Ok(Status::Voided),
         "mined" => Ok(Status::Mined),
+        "on_chain" if v == 3 => Ok(Status::OnChain),
+        "cancelled" if v == 3 => Ok(Status::Cancelled),
         s => Err(format!("unknown status {s}")),
     }
 }
@@ -507,7 +514,7 @@ fn approval_json(a: &ApprovalRecord, cancel_only: bool) -> Value {
         "txid": txid_display(&a.txid),
         "confirmed_at": a.confirmed_at,
         "debit": a.debit,
-        "paid": a.paid.iter().map(|(n, s)| json!([n, s])).collect::<Vec<_>>(),
+        "paid": a.paid.iter().map(|q| json!([q.payee, hex(&q.script), q.amount])).collect::<Vec<_>>(),
         "reserved": a.reserved.iter().map(|s| hex(s)).collect::<Vec<_>>(),
         "inputs": a.inputs.iter().map(outpoint_json).collect::<Vec<_>>(),
         "status": status_name(a.status),
@@ -544,6 +551,37 @@ fn stored_intent(o: &Map<String, Value>) -> R<Option<aegis_check::rules::Intende
     }))
 }
 
+/// `[name, script, sats]`. Test builds before scripts were kept wrote
+/// `[name, sats]`; [`paid_outputs`] finds their scripts.
+fn paid_parse(v: &Value) -> R<Paid> {
+    let (payee, script, amount) = match v.as_array().map(Vec::as_slice) {
+        Some([Value::String(n), Value::String(s), a]) => (n, unhex(s)?, a),
+        Some([Value::String(n), a]) => (n, Vec::new(), a),
+        _ => return Err("paid: expected [name, script, sats]".into()),
+    };
+    Ok(Paid {
+        payee: payee.clone(),
+        script,
+        amount: amount.as_u64().ok_or("paid: bad amount")?,
+    })
+}
+
+/// The outputs of `p` that paid a payee, for a record without their scripts. An
+/// approved output is the owner's, which the record reserves, or a payee's, and
+/// `brief` lists the payees' ones in the same order, among the owner's.
+fn paid_outputs(a: &ApprovalRecord, brief: &[BriefLine], p: &aegis_check::rules::Psbt) -> Vec<Paid> {
+    let mut lines = brief.iter().filter(|b| a.paid.iter().any(|q| q.payee == b.name));
+    p.outputs
+        .iter()
+        .map(|o| &o.txout)
+        .filter(|t| !a.reserved.contains(&t.script))
+        .filter_map(|t| {
+            let line = lines.find(|b| b.sats == t.value)?;
+            Some(Paid { payee: line.name.clone(), script: t.script.clone(), amount: t.value })
+        })
+        .collect()
+}
+
 fn approval_parse(v: &Value, extra: &mut Extra, version: u64) -> R<ApprovalRecord> {
     let o = obj(v, "approval")?;
     let mut a = ApprovalRecord {
@@ -552,13 +590,7 @@ fn approval_parse(v: &Value, extra: &mut Extra, version: u64) -> R<ApprovalRecor
         debit: u64_of(o, "debit")?,
         paid: arr_of(o, "paid")?
             .iter()
-            .map(|p| match p.as_array().map(Vec::as_slice) {
-                Some([Value::String(n), s]) => s
-                    .as_u64()
-                    .map(|s| (n.clone(), s))
-                    .ok_or_else(|| "paid: bad amount".to_string()),
-                _ => Err("paid: expected [name, sats]".into()),
-            })
+            .map(paid_parse)
             .collect::<R<_>>()?,
         reserved: arr_of(o, "reserved")?
             .iter()
@@ -598,7 +630,7 @@ fn approval_parse(v: &Value, extra: &mut Extra, version: u64) -> R<ApprovalRecor
         return Err("stored PSBT differs from approval".into());
     }
     // Exposure is exactly the Relay bytes plus the approved transaction.
-    // Held: never shown. Released and Voided: shown (Voided needs a release
+    // Held, and on chain or cancelled after a hold: never shown. Released and Voided: shown (Voided needs a release
     // first). Mined: either shown, or confirmed on chain while still held.
     let unexposed = extra.relay.is_none() && extra.approved.is_none();
     let verified_exposure = || -> R<()> {
@@ -613,7 +645,7 @@ fn approval_parse(v: &Value, extra: &mut Extra, version: u64) -> R<ApprovalRecor
         Ok(())
     };
     match a.status {
-        Status::Held => {
+        Status::Held | Status::OnChain | Status::Cancelled => {
             if a.hold.is_none() || !unexposed {
                 return Err("inconsistent held approval".into());
             }
@@ -622,12 +654,13 @@ fn approval_parse(v: &Value, extra: &mut Extra, version: u64) -> R<ApprovalRecor
         Status::Mined if unexposed => {}
         Status::Mined => verified_exposure()?,
     }
+    a.restore_scripts(paid_outputs(&a, &extra.brief, &p));
     // Only an authenticated explicit null means no instruction. An unreadable
     // or stale binding must not prevent cancelling a demonstrably held record.
     match stored_intent(o) {
         Ok(None) => {}
         Ok(Some(i))
-            if a.paid.as_slice() == [(i.payee.clone(), i.amount)]
+            if matches!(a.paid.as_slice(), [q] if q.payee == i.payee && q.amount == i.amount)
                 && i.script.as_ref().is_none_or(|s| {
                     p.outputs
                         .iter()
@@ -638,9 +671,7 @@ fn approval_parse(v: &Value, extra: &mut Extra, version: u64) -> R<ApprovalRecor
         }
         // Only a record never shown may fall back to Cancel-only; an exposed
         // one with an unreadable binding is refused.
-        _ if a.status == Status::Held || (a.status == Status::Mined && extra.relay.is_none()) => {
-            extra.cancel_only = true
-        }
+        _ if unexposed => extra.cancel_only = true,
         _ => return Err("unreadable or inconsistent instruction".into()),
     }
     Ok(a)
@@ -853,7 +884,7 @@ pub fn ledger_encode(
     .into_bytes()
 }
 
-/// Approvals, txids of forgotten voided or mined approvals, scripts given out
+/// Approvals, txids of forgotten approvals that were settled on chain, scripts given out
 /// for receiving (oldest first), and extras.
 pub type Ledger = (Vec<ApprovalRecord>, Vec<Txid>, Vec<Bytes>, Vec<Extra>);
 

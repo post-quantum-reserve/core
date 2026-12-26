@@ -509,7 +509,7 @@ fn in_force(snapshot: &Snapshot, account: &Account, state: &State, now: u64) -> 
 
 /// The inputs of the approvals in force.
 fn committed(state: &State) -> BTreeSet<OutPoint> {
-    let in_force = state.approvals.iter().filter(|a| !a.status.settled());
+    let in_force = state.approvals.iter().filter(|a| a.status.live());
     in_force.flat_map(|a| a.inputs.iter().copied()).collect()
 }
 

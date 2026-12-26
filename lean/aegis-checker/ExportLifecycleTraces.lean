@@ -20,6 +20,7 @@ def intendedJson (q : Intended) : Json :=
 
 def statusName : Status → String
   | .held => "held" | .released => "released" | .voided => "voided" | .mined => "mined"
+  | .onChain => "on_chain" | .cancelled => "cancelled"
 
 def methodName : Method → String
   | .scanned => "scanned" | .typedAndConfirmed => "typed_and_confirmed"
@@ -51,11 +52,11 @@ def pendingJson (l : List (Nat × Setting)) : Json :=
   arr (fun (q : Nat × Setting) =>
     Json.mkObj [("effective_at", num q.1), ("setting", settingJson q.2)]) l
 
-def recordFields (txid : Bytes) (confirmedAt debit : Nat) (paid : List (String × Nat))
+def recordFields (txid : Bytes) (confirmedAt debit : Nat) (paid : List Paid)
     (reserved : List Bytes) (inputs : List OutPoint) (hold : Option HoldRecord)
     (releaseAt : Nat) : List (String × Json) :=
   [("txid", hex txid), ("confirmed_at", num confirmedAt), ("debit", num debit),
-    ("paid", arr (fun (q : String × Nat) => Json.arr #[jstr q.1, num q.2]) paid),
+    ("paid", arr ExportJson.paid paid),
     ("reserved", arr hex reserved), ("inputs", arr outPoint inputs),
     ("hold", opt holdRecord hold), ("release_at", num releaseAt)]
 

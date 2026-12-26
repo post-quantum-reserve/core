@@ -132,7 +132,7 @@ impl Sealed {
             s.approvals
                 .iter()
                 .filter(|a| match a.status {
-                    Status::Held => false,
+                    Status::Held | Status::OnChain | Status::Cancelled => false,
                     Status::Released | Status::Voided => true,
                     Status::Mined => a.hold.is_none(),
                 })
@@ -258,7 +258,7 @@ fn stored_extra(x: &Value) -> Value {
 fn every_ledger_decode_case_replays() {
     let doc = document();
     let cases = array(&doc["persistence_traces"]["ledger_decode_cases"]);
-    assert_eq!(cases.len(), 49);
+    assert_eq!(cases.len(), 58);
     let mut accepted = 0;
     for case in cases {
         let name = &case["name"];
@@ -297,7 +297,7 @@ fn every_ledger_decode_case_replays() {
             .collect();
         assert_eq!(got, shown, "{name}: extras");
     }
-    assert_eq!(accepted, 14);
+    assert_eq!(accepted, 17);
 }
 
 // ------------------------------------------------------------ Owner authentication

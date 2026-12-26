@@ -424,7 +424,7 @@ pub(crate) fn encode_state_json_with_network(st: &State, network: Option<Network
         .approvals
         .iter()
         .map(|a| {
-            let paid: Vec<Value> = a.paid.iter().map(|(n, amt)| json!([n, amt])).collect();
+            let paid: Vec<Value> = a.paid.iter().map(|q| json!([q.payee, hex_encode(&q.script), q.amount])).collect();
             let reserved: Vec<String> = a.reserved.iter().map(|s| hex_encode(s)).collect();
             let inputs: Vec<Value> = a
                 .inputs
@@ -463,6 +463,8 @@ pub(crate) fn encode_state_json_with_network(st: &State, network: Option<Network
                     Status::Released => "released",
                     Status::Voided => "voided",
                     Status::Mined => "mined",
+                    Status::OnChain => "on_chain",
+                    Status::Cancelled => "cancelled",
                 },
                 "hold": hold,
                 "release_at": a.release_at,
@@ -529,8 +531,9 @@ fn opt_u64(v: &Value, k: &str) -> Result<Option<u64>, CliError> {
 }
 
 /// The state file's format. Version 2 stores an approval's life as one
-/// status (held, released, voided, mined); version 1 stored held/released
-/// with separate `voided` and `mined` flags and is still read.
+/// status (held, released, voided, mined, on_chain, cancelled); version 1
+/// stored held/released with separate `voided` and `mined` flags and is still
+/// read.
 pub const SCHEMA_VERSION: u64 = 2;
 
 /// Parse [`State`] from JSON produced by [`encode_state_json`].
@@ -676,19 +679,7 @@ pub(crate) fn decode_state_json_with_network(
             .and_then(Value::as_array)
             .ok_or_else(|| CliError::Config("approval missing 'paid'".into()))?
         {
-            let arr = pair
-                .as_array()
-                .ok_or_else(|| CliError::Config("paid item must be [name, sats]".into()))?;
-            if arr.len() != 2 {
-                return Err(CliError::Config("paid item must have length 2".into()));
-            }
-            let n = arr[0]
-                .as_str()
-                .ok_or_else(|| CliError::Config("paid name must be string".into()))?;
-            let amt = arr[1]
-                .as_u64()
-                .ok_or_else(|| CliError::Config("paid sats must be u64".into()))?;
-            paid.push((n.to_string(), amt));
+            paid.push(crate::context::parse_paid(pair)?);
         }
 
         let mut reserved = Vec::new();
@@ -744,6 +735,8 @@ pub(crate) fn decode_state_json_with_network(
                 "released" => Status::Released,
                 "voided" => Status::Voided,
                 "mined" => Status::Mined,
+                "on_chain" => Status::OnChain,
+                "cancelled" => Status::Cancelled,
                 other => return Err(CliError::Config(format!("unknown status '{other}'"))),
             }
         };
@@ -882,6 +875,7 @@ pub(crate) fn check_payees_against_account(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use aegis_check::rules::Paid;
 
     fn seeded() -> State {
         let doc: Value =
@@ -896,7 +890,11 @@ mod tests {
             txid: [id; 32],
             confirmed_at: 1_800_000_000,
             debit: 51_000,
-            paid: vec![("alice".into(), 50_000)],
+            paid: vec![Paid {
+                payee: "alice".into(),
+                script: vec![0x51],
+                amount: 50_000,
+            }],
             reserved: Vec::new(),
             inputs: Vec::new(),
             status,
@@ -914,6 +912,8 @@ mod tests {
             Status::Released,
             Status::Voided,
             Status::Mined,
+            Status::OnChain,
+            Status::Cancelled,
         ]
         .into_iter()
         .zip(1u8..)
@@ -936,6 +936,24 @@ mod tests {
         assert!(decode_state_json(&encode_state_json(&spent).to_string()).is_err());
         st.approvals.push(record(1, Status::Released));
         assert!(decode_state_json(&encode_state_json(&st).to_string()).is_err());
+    }
+
+    /// Files from before scripts were kept hold `[name, sats]`.
+    #[test]
+    fn an_approval_stored_without_scripts_still_reads() {
+        let mut st = seeded();
+        st.approvals = vec![record(1, Status::Released)];
+        let mut v = encode_state_json(&st);
+        assert_eq!(v["approvals"][0]["paid"], json!([["alice", "51", 50_000]]));
+        v["approvals"][0]["paid"] = json!([["alice", 50_000]]);
+        st.approvals[0].paid[0].script = Vec::new();
+        let back = decode_state_json(&v.to_string()).expect("decode");
+        assert_eq!(back, st);
+        assert_eq!(decode_state_json(&encode_state_json(&back).to_string()).expect("decode"), st);
+        for bad in [json!([["alice"]]), json!([["alice", "5", 1]]), json!([["alice", 1, 1]])] {
+            v["approvals"][0]["paid"] = bad;
+            assert!(decode_state_json(&v.to_string()).is_err());
+        }
     }
 
     #[test]

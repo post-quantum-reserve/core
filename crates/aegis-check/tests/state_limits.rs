@@ -1065,14 +1065,15 @@ fn hold_recompute_hold_clock_dating_second_input_spend_and_duplicate_cancel() {
     );
 
     // 4. Duplicate `txid` records `[Released, Held]` in storage: `cancel` advances
-    // past `Released` (`step(Released, Cancel) == None`) and drops the `Held` record.
+    // past `Released` (`step(Released, Cancel) == None`) and cancels the `Held` record.
     let mut held_dup = b3.state.approvals[0].clone();
     b3.state.approvals[0].status = Status::Released;
     held_dup.status = Status::Held;
     b3.state.approvals.push(held_dup);
     assert_eq!(b3.state.cancel(&mut store3, &two_in.txid), Ok(()));
-    assert_eq!(b3.state.approvals.len(), 1);
+    assert_eq!(b3.state.approvals.len(), 2);
     assert_eq!(b3.state.approvals[0].status, Status::Released);
+    assert_eq!(b3.state.approvals[1].status, Status::Cancelled);
 }
 
 /// §4.2, §5.1: malformed raw PSBT bytes, structurally invalid decoded PSBTs

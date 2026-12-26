@@ -34,8 +34,8 @@ use aegis_check::rules::{
 };
 use aegis_check::signed::{check_signed_with_history, unsigned_tx, Approved, SignedFinding, SignedNonce};
 use aegis_check::state::{
-    ApprovalRecord, Confirmed, Error as StateError, External, Method, Setting, State, Status, Store,
-    LOOSEN_DELAY,
+    ApprovalRecord, Confirmed, Error as StateError, External, Method, PayeeEntry, Setting, State, Status,
+    Store, LOOSEN_DELAY,
 };
 use aegis_check::summary::{summarize, Role, Summary};
 use aegis_check::time::Clocks;
@@ -162,10 +162,15 @@ impl From<String> for SaveError {
 
 /// Whether `next` holds an approval, a payee address or a pending loosening
 /// that `before` does not and that is dated before `seen`. It reads the dates
-/// about to be stored, so no way of making a record can skip it.
+/// about to be stored, so no way of making a record can skip it. A payment
+/// confirmed again after a cancel is new, whatever date its old record has.
 fn backdated(before: &State, next: &State, seen: u64) -> bool {
     let known = |script: &Bytes| before.payees.iter().flat_map(|e| &e.addresses).any(|a| a.script == *script);
-    next.approvals.iter().any(|a| a.confirmed_at < seen && before.approval(&a.txid).is_none())
+    let recorded = |a: &ApprovalRecord| {
+        let old = before.approvals.iter().find(|b| b.txid == a.txid);
+        old.is_some_and(|b| b.status != Status::Cancelled || !a.status.live())
+    };
+    next.approvals.iter().any(|a| a.confirmed_at < seen && !recorded(a))
         || next.payees.iter().flat_map(|e| &e.addresses).any(|a| a.added_at < seen && !known(&a.script))
         || next.pending.iter().any(|p| p.0 < seen.saturating_add(LOOSEN_DELAY) && !before.pending.contains(p))
 }
@@ -203,7 +208,7 @@ impl<S: Sink> Store for Commit<'_, S> {
         let extras: Vec<Extra> = self
             .extras
             .iter()
-            .filter(|e| s.approval(&e.txid).is_some())
+            .filter(|e| s.approvals.iter().any(|a| a.txid == e.txid))
             .cloned()
             .collect();
         let ledger = ledger_encode(&s.approvals, &s.spent, &s.given_out, &extras, self.backup.as_ref(), self.public_keys, self.signed_nonces, self.latest_seen);
@@ -655,20 +660,18 @@ fn brief(s: &Summary) -> Vec<BriefLine> {
 /// spends a coin of `p` is left out: only one of the two can confirm.
 /// Information only: no decision reads it.
 fn with_earlier(mut v: Value, st: &State, p: &Psbt, now: u64) -> Value {
-    let pays = |name: &str| {
-        p.outputs.iter().any(|o| {
-            st.payees.iter().any(|e| e.name == name && e.addresses.iter().any(|a| a.script == o.txout.script))
-        })
-    };
+    let pays = |e: &&PayeeEntry| p.outputs.iter().any(|o| e.addresses.iter().any(|a| a.script == o.txout.script));
+    let payees: Vec<_> = st.payees.iter().filter(pays).collect();
     v["earlier"] = st
         .approvals
         .iter()
         .filter(|a| {
             a.txid != p.txid
-                && (!a.status.settled() || a.status == Status::Mined && now < a.confirmed_at.max(a.release_at).saturating_add(DAY))
+                && (a.status.live() || matches!(a.status, Status::Mined | Status::OnChain) && now < a.confirmed_at.max(a.release_at).saturating_add(DAY))
                 && !a.inputs.iter().any(|i| p.inputs.iter().any(|j| j.prevout == *i))
         })
-        .flat_map(|a| a.paid.iter().filter(|(name, _)| pays(name)).map(move |(name, sats)| (a, name, sats)))
+        .flat_map(|a| payees.iter().map(move |e| (a, e.name.as_str(), a.paid_to(e))))
+        .filter(|(_, _, sats)| *sats > 0)
         .map(|(a, name, sats)| json!({"name": name, "sats": sats, "confirmed_at": a.confirmed_at}))
         .collect();
     v
@@ -782,7 +785,7 @@ impl App {
         if ok {
             self.extras = extras
                 .into_iter()
-                .filter(|e| st.approval(&e.txid).is_some())
+                .filter(|e| st.approvals.iter().any(|a| a.txid == e.txid))
                 .collect();
         }
         self.state = st;
@@ -942,7 +945,9 @@ impl App {
             Ok(e) => e,
             Err(e) => return json!({"result": "error", "error": e}),
         };
-        if !self.state.approvals.is_empty() || !self.state.payees.is_empty() {
+        // A cancelled payment is no approval. Its record stays, and counts again
+        // if its account is enrolled again and the payment turns up on chain.
+        if self.state.approvals.iter().any(|a| a.status != Status::Cancelled) || !self.state.payees.is_empty() {
             return json!({"result": "error", "error": "Remove every payee and approval before enrolling another account."});
         }
         let before = (self.enroll.clone(), self.enrollment.clone(), self.backup);
@@ -1175,11 +1180,13 @@ impl App {
         // say so here rather than show a MATCH whose Confirm must fail. After
         // the typed-intent branch above, so a differing instruction still
         // shows as REJECT and tampering.
-        if st.spent.contains(&p.txid) || st.approval(&p.txid).is_some_and(|a| a.status.settled()) {
-            return hold("This payment is already settled or invalidated on chain. It cannot be confirmed again.");
-        }
-        if let Some(why) = st.already_on_chain(&chain.spends, &p.txid, typed.as_ref()) {
-            return hold(why);
+        let status = st.approval(&p.txid).map(|a| a.status);
+        match st.already_on_chain(&chain.spends, &p.txid, typed.as_ref()) {
+            Some(why) if status.is_some_and(|s| s.live() || s == Status::OnChain) => return hold(why),
+            _ if st.spent.contains(&p.txid) || status.is_some_and(Status::settled) => {
+                return hold("This payment is already settled or invalidated on chain. It cannot be confirmed again.");
+            }
+            _ => {}
         }
         let s = summarize(&ctx, &p, self.network());
         let relay_error = (s.decision == Decision::Matched)
@@ -1279,11 +1286,11 @@ impl App {
     /// The held and released approvals that `which` picks, as the app lists them.
     fn in_force(&self, which: impl Fn(&ApprovalRecord) -> bool) -> Vec<Value> {
         let st = &self.state;
-        let picked = st.approvals.iter().filter(|a| !a.status.settled() && !st.spent.contains(&a.txid) && which(a));
+        let picked = st.approvals.iter().filter(|a| a.status.live() && !st.spent.contains(&a.txid) && which(a));
         picked
             .map(|a| {
                 let x = self.extras.iter().find(|e| e.txid == a.txid);
-                let paid = a.paid.iter().fold(0u64, |t, (_, sats)| t.saturating_add(*sats));
+                let paid = a.paid.iter().fold(0u64, |t, q| t.saturating_add(q.amount));
                 json!({
                     "txid": txid_display(&a.txid),
                     "status": codec::status_name(a.status),
@@ -1371,24 +1378,20 @@ impl App {
             Ok(x) => x,
             Err(e) => return error(&e),
         };
-        let enrolled = |s: &Bytes| {
-            let payee = self.state.payees.iter().find(|e| e.name == intended.payee);
-            payee.is_some_and(|e| e.addresses.iter().any(|a| a.script == *s))
-        };
-        let Some(script) = intended.script.clone().filter(enrolled) else {
+        let payee = self.state.payees.iter().find(|e| e.name == intended.payee);
+        let enrolled = |e: &&PayeeEntry| e.addresses.iter().any(|a| Some(&a.script) == intended.script.as_ref());
+        let (Some(payee), Some(script)) = (payee.filter(enrolled), intended.script.clone()) else {
             return error("This address is not in your payee book.");
         };
-        let same = (intended.payee.clone(), intended.amount);
         let this = [BriefLine {
             name: intended.payee.clone(),
             sats: intended.amount,
             address: address(self.network(), &script).map(|a| grouped(&a)).unwrap_or_default(),
         }];
-        // `paid` is a total per name. The address can also have been paid under
-        // another name, or together with the payee's other addresses.
-        let pays = |b: &BriefLine| (b.sats, &b.address) == (this[0].sats, &this[0].address);
+        // This much to the payee in total, or to this address beside its others.
         let mut already = self.in_force(|a| {
-            a.paid.contains(&same) || self.extras.iter().any(|x| x.txid == a.txid && x.brief.iter().any(pays))
+            a.paid_to(payee) == intended.amount
+                || a.paid.iter().any(|q| (&q.script, q.amount) == (&script, intended.amount))
         });
         if !already.is_empty() && !again {
             // It is this payment only if it pays this address this amount and
@@ -1522,7 +1525,7 @@ impl App {
     }
 
     fn cancel_only(&self, txid: &Txid) -> bool {
-        self.extras.iter().any(|e| e.txid == *txid && e.cancel_only)
+        self.state.approval(txid).is_some_and(|a| a.status == Status::Held) && self.extras.iter().any(|e| e.txid == *txid && e.cancel_only)
     }
 
     /// The summary of the payment on hold `id`, for the owner to read again
@@ -1623,6 +1626,12 @@ impl App {
         if let Err(v) = self.observe(sink, chain, now, false) {
             return v;
         }
+        // Never shown, and signed all the same: no longer on hold, and why.
+        if self.state.approval(&txid).is_some_and(|a| a.status == Status::OnChain) {
+            if let Some(why) = self.state.already_on_chain(&chain.spends, &txid, None) {
+                return hold(why);
+            }
+        }
         let expected = if action == Action::Release {
             Status::Held
         } else {
@@ -1708,6 +1717,8 @@ impl App {
             let Action::Confirm { built, .. } = action else {
                 return hold("Missing approval.");
             };
+            // A cancelled payment confirmed again starts afresh.
+            extras.retain(|e| e.txid != p.txid);
             extras.push(Extra {
                 txid: p.txid,
                 psbt: psbt.to_vec(),
@@ -1793,8 +1804,8 @@ impl App {
             Ok(t) => t,
             Err(e) => return json!({"result": "error", "error": e}),
         };
-        // Held -> Mined happens without any QR shown (SpentBySelf while
-        // held), so whether Aegis exposed a payment is read from its stored
+        // A held payment can turn up on chain without any QR shown
+        // (OnChain, then Mined), so whether Aegis exposed a payment is read from its stored
         // Relay bytes, not from the status alone.
         let status = self.state.approval(&txid).map(|a| a.status);
         let spent = self.state.spent.contains(&txid);
@@ -1803,13 +1814,13 @@ impl App {
             (Some(Status::Released), _, _) | (_, _, true) => {
                 return json!({"result": "already_exposed", "error": "The signing QR was already exposed. Cancellation cannot recall it."});
             }
-            (Some(Status::Mined), _, false) => {
+            (Some(Status::Mined | Status::OnChain), _, false) => {
                 return json!({"result": "already_confirmed", "error": "This payment is already confirmed on chain. No signing QR was shown by Aegis."});
             }
             (Some(Status::Voided), _, false) | (_, true, _) => {
                 return json!({"result": "already_settled", "error": "This payment is already settled or invalidated on chain."});
             }
-            (Some(Status::Held), false, false) | (None, false, false) => {}
+            (Some(Status::Held | Status::Cancelled) | None, false, false) => {}
         }
         let extras = self.extras.clone();
         match self.with_store(sink, 0, extras, |st, c| st.cancel(c, &txid)) {
@@ -1839,7 +1850,7 @@ impl App {
         {
             // Also after a send whose answer was lost: say what became of it.
             let (why, advice) = match self.state.approval(&txid).map(|a| a.status) {
-                Some(Status::Mined) => ("This payment is already confirmed on chain.", "Do not send or create it again."),
+                Some(Status::Mined | Status::OnChain) => ("This payment is already confirmed on chain.", "Do not send or create it again."),
                 Some(Status::Voided) => ("Another payment spent this one's coins, so this one can no longer confirm.", "Do not broadcast it."),
                 _ => ("No live released approval.", "Do not broadcast it."),
             };
@@ -2089,7 +2100,8 @@ impl App {
                     "method": match a.method { Method::Scanned => "scanned", Method::TypedAndConfirmed => "typed" },
                 })).collect::<Vec<_>>(),
             })).collect::<Vec<_>>(),
-            "approvals": st.approvals.iter().map(|a| {
+            // A cancelled one is kept only to count again if it turns up on chain.
+            "approvals": st.approvals.iter().filter(|a| a.status != Status::Cancelled).map(|a| {
                 let x = self.extras.iter().find(|e| e.txid == a.txid);
                 json!({
                     "txid": txid_display(&a.txid),

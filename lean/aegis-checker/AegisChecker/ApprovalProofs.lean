@@ -8,9 +8,9 @@ theorem initial_gate : InitialGateStmt := by
   refine ⟨?_, ?_, ?_⟩ <;> intro d <;> cases d <;> simp [initial]
 
 theorem transition_safety : TransitionSafetyStmt := by
-  refine ⟨?_, ?_, ?_, rfl, ?_, ?_, ?_, ?_, ?_, rfl, rfl, rfl, rfl⟩
-  · intro s ev hs
-    cases s <;> cases ev <;> simp [step] at hs ⊢
+  refine ⟨?_, ?_, ?_, rfl, ?_, ?_, ?_, ?_, ?_, ?_, rfl, rfl, rfl, rfl⟩
+  · intro s ev
+    cases s <;> cases ev <;> simp [step]
   · intro s ev hst hne
     cases s <;> cases ev <;> simp [step] at hst hne ⊢
   · intro s ev hev
@@ -25,6 +25,8 @@ theorem transition_safety : TransitionSafetyStmt := by
     cases s <;> rfl
   · intro s ev
     cases s <;> cases ev <;> simp [step, Status.settled]
+  · intro s
+    cases s <;> rfl
 
 theorem clock_discipline : ClockDisciplineStmt := by
   refine ⟨?_, ?_, ?_⟩
@@ -82,6 +84,18 @@ def stepCancelTombstones (s : Status) (ev : Event) : Option After :=
   | .held, .cancel => some .tombstone
   | _, _ => step s ev
 
+/-- Forgets a cancelled payment at once, so it never counts if it was mined (F-37). -/
+def stepCancelDrops (s : Status) (ev : Event) : Option After :=
+  match s, ev with
+  | .held, .cancel => some .drop
+  | _, _ => step s ev
+
+/-- Keeps a cancelled payment out of the limits although it is in a block. -/
+def stepCancelledStays (s : Status) (ev : Event) : Option After :=
+  match s, ev with
+  | .cancelled, .inBlock => some (.stay .cancelled)
+  | _, _ => step s ev
+
 def stepConflictReleases (s : Status) (ev : Event) : Option After :=
   match s, ev with
   | .held, .spentByOther => some (.stay .released)
@@ -110,16 +124,22 @@ theorem step_mined_voided_refuted : ¬ TransitionSafetyFor stepMinedVoided := by
   rcases h.2.2.2.2.2.2.1 .spentByOther (by decide) with h1 | h1 <;> cases h1
 
 theorem step_expire_drops_refuted : ¬ TransitionSafetyFor stepExpireDrops := by
-  intro h; exact h.1 .voided .expire (by decide) rfl
+  intro h; cases ((h.1 .voided .expire).mp rfl).1
 
 theorem step_cancel_tombstones_refuted : ¬ TransitionSafetyFor stepCancelTombstones := by
   intro h; have := h.2.2.2.1; cases this
+
+theorem step_cancel_drops_refuted : ¬ TransitionSafetyFor stepCancelDrops := by
+  intro h; cases ((h.1 .held .cancel).mp rfl).1
+
+theorem step_cancelled_stays_refuted : ¬ TransitionSafetyFor stepCancelledStays := by
+  intro h; cases h.2.2.2.2.2.2.2.2.2.1 .cancelled
 
 theorem step_conflict_releases_refuted : ¬ TransitionSafetyFor stepConflictReleases := by
   intro h; have := (h.2.1 .held .spentByOther rfl (by decide)).2; cases this
 
 theorem step_conflict_reholds_refuted : ¬ TransitionSafetyFor stepConflictReholds := by
-  intro h; cases h.2.2.2.2.2.2.2.2.2.2.1
+  intro h; cases h.2.2.2.2.2.2.2.2.2.2.2.1
 
 theorem date_unchecked_skew_refuted : ¬ ClockDisciplineFor dateUncheckedSkew := by
   intro h
@@ -147,6 +167,8 @@ theorem approval_statements_nonvacuous :
     ¬ TransitionSafetyFor stepMinedVoided ∧
     ¬ TransitionSafetyFor stepExpireDrops ∧
     ¬ TransitionSafetyFor stepCancelTombstones ∧
+    ¬ TransitionSafetyFor stepCancelDrops ∧
+    ¬ TransitionSafetyFor stepCancelledStays ∧
     ¬ TransitionSafetyFor stepConflictReleases ∧
     ¬ TransitionSafetyFor stepConflictReholds ∧
     ¬ ClockDisciplineFor dateUncheckedSkew ∧
@@ -154,7 +176,8 @@ theorem approval_statements_nonvacuous :
   ⟨rfl, rfl, rfl, rfl, by decide +kernel, by decide +kernel,
    initial_wait_releases_refuted, initial_hold_records_refuted,
    step_mined_voided_refuted, step_expire_drops_refuted,
-   step_cancel_tombstones_refuted, step_conflict_releases_refuted,
+   step_cancel_tombstones_refuted, step_cancel_drops_refuted, step_cancelled_stays_refuted,
+   step_conflict_releases_refuted,
    step_conflict_reholds_refuted,
    date_unchecked_skew_refuted, date_phone_only_refuted⟩
 

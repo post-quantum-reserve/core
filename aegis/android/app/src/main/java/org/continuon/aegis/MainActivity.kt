@@ -930,7 +930,7 @@ class MainActivity : Activity() {
             } else {
                 text(when (p.getString("status")) {
                     "voided" -> "Released, then replaced on chain"
-                    "mined" -> if (p.optBoolean("exposed")) "Released, then confirmed on chain" else "Confirmed on chain while on hold (no signing QR was shown)"
+                    "mined", "on_chain" -> if (p.optBoolean("exposed")) "Released, then confirmed on chain" else "On chain, but Aegis never showed its signing QR: it was signed another way. It counts in your limits."
                     else -> "Released to the signer"
                 }, size = 13f)
                 button("Show signing QR again", p.getBoolean("signable")) { reshow(txid) }

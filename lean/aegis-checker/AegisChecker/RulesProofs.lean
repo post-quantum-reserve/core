@@ -260,6 +260,58 @@ theorem match_amounts : MatchAmountsStmt := by
       · simp at hamt
     · simp at hamt
 
+theorem sum_filter_le {α : Type} (f : α → Nat) {a b : α → Bool} (h : ∀ x, a x = true → b x = true) :
+    ∀ l : List α, ((l.filter a).map f).sum ≤ ((l.filter b).map f).sum
+  | [] => Nat.le_refl _
+  | x :: xs => by
+    have ih := sum_filter_le f h xs
+    by_cases ha : a x = true
+    · simp only [List.filter_cons, ha, h x ha, ite_true, List.map_cons, List.sum_cons]; omega
+    · by_cases hb : b x = true
+      · simp only [List.filter_cons, ha, hb, ite_true, List.map_cons, List.sum_cons,
+          Bool.false_eq_true, ite_false]; omega
+      · simpa only [List.filter_cons, ha, hb, Bool.false_eq_true, ite_false] using ih
+
+theorem sum_map_le {α : Type} {f g : α → Nat} (h : ∀ x, f x ≤ g x) :
+    ∀ l : List α, (l.map f).sum ≤ (l.map g).sum
+  | [] => Nat.le_refl _
+  | x :: xs => by
+    have := sum_map_le h xs
+    have := h x
+    simp only [List.map_cons, List.sum_cons]; omega
+
+theorem onName_of_mem {ctx : Context} {e : Payee} (he : e ∈ ctx.payees) (s : Bytes)
+    (h : e.scripts.contains s = true) : onName ctx e s = true :=
+  List.any_eq_true.mpr ⟨e, he, by rw [h]; simp⟩
+
+theorem paysTo_le {ctx : Context} {e : Payee} (he : e ∈ ctx.payees) (p : Psbt) :
+    paysTo p e.scripts ≤ paidTo ctx p e := by
+  simp only [paysTo, paidTo, sumValues, List.map_map]
+  exact sum_filter_le _ (fun o h => onName_of_mem he _ h) _
+
+theorem approvedTo_le {ctx : Context} {e : Payee} (he : e ∈ ctx.payees) (p : Psbt) (len : Nat) :
+    approvedTo ctx p e.scripts len ≤ payeeWindowTotal ctx p e len := by
+  unfold approvedTo payeeWindowTotal counted
+  refine sum_map_le (fun h => ?_) _
+  refine sum_filter_le Paid.amount (fun q hq => ?_) h.paid
+  exact Bool.or_eq_true_iff.mpr (Or.inr (onName_of_mem he _ hq))
+
+theorem match_address_caps : MatchAddressCapsStmt := by
+  intro ctx p hm e he hpos
+  obtain ⟨_, -, -, -, -, -, -, -, -, -, -, -, hday, hmonth⟩ := match_amounts ctx p hm
+  have h1 := paysTo_le he p
+  have h2 := approvedTo_le he p day
+  have h3 := approvedTo_le he p (30 * day)
+  refine ⟨fun c hc => ?_, fun c hc => ?_⟩
+  · rcases hday e he c hc with h | h | h
+    · omega
+    · exact Or.inl (by omega)
+    · exact Or.inr h
+  · rcases hmonth e he c hc with h | h | h
+    · omega
+    · exact Or.inl (by omega)
+    · exact Or.inr h
+
 theorem relativeLock_ok {ctx : Context} {i : Input} (h : relativeLockFindings ctx i = [])
     (hf : relativeLock i.sequence = true → ctx.now ≤ ctx.chain.syncedAt + 3600) :
     relativeLockSatisfied ctx i = true := by
@@ -457,6 +509,29 @@ theorem acceptAll_fails_match_amounts_payee_window : ¬ MatchAmountsFor acceptAl
   revert this
   decide +kernel
 
+/-- The rule before addresses were counted: earlier payments count by name only. -/
+def checkByName (ctx : Context) (p : Psbt) : Decision :=
+  check { ctx with history := ctx.history.map (fun h =>
+    { h with paid := h.paid.map (fun q => { q with script := [] }) }) } p
+
+/-- Under it, a payee added again under another name starts from zero. -/
+theorem checkByName_fails_match_address_caps : ¬ MatchAddressCapsFor checkByName := by
+  intro h
+  have := (h r_payee_renamed_month_cap.ctx baseline (by decide +kernel) _ List.mem_cons_self
+    (by decide +kernel)).2 129999 rfl
+  revert this
+  decide +kernel
+
+theorem checkByName_fails_match_address_caps_day : ¬ MatchAddressCapsFor checkByName := by
+  intro h
+  have := (h r_payee_renamed_day_cap.ctx baseline (by decide +kernel) _ List.mem_cons_self
+    (by decide +kernel)).1 129999 rfl
+  revert this
+  decide +kernel
+
+theorem renamed_payee_match_reachable :
+    check r_payee_renamed_day_cap_at.ctx baseline = .matched := by decide +kernel
+
 /-- Every statement's hypothesis is reachable and a permissive candidate fails
 it (one theorem, so the axiom audit covers all of them). -/
 theorem statements_nonvacuous :
@@ -469,14 +544,16 @@ theorem statements_nonvacuous :
     check ctxBip21 r_bip21_match.psbt = .matched ∧ check r_rbf_disallowed.ctx baseline = .matched ∧
     check ctxPayeeOverMonth r_payee_cap_uninvolved.psbt = .matched ∧
     ¬ MatchPayeeAmountsFor acceptAll ∧ ¬ MatchSilentFieldsFor acceptAll ∧
-    ¬ MatchAmountsFor acceptAll :=
+    ¬ MatchAmountsFor acceptAll ∧ ¬ MatchAddressCapsFor checkByName ∧
+    check r_payee_renamed_day_cap_at.ctx baseline = .matched :=
   ⟨match_reachable, wait_reachable, reject_reachable.2, waiver_reachable,
    acceptAll_fails_match_iff, acceptAll_fails_reject_dominates, acceptAll_fails_wait_only,
    anyWaiver_fails_waiver, acceptAll_fails_match_outputs, acceptAll_fails_match_amounts,
    acceptAll_fails_match_silent_fields, acceptAll_fails_match_payee_amounts,
    intended_match_reachable, rbf_off_match_reachable, payee_window_match_reachable,
    acceptAll_fails_match_payee_amounts_intended, acceptAll_fails_match_silent_fields_rbf,
-   acceptAll_fails_match_amounts_payee_window⟩
+   acceptAll_fails_match_amounts_payee_window, checkByName_fails_match_address_caps,
+   renamed_payee_match_reachable⟩
 
 end NonVacuity
 

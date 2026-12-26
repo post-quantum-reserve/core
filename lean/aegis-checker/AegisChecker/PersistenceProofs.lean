@@ -28,10 +28,10 @@ structure PairOk (ver : Nat) (r : RawApprovalEntry) (x : RawExtraEntry) (a : App
   flags : ver ≠ 1 → r.voidedFlag = none ∧ r.minedFlag = none
   txid : a.txid = r.txid
   extra : e.txid = r.txid
-  held : a.status = .held → e.exposed = false ∧
+  held : (a.status = .held ∨ a.status = .onChain ∨ a.status = .cancelled) → e.exposed = false ∧
     ∃ h, a.hold = some h ∧ h.txid = a.txid ∧ h.confirmedAt = a.confirmedAt
   shown : (a.status = .released ∨ a.status = .voided) → e.exposed = true ∧ e.cancelOnly = false
-  cancel : e.cancelOnly = true → e.exposed = false ∧ (a.status = .held ∨ a.status = .mined)
+  cancel : e.cancelOnly = true → e.exposed = false ∧ a.status ≠ .released ∧ a.status ≠ .voided
   stored : StoredPairDecodes ver r x a e
 
 theorem parseStatus_noFlags {ver : Nat} {name : String} {vf mf : Option Bool} {st : Status}
@@ -41,7 +41,7 @@ theorem parseStatus_noFlags {ver : Nat} {name : String} {vf mf : Option Bool} {s
 
 theorem verifyExposure_ok {t : Txid} {st : Status} {hold : Option HoldRecord}
     {x : RawExtraEntry} {exp : Bool} (h : verifyExposure t st hold x = .ok exp) :
-    (st = .held → hold.isSome = true ∧ exp = false) ∧
+    ((st = .held ∨ st = .onChain ∨ st = .cancelled) → hold.isSome = true ∧ exp = false) ∧
     ((st = .released ∨ st = .voided) → exp = true) := by
   cases st <;> simp only [verifyExposure] at h <;> split at h <;>
     simp_all
@@ -54,21 +54,21 @@ theorem verifyExposure_stored {t : Txid} {st : Status} {hold : Option HoldRecord
     simp_all
 
 /-- The instruction step of `decodePair`, on its own. -/
-def intentStep (r : RawApprovalEntry) (x : RawExtraEntry) (status : Status) (exposed : Bool) :
+def intentStep (r : RawApprovalEntry) (x : RawExtraEntry) (_status : Status) (exposed : Bool) :
     Except String (Option Intended × Bool) :=
   match r.intent with
   | .none => .ok (none, false)
   | .valid i =>
     if intentMatches r x i then .ok (some i, false)
-    else if !exposed && (status == .held || status == .mined) then .ok (none, true)
+    else if !exposed then .ok (none, true)
     else .error "inconsistent instruction on exposed approval"
   | .unavailable =>
-    if !exposed && (status == .held || status == .mined) then .ok (none, true)
+    if !exposed then .ok (none, true)
     else .error "unreadable instruction on exposed approval"
 
 theorem intentStep_ok {r : RawApprovalEntry} {x : RawExtraEntry} {st : Status} {exp : Bool}
     {i : Option Intended} {co : Bool} (h : intentStep r x st exp = .ok (i, co)) :
-    co = true → exp = false ∧ (st = .held ∨ st = .mined) := by
+    co = true → exp = false := by
   intro hco
   subst hco
   unfold intentStep at h
@@ -131,7 +131,7 @@ theorem decodePair_ok {ver : Nat} {r : RawApprovalEntry} {x : RawExtraEntry}
       obtain ⟨st, exp, i, co, hp, hv, hi, rfl, rfl⟩ := tail
       have hvx := verifyExposure_ok hv
       have hco := intentStep_ok hi
-      refine ⟨fun hv => parseStatus_noFlags hp hv, rfl, rfl, fun hst => ?_, fun hst => ?_, hco, ?_⟩
+      refine ⟨fun hv => parseStatus_noFlags hp hv, rfl, rfl, fun hst => ?_, fun hst => ?_, fun hc => ⟨hco hc, ?_, ?_⟩, ?_⟩
       · obtain ⟨hs, he⟩ := hvx.1 hst
         obtain ⟨q, hq⟩ := Option.isSome_iff_exists.mp hs
         exact ⟨he, q, hq, hid q hq⟩
@@ -139,7 +139,9 @@ theorem decodePair_ok {ver : Nat} {r : RawApprovalEntry} {x : RawExtraEntry}
         refine ⟨he, ?_⟩
         cases co with
         | false => rfl
-        | true => rw [he] at hco; cases (hco rfl).1
+        | true => rw [he] at hco; cases hco rfl
+      · exact fun hst => by have := hvx.2 (Or.inl hst); rw [hco hc] at this; cases this
+      · exact fun hst => by have := hvx.2 (Or.inr hst); rw [hco hc] at this; cases this
       · obtain ⟨hs1, hs2⟩ := verifyExposure_stored hv
         obtain ⟨hi1, hi2, hi3⟩ := intentStep_stored hi
         exact ⟨(by simpa using hx : r.txid = x.txid).symm, by simpa using hpsbt, rfl, rfl, rfl, rfl, rfl, rfl,
@@ -298,7 +300,7 @@ theorem decoded_ledger_wf {doc : RawLedgerDoc} {out : DecodedLedger}
   obtain ⟨-, -, -, -, h1, h2, h3, hlen, h4, -⟩ := ledger_decoding_strictness doc out h
   refine ⟨h1, h2, h3, fun a ha hst => ?_⟩
   obtain ⟨e, he⟩ := mem_zip_of_eq_len hlen a ha
-  exact ((h4 (a, e) he).2.1 hst).2
+  exact ((h4 (a, e) he).2.1 (Or.inl hst)).2
 
 theorem rulesEq_refl (r : Rules) : rulesEq r r = true := by cases r; simp [rulesEq]
 theorem configEq_refl (c : ConfigSnapshot) : configEq c c = true := by cases c; simp [configEq, rulesEq_refl]
@@ -560,7 +562,7 @@ def sampleHold : HoldRecord := { txid := sampleTxid, confirmedAt := 100, tipAtCo
 def validV2Doc : RawLedgerDoc :=
   { version := 2
     approvals := [{ txid := sampleTxid, confirmedAt := 100, debit := 5000,
-                    paid := [("alice", 5000)], reserved := [], inputs := [],
+                    paid := [⟨"alice", [0x01], 5000⟩], reserved := [], inputs := [],
                     statusName := "held", voidedFlag := none, minedFlag := none,
                     hold := some sampleHold, releaseAt := 86500, intent := .unavailable }]
     spent := []
@@ -599,7 +601,7 @@ def shownHeldDoc : RawLedgerDoc :=
 /-- What `decodeLedger` gives for `validV2Doc`, with a chosen debit and `cancelOnly`. -/
 def heldLedger (debit : Nat) (cancelOnly : Bool) : DecodedLedger :=
   { approvals := [{ txid := sampleTxid, confirmedAt := 100, debit := debit,
-                    paid := [("alice", 5000)], reserved := [], inputs := [], status := .held,
+                    paid := [⟨"alice", [0x01], 5000⟩], reserved := [], inputs := [], status := .held,
                     hold := some sampleHold, releaseAt := 86500, intended := none }]
     spent := []
     extras := [{ txid := sampleTxid, exposed := false, cancelOnly := cancelOnly }] }

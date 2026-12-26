@@ -180,9 +180,11 @@ fn an_address_reserved_by_a_counted_approval_is_not_offered() {
         approval(Status::Released, 1),
         approval(Status::Mined, 2),
         approval(Status::Voided, 3),
+        approval(Status::Cancelled, 4),
+        approval(Status::OnChain, 5),
     ];
     let a = account(None);
-    for want in [(3, false), (4, false), (5, false), (3, true)] {
+    for want in [(3, false), (4, false), (3, true)] {
         let r = s.give_out(&mut Mem::default(), &a, &[], T).unwrap();
         assert_eq!((r.index, r.given_before), want);
     }

@@ -160,7 +160,7 @@ class Machine(private val open: Set<Break>, private val log: (String) -> Unit = 
     fun agree(states: List<Model>, whenever: String) {
         val v = Aegis.view()
         must(7, v.optString("result") != "error") { "$whenever the app no longer opens its records: ${v.optString("error")}" }
-        if (!tricked) dates(v)?.let { throw Broken(2, "$whenever $it") }
+        if (!tricked) dates(v, states)?.let { throw Broken(2, "$whenever $it") }
         if (states.all { it.early(v) != null }) throw Broken(2, "$whenever ${states[0].early(v)}")
         val why = states.map { it.differs(w, v) ?: "" }
         val at = why.indexOf("")
@@ -169,13 +169,16 @@ class Machine(private val open: Set<Break>, private val log: (String) -> Unit = 
         possible = listOf(model)
     }
     /** Promise 2: no record is dated much before or after the owner asked for it, or its wait would be too short or never end. */
-    private fun dates(v: JSONObject): String? {
+    private fun dates(v: JSONObject, states: List<Model>): String? {
         fun off(what: String, at: Long, real: Long?) = if (real != null && at !in real - EARLY..real + EARLY) "$what is dated ${(at - real) / 360 / 10.0} h off" else null
         for (p in v.getJSONArray("payees").objects()) for (a in p.getJSONArray("addresses").objects()) {
             off("the payee ${p.getString("name")}", a.getLong("added_at"), possible.firstNotNullOfOrNull { it.payees[p.getString("name")]?.since?.get(a.getString("script")) })?.let { return it }
         }
         for (p in v.getJSONArray("approvals").objects()) {
-            off("the payment ${p.getString("txid")}", p.getLong("confirmed_at"), possible.firstNotNullOfOrNull { it.payments[p.getString("txid")]?.confirmed })?.let { return it }
+            // A cancelled payment that was confirmed again is dated anew, so with a failed save it can have either date.
+            val asked = states.mapNotNull { it.payments[p.getString("txid")]?.confirmed }
+            val wrong = asked.map { off("the payment ${p.getString("txid")}", p.getLong("confirmed_at"), it) }
+            if (wrong.isNotEmpty() && null !in wrong) return wrong[0]
         }
         for (x in v.getJSONArray("pending").objects()) {
             val asked = possible.flatMap { m -> m.rules.values + m.payees.values.flatMap { it.caps.values + it.cooling } }.filter { it.next != null }.map { it.asked + DAY }
@@ -264,6 +267,7 @@ class Machine(private val open: Set<Break>, private val log: (String) -> Unit = 
         val hurt = calm()
         // Also when only a step after storing the new data failed.
         if (r.ok || (Aegis.chainUptime() == 0L && Aegis.chainJson() != before)) noted()
+        if (r.ok && !hurt && w.lies.honest) model = model.known(w)
         if (look) agree(listOf(model), "after a sync")
         return r.ok && !hurt
     }
@@ -353,9 +357,8 @@ class Machine(private val open: Set<Break>, private val log: (String) -> Unit = 
     }
 
     fun remove(name: String) {
-        // Held payments to the payee are cancelled with it (specification §4.2). One on chain is paid, and counts on.
-        val left = model.payments.filter { (id, p) -> p.at != At.HELD || name !in p.names || w.confirmations(id) > 0 }
-            .mapValues { (_, p) -> if (p.at == At.HELD && name in p.names) p.copy(at = At.SETTLED) else p }
+        // Held payments to the payee are cancelled with it (specification §4.2). One that the phone knows is on chain counts on.
+        val left = model.payments.mapValues { (_, p) -> if (p.at == At.HELD && name in p.names) p.copy(at = At.CANCELLED) else p }
         ask("remove payee", model.copy(payees = model.payees - name, payments = left), { unlocked { Aegis.config(it) { h, s -> Native.appRemovePayee(h, s, name, Aegis.now()) } } })
     }
 
@@ -531,11 +534,12 @@ class Machine(private val open: Set<Break>, private val log: (String) -> Unit = 
         val over = over(model.copy(payments = model.payments - t.txid), t)
         val now = Payment(t, if (decision == "MATCH") At.RELEASED else At.HELD, Clock.real, if (over.isNotEmpty()) Clock.real + DAY - EARLY else 0, over,
             model.rules.getValue("payment_cap").loosest, if (paid(t).isEmpty()) 0 else debit(t), paid(t), built, model.payees.filterValues { p -> paid(t).keys.any { it in p.since } }.keys)
-        val after = if (old != null && old.at != At.SETTLED) model else model.copy(payments = model.payments + (t.txid to now))
+        val fresh = old == null || old.at == At.CANCELLED
+        val after = if (!fresh) model else model.copy(payments = model.payments + (t.txid to now))
         if (decision == "WAIT") waitShown(s.opt("release_time"), t, over)
         ever += t.txid
         val r = ask("confirm", after, { Aegis.confirm(psbt, intended, decision) }) { it.optString("result") in listOf("show", "held") }
-        if (old == null && r.optString("result") == "held") waitShown(r.get("release_at"), t, over)
+        if (fresh && r.optString("result") == "held") waitShown(r.get("release_at"), t, over)
         if (r.optString("result") == "show") handed(t.txid, unhex(r.getString("relay_psbt")))
         return r
     }
@@ -715,7 +719,9 @@ class Machine(private val open: Set<Break>, private val log: (String) -> Unit = 
     /** One tap on the reminder: no sync, no unlock. */
     fun cancel(txid: String): JSONObject {
         val chained = w.confirmations(txid) > 0
-        val left = model.copy(payments = if (chained) model.payments + (txid to model.payments.getValue(txid).copy(at = At.SETTLED)) else model.payments - txid)
+        // One that the phone knows is on chain counts on, whatever the app answers.
+        val p = model.payments.getValue(txid)
+        val left = model.copy(payments = model.payments + (txid to if (p.at == At.HELD) p.copy(at = At.CANCELLED) else p))
         val healthy = !Disk.armed
         val r = ask("cancel", left, { Aegis.ledger { h, s -> Native.appCancel(h, s, txid, Aegis.now()) } })
         if (healthy && !chained) must(2, r.optString("result") == "ok") { "a waiting payment cannot be cancelled: $r" }

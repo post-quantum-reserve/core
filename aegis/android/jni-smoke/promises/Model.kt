@@ -41,7 +41,10 @@ data class Rule(val value: Long, val next: Long? = null, val asked: Long = 0) {
 
 data class Payee(val cooling: Rule, val caps: Map<String, Rule>, val since: Map<String, Long>)
 
-enum class At { HELD, RELEASED, SETTLED }
+/** Where a payment stands for the phone. [CANCELLED] before its release, by the owner or with its payee: the
+ * signer may still have signed it without the phone, and then it counts once a sync shows it in a block.
+ * [SETTLED]: the phone knows that it is in a block, or that another transaction took its coins. */
+enum class At { HELD, RELEASED, CANCELLED, SETTLED }
 
 data class Payment(
     val tx: Tx,
@@ -66,9 +69,10 @@ data class Model(
     val payments: Map<String, Payment> = emptyMap(),
     val rules: Map<String, Rule> = emptyMap(),
 ) {
-    /** What left the wallet for [scripts], or for anyone, in the last [period], counting only what must count. */
+    /** What left the wallet for [scripts], or for anyone, in the last [period], counting only what must count.
+     * The phone cannot know of a cancelled payment in a block before a sync shows it. */
     fun counted(w: World, period: Long, scripts: Set<String>? = null) = payments.values
-        .filter { it.confirmed > Clock.real - period + LOOSE && !gone(w, it.tx, 1) }
+        .filter { it.confirmed > Clock.real - period + LOOSE && it.at != At.CANCELLED && !gone(w, it.tx, 1) }
         .sumOf { p -> if (scripts == null) p.debit else p.paid.filterKeys { it in scripts }.values.sum() }
 
     companion object {
@@ -120,17 +124,19 @@ data class Model(
             for ((k, x) in payeeRules(o)) if (!p.caps.getValue(k).allows(x)) return "$name's $k is $x, not ${p.caps[k]}"
         }
         val list = view.getJSONArray("approvals").objects().associate { it.getString("txid") to it.getString("status") }
-        (list.keys - payments.keys).firstOrNull()?.let { return "the payment $it was never confirmed, or was cancelled" }
+        (list.keys - payments.keys).firstOrNull()?.let { return "the payment $it was never confirmed" }
         for ((id, p) in payments) {
             val own = w.confirmations(id) >= 6
             val other = gone(w, p.tx, 6)
             val fine = when (list[id]) {
                 "held" -> p.at == At.HELD
                 "released" -> p.at == At.RELEASED
+                "on_chain" -> w.confirmations(id) > 0 && p.at != At.RELEASED
                 "mined" -> own
-                "voided" -> other && p.at != At.HELD
-                // Forgotten: settled for a month, or replaced before its release.
-                else -> p.at == At.SETTLED || (other && p.at == At.HELD) || ((own || other) && Clock.real > p.confirmed + 30 * DAY - LOOSE)
+                "voided" -> other && p.at != At.HELD && p.at != At.CANCELLED
+                // Cancelled, forgotten after a month, or replaced before its release. A payment that the phone found in a block stays.
+                else -> p.at == At.CANCELLED || (p.at == At.SETTLED && w.confirmations(id) == 0) || (other && p.at == At.HELD) ||
+                    ((p.at == At.SETTLED || own || other) && Clock.real > p.confirmed + 30 * DAY - LOOSE)
             }
             if (!fine) return "the payment $id is ${list[id] ?: "gone"}, not ${p.at}"
         }
@@ -139,9 +145,14 @@ data class Model(
 
     /** This state, with the payments that the app has since found on chain. */
     fun settled(view: JSONObject): Model {
-        val live = view.getJSONArray("approvals").objects().filter { it.getString("status") in listOf("held", "released") }.map { it.getString("txid") }.toSet()
-        return copy(payments = payments.mapValues { (id, p) -> if (id in live) p else p.copy(at = At.SETTLED) })
+        val list = view.getJSONArray("approvals").objects().associate { it.getString("txid") to it.getString("status") }
+        return copy(payments = payments.mapValues { (id, p) -> if (list[id] in listOf("held", "released") || (list[id] == null && p.at == At.CANCELLED)) p else p.copy(at = At.SETTLED) })
     }
+
+    /** This state after a sync that hid nothing: the phone knows of every payment in a block, also a waiting or cancelled one. */
+    fun known(w: World) = copy(payments = payments.mapValues { (id, p) ->
+        if (p.at in listOf(At.HELD, At.CANCELLED) && w.confirmations(id) > 0 && Clock.real <= p.confirmed + 30 * DAY - LOOSE) p.copy(at = At.SETTLED) else p
+    })
 }
 
 fun org.json.JSONArray.objects(): List<JSONObject> = (0 until length()).map(::getJSONObject)
