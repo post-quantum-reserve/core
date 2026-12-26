@@ -51,7 +51,7 @@ The job compiles Mathlib and Aeneas each time. A cache would save about 15 minut
 
 ## Run it
 
-On x86_64 Linux, with bubblewrap (`sudo apt-get install bubblewrap`):
+On x86_64 Linux, with bubblewrap (`sudo apt-get install bubblewrap`). Ubuntu 24.04 blocks its sandbox by default, and 26.04 does not.
 
 ```bash
 ./install.sh /tmp/rules-tools      # pinned tools, about 5 GB with the Rust nightly

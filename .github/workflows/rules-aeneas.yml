@@ -22,7 +22,8 @@ concurrency:
 jobs:
   prove:
     name: Rule Code Proofs
-    runs-on: ubuntu-24.04
+    # On ubuntu-24.04, AppArmor does not let bubblewrap make the sandbox for the proofs.
+    runs-on: ubuntu-26.04
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
