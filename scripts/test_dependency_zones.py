@@ -334,6 +334,10 @@ class Zone1FirewallTests(DependencyZoneFixtureCase):
                 "after-item",
                 "pub mod sub {}\n#![forbid(unsafe_code)]\n",
             ),
+            (
+                "after-a-lone-carriage-return",
+                "// text\r#![forbid(unsafe_code)]\npub fn f(x: &u8) -> u8 { unsafe { *(x as *const u8) } }\n",
+            ),
         ):
             with self.subTest(label):
                 self.files = base_files()

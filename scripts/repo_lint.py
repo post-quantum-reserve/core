@@ -10,8 +10,10 @@ import os
 from pathlib import Path
 import re
 import stat
+import subprocess
 import sys
 import tomllib
+import unicodedata
 
 
 CODE_ROOT = Path(__file__).resolve().parent.parent
@@ -2656,6 +2658,70 @@ def check_skills_and_bridge(files_root: Path) -> list[LintFinding]:
     return findings
 
 
+# Published by others and checked by its SHA-256, so its CRLF line ends stay.
+CRLF_FILES = frozenset({"crates/aegis-check/tests/data/bip340_test_vectors.csv"})
+# Formats that are not text. Such a file passes only if it is not valid UTF-8 either.
+BINARY_SUFFIXES = (".gif", ".ico", ".jpeg", ".jpg", ".pdf", ".png", ".webp", ".woff2")
+
+
+def _tracked_files(root: Path) -> list[Path]:
+    """Every regular file that git tracks, or without a git checkout every file but build output."""
+    if os.path.lexists(root / ".git"):
+        listed = subprocess.run(["git", "-C", str(root), "ls-files", "-z"], capture_output=True, check=True).stdout
+        paths = {root / os.fsdecode(name) for name in listed.split(b"\0") if name}
+    else:
+        paths = set()
+        for folder, folders, names in os.walk(root):
+            folders[:] = [d for d in folders if d not in {".lake", "__pycache__", "node_modules", "target"}]
+            paths.update(Path(folder, name) for name in names)
+    return sorted(path for path in paths if not path.is_symlink())
+
+
+def check_text_characters(files_root: Path) -> list[LintFinding]:
+    """TEXT: no character that two programs can read differently (#733).
+
+    Python ends a line at a lone carriage return and Rust, bash and Lean do not, so one line can be
+    a comment for a check and code for the program. The only control character or space allowed
+    in a text file is a tab, a line feed or a plain space. Format characters, such as those that
+    change the direction of the text, are refused too.
+    """
+    root = files_root.resolve()
+    try:
+        paths = _tracked_files(root)
+    except (OSError, subprocess.CalledProcessError) as exc:
+        return [LintFinding("TEXT", ".", 0, f"Cannot list the files that git tracks: {exc}")]
+    findings: list[LintFinding] = []
+    for path in paths:
+        rel = path.relative_to(root).as_posix()
+        data, read_finding = _read_contained_regular_bytes(root, path, "TEXT")
+        if read_finding is not None:
+            findings.append(read_finding)
+        if data is None:
+            continue
+        try:
+            text = data.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            if not rel.endswith(BINARY_SUFFIXES):
+                findings.append(LintFinding("TEXT", rel, data.count(b"\n", 0, exc.start) + 1, "Not valid UTF-8."))
+            continue
+        if rel in CRLF_FILES:
+            text = text.replace("\r\n", "\n")
+        bad = {c for c in set(text) - set("\t\n ") if unicodedata.category(c) in {"Cc", "Cf", "Zl", "Zp", "Zs"}}
+        if bad:
+            first = min(text.index(c) for c in bad)
+            names = ", ".join(f"U+{ord(c):04X}" for c in sorted(bad))
+            findings.append(
+                LintFinding(
+                    "TEXT",
+                    rel,
+                    text.count("\n", 0, first) + 1,
+                    f"Contains {names}, which two programs can read differently. Use LF line ends and plain "
+                    "spaces, and write such a character as an escape.",
+                )
+            )
+    return findings
+
+
 def _load_trusted_leaderboard_module(code_root: Path):
     """Load generate_leaderboard.py strictly from CODE_ROOT (never from untrusted FILES_ROOT)."""
     gen_path = code_root / "scripts" / "generate_leaderboard.py"
@@ -3542,6 +3608,7 @@ def run_lints(
     findings.extend(check_rust_consensus_rules(files_root))
     findings.extend(check_lean_rules(files_root))
     findings.extend(check_skills_and_bridge(files_root))
+    findings.extend(check_text_characters(files_root))
     findings.extend(check_leaderboard_parity(files_root, code_root=code_root, skip_leaderboard=skip_leaderboard))
     findings.extend(check_lessons_register(files_root, code_root=code_root))
     findings.extend(check_discovery_manifests(files_root))
@@ -3629,6 +3696,7 @@ def main(argv: list[str] | None = None) -> int:
         ("L001-L003 (Rust consensus bounds, panics & float ban)", check_rust_consensus_rules(files_root)),
         ("L005,L007 (Lean safety & Gate G2 package completeness)", check_lean_rules(files_root)),
         ("L006 (Skills portability, symlinks & CLAUDE.md bridge)", check_skills_and_bridge(files_root)),
+        ("TEXT (No hidden characters or odd line ends in any file)", check_text_characters(files_root)),
         (
             "L010 (LEDGER.json & LEADERBOARD.md parity)",
             check_leaderboard_parity(files_root, code_root=CODE_ROOT, skip_leaderboard=skip_leaderboard),
