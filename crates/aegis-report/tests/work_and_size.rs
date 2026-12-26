@@ -297,6 +297,39 @@ fn four_thousand_cooling_off_payee_outputs_report_is_under_5_mb() {
     );
 }
 
+/// #686, F-09: the first unknown output is a change address that another
+/// approved payment has used, which is no sign of a bad computer. An unknown
+/// output that is one stays in the report, however many outputs come before it.
+#[test]
+fn a_harmless_finding_does_not_push_out_one_that_points_to_tampering() {
+    let mut ctx = cooling_context();
+    // BIP 84 test vector: account 0, first change address.
+    let mut change = vec![0x00, 0x14];
+    change.extend_from_slice(&[
+        0x3e, 0xfd, 0xf6, 0xc5, 0xa6, 0x6b, 0xc9, 0xa9, 0x9b, 0x54, 0x67, 0x1a, 0x01, 0x20, 0x2d,
+        0x2b, 0x47, 0x0a, 0xbc, 0x3a,
+    ]);
+    ctx.chain.used.push(change.clone());
+    ctx.chain.reserved = vec![(change.clone(), [0x33; 32]), (change.clone(), [0x34; 32])];
+    let mut outputs = vec![plain_output(1_000, change)];
+    outputs.extend(vec![plain_output(1_000, PAYEE_SCRIPT.to_vec()); 300]);
+    outputs.push(plain_output(1_000, unknown_p2wpkh(7)));
+    let psbt = psbt_with(vec![verified_owner_input([0x23; 32], 0, 400_000)], outputs);
+    let r = build_psbt_report(&ctx, &psbt, &meta(), ReportScope::Default).unwrap();
+    let r: Value = serde_json::from_str(&r).unwrap();
+    let unknown: Vec<_> = r["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["rule"] == "unknown_output")
+        .map(|f| (f["output"].as_u64().unwrap(), f["tampering"] == true))
+        .collect();
+    assert_eq!(unknown, [(0, false), (301, true)]);
+    let outputs = r["outputs"].as_array().unwrap();
+    assert_eq!(outputs.len(), MAX_LISTED);
+    assert_eq!(outputs.last().unwrap()["index"], 301);
+}
+
 // ---------------------------------------------------------------- build_signed_report scaling
 
 #[test]
