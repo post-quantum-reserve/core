@@ -1,7 +1,9 @@
 import Lake
 open Lake DSL
 
-package «monetary-invariants»
+package «monetary-invariants» where
+  -- A misspelt type in a signature is an error, not a new implicit variable.
+  leanOptions := #[⟨`autoImplicit, false⟩]
 
 require CoreLemmas from "../CoreLemmas"
 

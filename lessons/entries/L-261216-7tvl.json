@@ -8,6 +8,7 @@
     "lean/CoreLemmas/Axioms.lean",
     "lean/mersenne31/Axioms.lean",
     "lean/monetary-invariants/Axioms.lean",
+    "scripts/test_g2_stmt_binding.py",
     "scripts/test_repo_lint.py",
     "aegis/payments/pilot/replay.sh"
   ],

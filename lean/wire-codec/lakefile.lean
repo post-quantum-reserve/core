@@ -1,7 +1,9 @@
 import Lake
 open Lake DSL
 
-package «wire-codec»
+package «wire-codec» where
+  -- A misspelt type in a signature is an error, not a new implicit variable.
+  leanOptions := #[⟨`autoImplicit, false⟩]
 
 require «domain-merkle» from "../domain-merkle"
 

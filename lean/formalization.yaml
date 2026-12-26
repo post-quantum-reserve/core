@@ -282,6 +282,7 @@ packages:
       locked_reduction: "Two-fold reduction. fastReduce correctness is bounded to inputs below 2^62."
       extended_reduction: "Three-fold reduction below 2^64 and agreement below 2^62. No full-width export."
       field: "Ring laws including additive inverse. No Lean theorem for multiplicative inverse."
+      non_vacuity: "A wrong operation fails each locked statement (L-261216-qzii)."
     theorems:
       - id: reduce_step_mod
         symbol: Mersenne31.reduceStep_mod
@@ -345,6 +346,62 @@ packages:
         scope: field
         vector_samples: [field_op_vectors]
         status: verified
+      - id: mersenne31_low_bits_fail_reduce_step
+        symbol: Mersenne31.low_bits_fail_reduce_step
+        source: lean/mersenne31/Mersenne31/Mersenne31Proofs.lean
+        spec_locked: false
+        scope: non_vacuity
+        vector_samples: []
+        status: verified
+      - id: mersenne31_no_final_sub_fails_eq_mod
+        symbol: Mersenne31.no_final_sub_fails_eq_mod
+        source: lean/mersenne31/Mersenne31/Mersenne31Proofs.lean
+        spec_locked: false
+        scope: non_vacuity
+        vector_samples: []
+        status: verified
+      - id: mersenne31_no_final_sub_fails_closure
+        symbol: Mersenne31.no_final_sub_fails_closure
+        source: lean/mersenne31/Mersenne31/Mersenne31Proofs.lean
+        spec_locked: false
+        scope: non_vacuity
+        vector_samples: []
+        status: verified
+      - id: mersenne31_raw_add_fails_closure
+        symbol: Mersenne31.raw_add_fails_closure
+        source: lean/mersenne31/Mersenne31/Mersenne31Proofs.lean
+        spec_locked: false
+        scope: non_vacuity
+        vector_samples: []
+        status: verified
+      - id: mersenne31_sub_fails_comm
+        symbol: Mersenne31.sub_fails_comm
+        source: lean/mersenne31/Mersenne31/Mersenne31Proofs.lean
+        spec_locked: false
+        scope: non_vacuity
+        vector_samples: []
+        status: verified
+      - id: mersenne31_sub_fails_assoc
+        symbol: Mersenne31.sub_fails_assoc
+        source: lean/mersenne31/Mersenne31/Mersenne31Proofs.lean
+        spec_locked: false
+        scope: non_vacuity
+        vector_samples: []
+        status: verified
+      - id: mersenne31_add_for_mul_fails_distrib
+        symbol: Mersenne31.add_for_mul_fails_distrib
+        source: lean/mersenne31/Mersenne31/Mersenne31Proofs.lean
+        spec_locked: false
+        scope: non_vacuity
+        vector_samples: []
+        status: verified
+      - id: mersenne31_identity_neg_fails_inverse
+        symbol: Mersenne31.identity_neg_fails_inverse
+        source: lean/mersenne31/Mersenne31/Mersenne31Proofs.lean
+        spec_locked: false
+        scope: non_vacuity
+        vector_samples: []
+        status: verified
   - name: domain-merkle
     path: lean/domain-merkle
     mapped_rust_crate: crates/core-types
@@ -359,7 +416,7 @@ packages:
     scopes:
       membership: "Honest path completeness and index bounds. Sample vectors use a toy hash."
       extraction: "Opening-local collision witnesses under a 32-byte hash contract. Padding covers claimed counts of the committed depth, cross-depth all others. No claim of hash hardness."
-      non_vacuity: "The cross-depth statement is false when the node tag equals the leaf tag, and its hypotheses are reachable at a smaller and a larger claimed depth."
+      non_vacuity: "A wrong verifier fails each locked statement (L-261216-qzii). The cross-depth statement is also false when the node tag equals the leaf tag, and its hypotheses are reachable at a smaller and a larger claimed depth."
       arithmetic: "Tree depth bound."
     theorems:
       - id: domain_merkle_completeness
@@ -477,6 +534,41 @@ packages:
         status: verified
       - id: domain_merkle_cross_depth_hypotheses_reachable
         symbol: DomainMerkle.cross_depth_hypotheses_reachable
+        source: lean/domain-merkle/DomainMerkle/DomainMerkleProofs.lean
+        spec_locked: false
+        scope: non_vacuity
+        vector_samples: []
+        status: verified
+      - id: domain_merkle_off_by_one_fails_completeness
+        symbol: DomainMerkle.off_by_one_fails_completeness
+        source: lean/domain-merkle/DomainMerkle/DomainMerkleProofs.lean
+        spec_locked: false
+        scope: non_vacuity
+        vector_samples: []
+        status: verified
+      - id: domain_merkle_accept_all_fails_soundness
+        symbol: DomainMerkle.accept_all_fails_soundness
+        source: lean/domain-merkle/DomainMerkle/DomainMerkleProofs.lean
+        spec_locked: false
+        scope: non_vacuity
+        vector_samples: []
+        status: verified
+      - id: domain_merkle_accept_all_fails_binding
+        symbol: DomainMerkle.accept_all_fails_binding
+        source: lean/domain-merkle/DomainMerkle/DomainMerkleProofs.lean
+        spec_locked: false
+        scope: non_vacuity
+        vector_samples: []
+        status: verified
+      - id: domain_merkle_accept_all_fails_padding
+        symbol: DomainMerkle.accept_all_fails_padding
+        source: lean/domain-merkle/DomainMerkle/DomainMerkleProofs.lean
+        spec_locked: false
+        scope: non_vacuity
+        vector_samples: []
+        status: verified
+      - id: domain_merkle_no_depth_check_fails_cross_depth
+        symbol: DomainMerkle.no_depth_check_fails_cross_depth
         source: lean/domain-merkle/DomainMerkle/DomainMerkleProofs.lean
         spec_locked: false
         scope: non_vacuity

@@ -26,6 +26,13 @@ REQUIRED_BOUND_PACKAGES = frozenset({
 # test.
 PENDING_BOUND_PACKAGES: frozenset[str] = frozenset()
 
+# Packages with locked statements that do not carry the shared copy of the refutation check,
+# each with the reason. Every other one must.
+OWN_REFUTATION_CHECK = {
+    "aegis-checker": "has an older copy that also lists the allowed definitions (#320)",
+    "monetary-invariants": "no refutation check yet (#294)",
+}
+
 
 def strip_lean_comments(src: str) -> str:
     no_blocks = re.sub(r"/-.*?-/", "", src, flags=re.DOTALL)
@@ -104,6 +111,17 @@ def parse_axioms_triples(axioms_src: str) -> list[tuple[str, str, str]]:
     return [(thm, stmt, spec_mod) for thm, stmt in pairs]
 
 
+def locked_spec_files() -> dict[str, list[str]]:
+    """The locked spec files of each package that has any, from formalization.yaml."""
+    inventory = read_text("lean/formalization.yaml").split("\npackages:\n", 1)[1]
+    found = {}
+    for block in inventory.split("  - name: ")[1:]:
+        section = re.search(r"(?m)^    locked_spec_files:\n((?:      - \S+\n)+)", block)
+        if section:
+            found[block.splitlines()[0].strip()] = re.findall(r"- (\S+)", section[1])
+    return found
+
+
 class G2StmtBindingTests(unittest.TestCase):
     def test_formalization_locked_statements_match_axioms_bindings(self) -> None:
         inventory = read_text("lean/formalization.yaml").split("\npackages:\n", 1)[1]
@@ -138,6 +156,46 @@ class G2StmtBindingTests(unittest.TestCase):
                 checked.add(pkg_name)
         self.assertTrue(REQUIRED_BOUND_PACKAGES.issubset(checked))
 
+    def test_packages_share_one_refutation_check(self) -> None:
+        """The Lean packages are isolated, so each carries a copy of the check. The copies may
+        differ only in names, so a fix to one cannot miss the others."""
+        def shared(pkg: str, lib: str) -> str:
+            code = strip_lean_comments(read_text(f"lean/{pkg}/Axioms.lean"))
+            for table in ("lockedTriples", "exemptFromRefutation", "unclaimedDefinitions"):
+                code, found = re.subn(rf"(?s)(def {table} : [^\n]*? := )\[.*?\]\n", r"\1[]\n", code)
+                self.assertEqual(found, 1, f"{pkg}: {table}")
+            return code.replace(pkg, "PKG").replace(lib, "LIB")
+
+        reference = shared("consensus-rules", "ConsensusRules")
+        self.assertIn("refutationErrors inSpec exemptFromRefutation", reference)
+        packages = locked_spec_files()
+        self.assertLessEqual(set(OWN_REFUTATION_CHECK), set(packages))
+        for pkg in sorted(set(packages) - set(OWN_REFUTATION_CHECK)):
+            with self.subTest(package=pkg):
+                lib = packages[pkg][0].removeprefix(f"lean/{pkg}/").split("/")[0]
+                self.assertEqual(shared(pkg, lib), reference)
+
+    def test_every_spec_file_is_locked_and_bound(self) -> None:
+        """G2 sees only what the library root imports, so compare the files on disk too."""
+        packages = locked_spec_files()
+        self.assertLessEqual(REQUIRED_BOUND_PACKAGES, set(packages))
+        for folder in sorted((ROOT / "lean").iterdir()):
+            files = {path.relative_to(ROOT).as_posix() for path in folder.rglob("*Spec.lean")
+                     if ".lake" not in path.parts}
+            with self.subTest(package=folder.name):
+                self.assertEqual(files, set(packages.get(folder.name, [])))
+                if files:
+                    bound = {module for _, _, module in
+                             parse_axioms_triples(read_text(f"lean/{folder.name}/Axioms.lean"))}
+                    self.assertEqual({spec_module_for_file(f"lean/{folder.name}", f) for f in files}, bound)
+
+    def test_auto_implicit_is_off(self) -> None:
+        # Lean's default turns a misspelt type in a signature into a new implicit variable.
+        for lakefile in sorted((ROOT / "lean").glob("*/lakefile.lean")):
+            with self.subTest(package=lakefile.parent.name):
+                self.assertIn("leanOptions := #[⟨`autoImplicit, false⟩]",
+                              strip_lean_comments(lakefile.read_text(encoding="utf-8")))
+
     def test_weakened_proof_theorems_fail_g2_axioms(self) -> None:
         lake = shutil.which("lake")
         if lake is None:
@@ -149,8 +207,8 @@ class G2StmtBindingTests(unittest.TestCase):
         # break the test: the locked theorem is renamed to a private `_orig`
         # and a weakened theorem takes its name. Each case is a list of
         # (old, new) replacements applied to the package's original proof file.
-        dm_header = "theorem padding_stmt : PaddingStmt H :="
-        dm_orig = "private theorem padding_stmt_orig : PaddingStmt H :="
+        dm_header = "theorem padding_stmt : PaddingStmt :="
+        dm_orig = "private theorem padding_stmt_orig : PaddingStmt :="
         dm_end = "\nend DomainMerkle"
         dm_err = "is not the locked DomainMerkle.PaddingStmt"
         cases = (
@@ -188,8 +246,7 @@ class G2StmtBindingTests(unittest.TestCase):
                 "Aegis.Approval.transition_safety: type True is not the locked "
                 "Aegis.Approval.TransitionSafetyStmt",
             ),
-            # domain-merkle's PaddingStmt takes the hash as a parameter, so it is
-            # checked by matchesLockedStmt; exercise its parameter-specific cases.
+            # Also a statement about another verifier, and one with a false hypothesis.
             (
                 "domain-merkle",
                 "DomainMerkle/DomainMerkleProofs.lean",
@@ -203,8 +260,8 @@ class G2StmtBindingTests(unittest.TestCase):
                     (dm_header, dm_orig),
                     (
                         dm_end,
-                        "\ntheorem padding_stmt (_ : UInt8 → List UInt8 → Digest) :\n"
-                        "    PaddingStmt (fun _ _ => []) := padding_stmt_orig\n" + dm_end,
+                        "\ntheorem padding_stmt : PaddingFor (fun _ _ _ _ _ _ => false) :=\n"
+                        "  fun _ _ _ _ _ _ _ h => nomatch h\n" + dm_end,
                     ),
                 ],
                 dm_err,
@@ -216,7 +273,7 @@ class G2StmtBindingTests(unittest.TestCase):
                     (dm_header, dm_orig),
                     (
                         dm_end,
-                        "\ntheorem padding_stmt (_ : False) : PaddingStmt H := padding_stmt_orig\n"
+                        "\ntheorem padding_stmt (_ : False) : PaddingStmt := padding_stmt_orig\n"
                         + dm_end,
                     ),
                 ],
