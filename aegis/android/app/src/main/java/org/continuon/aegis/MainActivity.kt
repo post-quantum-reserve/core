@@ -699,7 +699,7 @@ class MainActivity : Activity() {
         }
         paid(s)
         if (!s.isNull("release_time")) {
-            text("If you confirm, the payment is held until ${Ui.time(s.getLong("release_time"))}. You can cancel it any time before then.", color = Ui.AMBER)
+            text("If you confirm, the payment is held until at least ${Ui.time(s.getLong("release_time"))}. You can cancel it any time before then.", color = Ui.AMBER)
         }
         details(s)
         gap()
@@ -760,7 +760,10 @@ class MainActivity : Activity() {
                 stack.removeLast()
                 go { summary(psbt, intended) }
             }
-            "show" -> reset { relay(r.getString("txid"), unhex(r.getString("relay_psbt"))) }
+            "show" -> {
+                Reminders.scheduleAll(this) // it counts for the limits from now on
+                reset { relay(r.getString("txid"), unhex(r.getString("relay_psbt"))) }
+            }
             "held" -> {
                 val txid = r.getString("txid")
                 Reminders.notify(this, txid)
@@ -814,7 +817,7 @@ class MainActivity : Activity() {
             text("This payment is no longer held.")
             return@page
         }
-        text("Nothing has been shown to the signer. The hold ends ${Ui.time(a.getLong("release_at"))}." + (if (Reminders.on(this@MainActivity)) " The phone will remind you before then." else ""))
+        text("Nothing has been shown to the signer. The hold ends ${Ui.time(a.getLong("release_at"))} at the earliest." + (if (Reminders.on(this@MainActivity)) " The phone will remind you before then." else "") + " $PHONE_OFF")
         remindersOff(this)
         text("Scammers often push for urgent payments. If anyone is rushing you, cancel.", color = Ui.AMBER)
         button("Cancel payment") { cancel(txid) }
@@ -922,7 +925,7 @@ class MainActivity : Activity() {
             text("${debit}confirmed ${Ui.time(p.getLong("confirmed_at"))}", size = 13f)
             if (p.getString("status") == "held") {
                 val release = p.getLong("release_at")
-                text("On hold until ${Ui.time(release)}", color = Ui.AMBER)
+                text("On hold until at least ${Ui.time(release)}", color = Ui.AMBER)
                 button("Cancel payment") { cancel(txid) }
                 val blocked = p.optBoolean("cancel_only")
                 if (blocked) text("Instruction unavailable. Cancel this hold to free its reservation.", color = Ui.RED)
@@ -952,7 +955,7 @@ class MainActivity : Activity() {
                     Reminders.dismiss(this, txid) // no longer on hold
                     reset { relay(txid, unhex(r.getString("relay_psbt"))) }
                 }
-                "too_early" -> toast("Not yet: on hold until ${Ui.time(r.getLong("release_at"))}. Both the phone clock and the chain must pass it.")
+                "too_early" -> toast("Not yet: on hold until at least ${Ui.time(r.getLong("release_at"))}. $PHONE_OFF")
                 "refused" -> { refused(r); refreshApprovals() }
                 else -> { toast(r.optString("error", r.toString())); refreshApprovals() }
             }
@@ -1002,7 +1005,7 @@ class MainActivity : Activity() {
                     continue
                 }
                 val until = a.getLong("cooling_until")
-                if (until > now) text("New: payments wait until ${Ui.time(until)}", color = Ui.AMBER, size = 13f)
+                if (until > now) text("New: payments wait until at least ${Ui.time(until)}", color = Ui.AMBER, size = 13f)
             }
             text(payeeCaps(e), size = 13f)
             button("Limits for $name") { go { payeeLimits(name) } }
@@ -1028,7 +1031,7 @@ class MainActivity : Activity() {
 
     private fun addPayee(address: String, method: String): Unit = page {
         title("New payee")
-        text("A new payee or address can be paid only after a cooling-off period of at least 24 hours. Payments to it before then are held.", color = Ui.AMBER)
+        text("A new payee or address can be paid only after a cooling-off period of at least 24 hours. Payments to it before then are held. $PHONE_OFF", color = Ui.AMBER)
         val name = edit("Name (an existing name adds an address to that payee)")
         val addr = edit("Address", address)
         // Only the typed path asks for the out-of-band check, so a scanned
@@ -1052,7 +1055,10 @@ class MainActivity : Activity() {
             val n = name.text.toString()
             val a = addr.text.toString()
             unlocked("Add payee $n", { s -> Aegis.addPayee(s, n, a, method, h * 3600) }) { r ->
-                if (r.optString("result") == "ok") reset { payees() } else notSaved(r)
+                if (r.optString("result") == "ok") {
+                    Reminders.scheduleAll(this)
+                    reset { payees() }
+                } else notSaved(r)
             }
         }
     }
@@ -1067,7 +1073,7 @@ class MainActivity : Activity() {
         }
         val r = v.getJSONObject("rules")
         title("Rules")
-        text("Tightening applies at once. Loosening needs a chain sync from the last hour and takes effect after 24 hours.", size = 13f)
+        text("Tightening applies at once. Loosening needs a chain sync from the last hour and takes effect after 24 hours. $PHONE_OFF", size = 13f)
         for ((k, label) in CAPS) {
             text(label, bold = true)
             val e = edit(label, r.getLong(k).toString(), number = true)
@@ -1100,7 +1106,8 @@ class MainActivity : Activity() {
         unlocked("Change a rule", { a -> Aegis.setRule(a, setting) }) { r ->
             if (r.optString("result") == "ok") {
                 val at = r.getLong("effective_at")
-                toast(if (at > Aegis.now()) "Takes effect ${Ui.time(at)}." else "Applied.")
+                if (at > Aegis.now()) Reminders.scheduleAll(this)
+                toast(if (at > Aegis.now()) "Takes effect ${Ui.time(at)} at the earliest." else "Applied.")
                 show { back() }
             } else {
                 notSaved(r)
@@ -1234,6 +1241,8 @@ class MainActivity : Activity() {
     companion object {
         /** The activity the owner sees: a new one after the phone is turned. */
         private var shown: MainActivity? = null
+        /** Every wait also runs on the time since the phone started (§3.1). */
+        internal const val PHONE_OFF = "Time while the phone is switched off does not count."
         internal const val TAMPERING = "Do not approve this payment on the signer. Treat the computer as compromised."
         /** The wallet-wide caps of the Rules screen: setting and label. */
         internal val CAPS = listOf(

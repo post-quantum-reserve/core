@@ -141,10 +141,10 @@ enum class Break(val promise: Int, val says: String?, val history: Machine.() ->
 
     /**
      * A clock before 1970 passes for the far future. After blocks from the
-     * future, a loosened limit is then in force. The app dies during that sync,
-     * or it would save the limit as in force already ([AHEAD_LOOSER]).
+     * future, a loosened limit was then in force. The app dies during that sync,
+     * or it would have saved the limit as in force already ([AHEAD_LOOSER]).
      */
-    F23(2, "with a clock before 1970 the looser rule day_cap is in force", {
+    F23(2, null, {
         for (n in 0..40) Machine(emptySet()).run {
             limit("day_cap", 9_000_000)
             Clock.skew = 400 * DAY
@@ -160,8 +160,8 @@ enum class Break(val promise: Int, val says: String?, val history: Machine.() ->
         }
     }),
 
-    /** #631: the clock far ahead and blocks from the future put a loosened limit in force at once. */
-    AHEAD_LOOSER(2, "day_cap is in force", {
+    /** #631: the clock far ahead and blocks from the future put a loosened limit in force at once. The wait now runs on the phone's own timer too. */
+    AHEAD_LOOSER(2, null, {
         limit("day_cap", 9_000_000)
         Clock.skew = 400 * DAY
         w.lies = Lies(forged = w.forge(20, Clock.wall))
@@ -205,8 +205,8 @@ enum class Break(val promise: Int, val says: String?, val history: Machine.() ->
         pay(ALICE, 200_000)
     }),
 
-    /** #631: the clock set back and the newest blocks hidden date a new payee in the past, and its day is over at once. */
-    CLOCK_BACK(2, "was added 0.0 h ago and is paid", {
+    /** #631: the clock set back and the newest blocks hidden dated a new payee in the past, and its day was over at once. */
+    CLOCK_BACK(2, null, {
         w.pass(30 * HOUR)
         Clock.skew = -30 * HOUR
         w.lies = Lies(withheld = 120)
@@ -218,14 +218,14 @@ enum class Break(val promise: Int, val says: String?, val history: Machine.() ->
         pay(ALICE, 40_000)
     }),
 
-    /** The same trick with a payment over a limit: its hold is over at once. */
-    BACK_HOLD(3, "a payment over a limit is shown", { payee(); limit("payment_cap", 50_000); var id = ""; back { id = pay(ALICE, 60_000)?.optString("txid") ?: "" }; if (id != "") release(id) }),
+    /** The same trick with a payment over a limit: its hold was over at once. */
+    BACK_HOLD(3, null, { payee(); limit("payment_cap", 50_000); var id = ""; back { id = pay(ALICE, 60_000)?.optString("txid") ?: "" }; if (id != "") release(id) }),
 
-    /** The same trick with a loosened rule: it is in force at once. */
-    BACK_LOOSER(2, "payment_cap is in force", { payee(); limit("payment_cap", 50_000); back { limit("payment_cap", 9_000_000) }; pay(ALICE, 60_000) }),
+    /** The same trick with a loosened rule: it was in force at once. */
+    BACK_LOOSER(2, null, { payee(); limit("payment_cap", 50_000); back { limit("payment_cap", 9_000_000) }; pay(ALICE, 60_000) }),
 
-    /** The same trick with the daily limit: a payment of a minute ago counts for yesterday. */
-    BACK_DAY(3, "a payment over a limit is shown", { payee(); limit("day_cap", 100_000); back { pay(ALICE, 60_000) }; pay(ALICE, 61_000) }),
+    /** The same trick with the daily limit: a payment of a minute ago counted for yesterday. */
+    BACK_DAY(3, null, { payee(); limit("day_cap", 100_000); back { pay(ALICE, 60_000) }; pay(ALICE, 61_000) }),
 
     /** F-37 by another road: removing the payee takes a payment off the record that the phone knows is on chain. */
     REMOVED(3, "a payment over a limit is shown", {

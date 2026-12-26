@@ -94,7 +94,12 @@ struct ChainInfo {
 struct TemplateParams {
     /// Who gets the subsidy and the fees.
     locking_digest: Hex<Hash32>,
+    /// Weight to keep free for a coinbase that the caller will put in place of this one.
+    coinbase_weight: Option<u64>,
 }
+
+/// The heaviest coinbase: 1,024 outputs that weigh 512 each, and less than 200 bytes around them.
+const MAX_COINBASE_WEIGHT: u64 = 1_024 * 512 + 200;
 
 #[derive(Serialize)]
 struct Template {
@@ -111,6 +116,11 @@ struct Template {
 #[serde(deny_unknown_fields)]
 struct SubmitParams {
     block: Hex<Vec<u8>>,
+}
+
+#[derive(Serialize)]
+struct Checked {
+    valid: bool,
 }
 
 #[derive(Serialize)]
@@ -284,9 +294,15 @@ impl<F: ArchiveFs, I: UtxoIndex, R: TemplateRules> State<'_, F, I, R> {
     /// If the rules for blocks refuse what the rules for single transactions accepted, one of them
     /// is wrong. The miner then gets a block without transactions at once, because mining must go
     /// on. The next call looks for the transaction that is to blame, and takes it out.
-    fn template(&self, payee: &Hash32, clock: u64) -> Result<Template, RpcError> {
+    fn template(
+        &self,
+        payee: &Hash32,
+        coinbase_weight: u64,
+        clock: u64,
+    ) -> Result<Template, RpcError> {
         let mempool = self.mempool(clock)?;
-        let room = W_MAX - RESERVED_WEIGHT;
+        // The header and the number of transactions weigh 147 at most.
+        let room = W_MAX - RESERVED_WEIGHT.max(147 + coinbase_weight);
         let chosen = mempool.pool().select(room, MAX_BLOCK_TXS - 1);
         let chosen = chosen.iter().filter_map(|id| mempool.pool().get(id));
         let chosen: Result<Vec<_>, _> = chosen
@@ -487,8 +503,19 @@ where
             }
             "getblocktemplate" => {
                 let params: TemplateParams = params.read()?;
+                let weight = params.coinbase_weight.unwrap_or(0);
+                if weight > MAX_COINBASE_WEIGHT {
+                    let message = format!("coinbase_weight is at most {MAX_COINBASE_WEIGHT}");
+                    return Err(RpcError::new(RpcError::INVALID_PARAMS, message));
+                }
                 let clock = (self.clock)();
-                result(&self.state()?.template(&params.locking_digest.0, clock)?)
+                let payee = &params.locking_digest.0;
+                result(&self.state()?.template(payee, weight, clock)?)
+            }
+            "checktemplate" => {
+                let params: SubmitParams = params.read()?;
+                let valid = self.state()?.store.check_template(&params.block.0)?;
+                result(&Checked { valid })
             }
             "submitblock" => {
                 let params: SubmitParams = params.read()?;

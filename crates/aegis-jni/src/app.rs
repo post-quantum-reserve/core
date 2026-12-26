@@ -39,6 +39,7 @@ use aegis_check::state::{
     LOOSEN_DELAY,
 };
 use aegis_check::summary::{summarize, Role, Summary};
+use aegis_check::timer::Timer;
 use aegis_check::time::Clocks;
 use aegis_check::tx::{parse_tx, sha256d, Tx};
 use aegis_report::{build_psbt_report, build_signed_report, ChainTip, ReportError, ReportMeta, ReportScope};
@@ -48,7 +49,7 @@ use std::borrow::Cow;
 use serde_json::{json, Value};
 
 use crate::codec::{
-    self, config_decode, config_encode, hex, ledger_backup, ledger_decode, ledger_encode, ledger_latest_seen, ledger_public_keys, ledger_signed_nonces, network_name,
+    self, config_decode, config_encode, hex, ledger_backup, ledger_decode, ledger_encode, ledger_latest_seen, ledger_public_keys, ledger_signed_nonces, ledger_timer, network_name,
     txid_display, txid_parse, BackupMethod, BackupRecord, BriefLine, ChainInput, Config, EnrollRecord, Extra, R,
 };
 use crate::describe;
@@ -207,7 +208,7 @@ impl<S: Sink> Store for Commit<'_, S> {
             .filter(|e| s.approval(&e.txid).is_some())
             .cloned()
             .collect();
-        let ledger = ledger_encode(&s.approvals, &s.spent, &s.given_out, &extras, self.backup.as_ref(), self.public_keys, self.signed_nonces, self.latest_seen);
+        let ledger = ledger_encode(&s.approvals, &s.spent, &s.given_out, &extras, self.backup.as_ref(), self.public_keys, self.signed_nonces, self.latest_seen, s.timer.as_ref());
         if unchanged {
             self.sink.write(self.saved_bytes, false, &ledger)?;
         } else {
@@ -532,7 +533,7 @@ fn with_earlier(mut v: Value, st: &State, p: &Psbt, now: u64) -> Value {
         .iter()
         .filter(|a| {
             a.txid != p.txid
-                && (!a.status.settled() || a.status == Status::Mined && now < a.confirmed_at.max(a.release_at).saturating_add(DAY))
+                && (!a.status.settled() || a.status == Status::Mined && (now < a.confirmed_at.max(a.release_at).saturating_add(DAY) || !st.waited_a_day(&a.txid)))
                 && !a.inputs.iter().any(|i| p.inputs.iter().any(|j| j.prevout == *i))
         })
         .flat_map(|a| a.paid.iter().filter(|(name, _)| pays(name)).map(move |(name, sats)| (a, name, sats)))
@@ -595,6 +596,7 @@ impl App {
         state.approvals = approvals;
         state.spent = spent;
         state.given_out = given_out;
+        state.timer = ledger.map(ledger_timer).transpose()?.flatten();
         Ok(App {
             enroll: saved.enroll.clone(),
             enrollment,
@@ -609,6 +611,36 @@ impl App {
             saved,
             saved_bytes,
         })
+    }
+
+    /// [`App::open`] with the phone's running timer: `uptime` is the seconds
+    /// since the phone started, sleep included. The app always opens this way.
+    /// Without it, as in tests of the clocks alone, no wait reads the timer.
+    pub fn open_at(config: Option<&[u8]>, ledger: Option<&[u8]>, uptime: u64) -> R<App> {
+        let mut app = App::open(config, ledger)?;
+        app.state.timer.get_or_insert_with(|| Timer::new(uptime)).advance(uptime);
+        Ok(app)
+    }
+
+    /// Bring the timer up to date, before anything that reads or writes. While
+    /// the app is open the phone has not restarted, so a lower reading than the
+    /// last is wrong. It is ignored, and nobody is told: waits only get longer.
+    pub fn tick(&mut self, uptime: u64) {
+        if let Some(t) = self.state.timer.as_mut().filter(|t| uptime >= t.uptime) {
+            t.advance(uptime);
+        }
+    }
+
+    /// Save the timer's count, so that a restart loses little of a wait. Every
+    /// other write saves it too. Writes nothing while nothing needs the count.
+    pub fn save_timer<S: Sink>(&mut self, sink: &mut S) -> Value {
+        let needed = self.state.timer.is_some() && (self.state.waiting() || self.state.counting());
+        if needed {
+            if let Err(e) = self.rewrite(sink, self.extras.clone()) {
+                return json!({"result": "error", "error": format!("Not saved: {e:?}")});
+            }
+        }
+        json!({"result": "ok", "saved": needed})
     }
 
     fn network(&self) -> Network {
@@ -660,7 +692,7 @@ impl App {
         out
     }
 
-    /// Save the initial enrollment.
+    /// Save without a change to the state, as after the enrollment.
     fn rewrite<S: Sink>(&mut self, sink: &mut S, extras: Vec<Extra>) -> R<()> {
         self.with_store(sink, 0, extras, |st, c| c.commit(st)).map_err(|e| match e {
             SaveError::Sink(e) => e,
@@ -1010,9 +1042,10 @@ impl App {
         }
         // Show the state Confirm will act on: Confirm records the chain's
         // spends first, which can void approvals and free cap headroom.
+        let clocks = Clocks::new(now, chain.chain.mtp);
         let mut st = self.state.clone();
         if !chain.spends.is_empty()
-            && st.observe_spends(&mut Preview, &chain.spends, Clocks::new(now, chain.chain.mtp)).is_err()
+            && st.observe_spends(&mut Preview, &chain.spends, clocks).is_err()
         {
             return hold("The chain's spends cannot be applied.");
         }
@@ -1047,7 +1080,10 @@ impl App {
         if let Some(why) = st.already_on_chain(&chain.spends, &p.txid, typed.as_ref()) {
             return hold(why);
         }
-        let s = summarize(&ctx, &p, self.network());
+        let mut s = summarize(&ctx, &p, self.network());
+        s.release_time = s.release_time.map(|end| {
+            u64::try_from(end).map_or(end, |end| st.settled(clocks).wait_end(&p, end, clocks).into())
+        });
         let relay_error = (s.decision == Decision::Matched)
             .then(|| signing_qr(&ctx, psbt, &chain.txs).err())
             .flatten();
@@ -1415,12 +1451,17 @@ impl App {
         if v["decision"] == "WAIT" {
             if let (Ok(p), Ok(ext)) = (decoded(&extra.psbt), self.external(chain, now, a.intended.clone())) {
                 v["release_at"] = match self.state.clone().release(&mut Preview, ext, &p) {
-                    Err(StateError::TooEarly { release_at }) => json!(release_at),
+                    Err(StateError::TooEarly { release_at }) => json!(self.wait_end(&p, release_at, Clocks::new(now, chain.chain.mtp))),
                     _ => Value::Null,
                 };
             }
         }
         v
+    }
+
+    /// [`State::wait_end`] under the rules in force.
+    fn wait_end(&self, p: &Psbt, end: u64, clocks: Clocks) -> u64 {
+        self.state.settled(clocks).wait_end(p, end, clocks)
     }
 
     /// Release requires a live hold even if the UI began unlocking earlier.
@@ -1625,9 +1666,10 @@ impl App {
             // committing or reserving them again.
             Action::Confirm { .. } | Action::Redisplay => st.confirm(c, ext, &p),
         });
+        let shown = |end| self.wait_end(&p, end, Clocks::new(now, chain.chain.mtp));
         match result {
             Ok(Confirmed::Held { txid, release_at }) => json!({
-                "result": "held", "txid": txid_display(&txid), "release_at": release_at,
+                "result": "held", "txid": txid_display(&txid), "release_at": shown(release_at),
             }),
             Ok(Confirmed::Show(q)) => match prepared {
                 Some(bytes) if q.txid == p.txid => json!({
@@ -1641,6 +1683,7 @@ impl App {
                         let fs = fs.clone();
                         explain_shared_change(state_err(e, n), &ctx, &p, &fs, n)
                     }
+                    StateError::TooEarly { release_at } => state_err(StateError::TooEarly { release_at: shown(*release_at) }, n),
                     _ => state_err(e, n),
                 };
                 if v["result"] == "refused" {
@@ -1920,7 +1963,8 @@ impl App {
     /// show as settled only once both clocks pass them, as at a check.
     pub fn view(&self, now: u64, mtp: u64) -> Value {
         let n = self.network();
-        let st = self.state.settled(Clocks::new(now, mtp));
+        let clocks = Clocks::new(now, mtp);
+        let st = self.state.settled(clocks);
         json!({
             "enroll": self.enroll.as_ref().map(|e| json!({
                 "descriptor": e.descriptor,
@@ -1939,9 +1983,12 @@ impl App {
                 v["advice"] = json!(describe::backup_advice(b.passed));
                 v
             }),
+            // Whether the timer's count is to be saved now and then: soon while
+            // a wait of a day or so runs, else while a payment counts this month.
+            "timer": if st.waiting() { json!("wait") } else if st.counting() { json!("month") } else { Value::Null },
             "rules": codec::rules_json(&st.rules),
             "window": {"external": st.window.external, "internal": st.window.internal},
-            "pending": st.pending.iter().map(|(at, s)| json!({"at": at, "setting": codec::setting_json(s)})).collect::<Vec<_>>(),
+            "pending": st.pending_from(clocks).into_iter().map(|(at, s)| json!({"at": at, "setting": codec::setting_json(s)})).collect::<Vec<_>>(),
             "payees": st.payees.iter().map(|e| json!({
                 "name": e.name,
                 "cooling_off": e.cooling_off,
@@ -1951,17 +1998,22 @@ impl App {
                     "script": hex(&a.script),
                     "usable": script_kind(&a.script).standard(),
                     "added_at": a.added_at,
-                    "cooling_until": a.added_at.saturating_add(e.cooling_off.max(aegis_check::rules::DAY)),
+                    "cooling_until": st.cooling_until(e, a, clocks),
                     "method": match a.method { Method::Scanned => "scanned", Method::TypedAndConfirmed => "typed" },
                 })).collect::<Vec<_>>(),
             })).collect::<Vec<_>>(),
             "approvals": st.approvals.iter().map(|a| {
                 let x = self.extras.iter().find(|e| e.txid == a.txid);
+                let held = x.filter(|_| a.status == Status::Held).and_then(|x| decoded(&x.psbt).ok());
+                // For the reminders, in seconds that the phone clock cannot move.
+                let timer = held.as_ref().and_then(|p| st.hold_timer(p));
                 json!({
                     "txid": txid_display(&a.txid),
                     "status": codec::status_name(a.status),
                     "confirmed_at": a.confirmed_at,
-                    "release_at": a.release_at,
+                    "release_at": held.as_ref().map_or(a.release_at, |p| st.wait_end(p, a.release_at, clocks)),
+                    "waited": timer.map(|t| t.0),
+                    "left": timer.map(|t| t.1),
                     "debit": a.debit,
                     "exposed": x.is_some_and(|e| e.relay.is_some()),
                     "cancel_only": x.is_some_and(|e| e.cancel_only),

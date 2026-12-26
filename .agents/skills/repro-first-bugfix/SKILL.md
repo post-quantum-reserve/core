@@ -3,7 +3,7 @@ name: repro-first-bugfix
 description: Use before fixing any bug, consensus edge case, release/debug mismatch, or Red-Team finding. Captures a deterministic failing reproducer first using independent expected values, traces the root cause, applies the minimal fix, and retains the regression test.
 license: MIT OR Apache-2.0
 metadata:
-  repository: post-quantum-reserve/core
+  repository: continuon-org/core
   version: "1.0"
 ---
 

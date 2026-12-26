@@ -9,6 +9,7 @@ members = [
     "crates/node-rpc",
     "crates/node-cli",
     "crates/devnet",
+    "crates/mining-pool",
     "crates/wallet",
     "crates/wallet-online",
     "crates/aegis-check",
@@ -29,7 +30,7 @@ members = [
 version = "0.1.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/post-quantum-reserve/core"
+repository = "https://github.com/continuon-org/core"
 
 # SLH-DSA 128s signing is prohibitively slow unoptimized (tens of seconds
 # per signature), which would make the Gate G3 debug workspace run take
@@ -85,6 +86,10 @@ opt-level = 3
 
 # The tests of crates/devnet pass hundreds of blocks through its hexadecimal text.
 [profile.dev.package.node-rpc]
+opt-level = 3
+
+# Every share of the tests is a proof of work.
+[profile.dev.package.mining-pool]
 opt-level = 3
 
 # `cargo kani` replaces a function by a stand-in only when this is on. The proofs in

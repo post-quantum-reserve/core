@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Zero-Human-Trust Self-Verification Bootstrap for post-quantum-reserve/core.
+"""Zero-Human-Trust Self-Verification Bootstrap for continuon-org/core.
 
 Pure Python 3 stdlib only (zero external dependencies).
 Verifies permissive licenses (G0), Lean 4 proofs/axioms/vectors (G2), Rust debug+release
@@ -588,7 +588,7 @@ def run_self_verification(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Self-verification bootstrap and local artifact fingerprint tool for post-quantum-reserve/core."
+        description="Self-verification bootstrap and local artifact fingerprint tool for continuon-org/core."
     )
     parser.add_argument(
         "--fingerprint-only",

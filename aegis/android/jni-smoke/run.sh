@@ -34,6 +34,10 @@ for n in 0 1 2; do
   machine run $((first + n * each)) "$each" &
   jobs+=($!)
 done
+# Histories in which an old sync made a shown end too early, or a phone clock
+# before 1970 made it absurd (#706).
+for s in 10066 10089 10150; do machine run "$s" 1; done &
+jobs+=($!)
 bad=0
 for j in "${jobs[@]}"; do wait "$j" || bad=1; done
 [ "$bad" = 0 ]
