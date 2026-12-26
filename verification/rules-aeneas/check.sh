@@ -33,11 +33,12 @@ def refuse(message):
     sys.exit(f"error: {message}")
 
 # Charon must see the code that users build. A Cargo config, a toolchain file, a build script, a
-# dependency (it can bring a macro) or options for Charon in Cargo.toml can give it other code.
-for folder in crate, crate.parent, root:
-    for name in ".cargo", "rust-toolchain", "rust-toolchain.toml":
-        if (folder / name).exists() or (folder / name).is_symlink():
-            refuse(f"{folder / name} can change what is translated")
+# dependency (it can bring a macro) or options for Charon in Cargo.toml can give it other code. Cargo reads
+# the first two from the folder that a user is in, so allow them nowhere in the repository.
+for path, dirs, files in os.walk(root):
+    for name in {".cargo", "rust-toolchain", "rust-toolchain.toml"}.intersection(dirs + files):
+        refuse(f"{path}/{name} can change what is translated or what users build")
+    dirs[:] = set(dirs) - {".git", ".lake", "target"}
 # The job runs only when a file in these folders changes, so none may be a link to a file elsewhere.
 for folder in crate, root / "lean", here:
     if folder.resolve() != root.resolve() / folder.relative_to(root):

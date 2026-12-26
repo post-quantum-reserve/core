@@ -164,7 +164,8 @@ class Check(unittest.TestCase):
 
     def test_users_must_build_the_code_that_is_translated(self) -> None:
         for path in [f"{CRATE}/.cargo/config.toml", "crates/.cargo/config.toml", ".cargo/config",
-                     "rust-toolchain.toml", f"{CRATE}/rust-toolchain"]:
+                     "rust-toolchain.toml", f"{CRATE}/rust-toolchain", "crates/node/.cargo/config.toml",
+                     "docs/rust-toolchain.toml"]:
             self.refused(path, "", "can change what is translated")
         self.refused(f"{CRATE}/build.rs", "fn main() {}\n", "build script")
         # Cargo builds this after the library, and it has the same crate name.
