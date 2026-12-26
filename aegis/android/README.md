@@ -195,6 +195,8 @@ gh attestation verify aegis-test.apk --repo continuon-org/core \
   --signer-workflow continuon-org/core/.github/workflows/aegis-release-gate.yml --source-ref refs/heads/main
 ```
 
+The command refuses an APK built before 26 December 2026, because GitHub recorded it under the old name, `post-quantum-reserve/core`. Use a newer build.
+
 If the reach check fails, read each line it prints. If the change is wanted, take the lines over (`python3 scripts/aegis_apk_surface.py APK --bless` with your own release build) and say why in the pull request.
 
 **Limits.** No scanner can certify an app. The network test covers the screens it opens and about ten minutes; it sends no payment and uses no Trezor. It runs the x86_64 library; the arm64 one, which phones use, is never run. A pull request runs its own copy of the checks, so its report never says "Ready", and a change to the checks or the lists needs a maintainer's review pass (AGENTS.md §1.7). The native library imports `syscall`, so what it could do is limited by its source, not by the reach check. The throwaway key means that a newer test build installs only after an uninstall, which deletes the app's data.

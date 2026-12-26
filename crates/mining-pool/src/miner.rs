@@ -94,7 +94,7 @@ pub struct Miner {
     /// The last job that the miner's node accepted.
     good: Option<(HeaderRest, Block)>,
     started: Option<Instant>,
-    /// The time without a job on the tip, and all time that the pool took to answer shares.
+    /// The time without a job on the tip, and all other time that the pool took to answer.
     idle: Duration,
     answers: Duration,
     /// Shares that were sent, and those that the pool called too late.
@@ -196,8 +196,9 @@ impl Miner {
     fn job(&mut self) -> Result<(Work, Checked, Option<Block>), String> {
         self.started.get_or_insert_with(Instant::now);
         loop {
-            let asked = Instant::now();
+            let (asked, answers) = (Instant::now(), self.answers);
             let work = self.work().map_err(|e| e.to_string())?;
+            self.answers += asked.elapsed();
             let checked = work
                 .check()
                 .map_err(|e| format!("the pool's job is wrong: {e}"))?;
@@ -209,6 +210,8 @@ impl Miner {
                 return Ok((work, checked, Some(block)));
             }
             std::thread::sleep(PAUSE);
+            // All of it, also the answers.
+            self.answers = answers;
             self.idle += asked.elapsed();
             let run = self.started.map_or(Duration::ZERO, |at| at.elapsed());
             if self.idle > PATIENCE + run / 2 {
@@ -234,8 +237,10 @@ impl Miner {
             return Ok(Some(block.clone()));
         }
         let params = json!({ "job": work.job });
+        let asked = Instant::now();
         let whole: Option<Hex<Vec<u8>>> =
             call(self.pool, "getworkblock", params).map_err(failed)?;
+        self.answers += asked.elapsed();
         let Some(whole) = whole else {
             return Ok(None);
         };
