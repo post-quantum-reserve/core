@@ -1970,23 +1970,23 @@ def verify_codec_vectors_dict(data: Any) -> tuple[list[str], list[str]]:
         _record_result(lines, failures, label, ok, detail)
 
     # 9. pow
-    # `inner` is a made-up value in these rows, not the BLAKE3 digest of `header`, so they
-    # check the 0x08 context and the 0x07 outer stage. blake3_official.rs checks BLAKE3.
     for idx, row in enumerate(root["pow"]):
         d = _require_exact_keys(row, {"header", "inner", "context", "digest"}, f"pow[{idx}]")
         hdr = _header_from_json(d["header"])
-        inner = parse_shorthand_hex(d["inner"])
+        exp_inner = parse_shorthand_hex(d["inner"])
         exp_context = parse_shorthand_hex(d["context"])
         exp_digest = parse_shorthand_hex(d["digest"])
         label = f"vectors.pow[{idx}]"
         try:
+            got_inner = blake3_hash32(encode_header(hdr))
             got_context = compute_pow_context(hdr)
-            got_digest = compute_pow_outer(inner, hdr.nonce, got_context)
-            ok = got_context == exp_context and got_digest == exp_digest
+            got_digest = compute_pow_hash(hdr)
+            ok = (got_inner, got_context, got_digest) == (exp_inner, exp_context, exp_digest)
             detail = (
                 f"context={got_context.hex()} digest={got_digest.hex()}"
                 if ok
                 else (
+                    f"inner={got_inner.hex()} (exp {exp_inner.hex()}), "
                     f"context={got_context.hex()} (exp {exp_context.hex()}), "
                     f"digest={got_digest.hex()} (exp {exp_digest.hex()})"
                 )

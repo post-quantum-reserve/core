@@ -2,8 +2,8 @@
 //! `lean/monetary-invariants/MonetaryInvariants/EmissionSpec.lean`.
 //!
 //! Status: admitted under `ARCHITECTURE.md` §8(a) (`lean/consensus-registry.yaml`). CI compares it
-//! with the Lean definitions on `vectors/emission_vectors.json`. `verification/emission-aeneas`
-//! proves that its translation to Lean returns the values they define at every `u64` height. That
+//! with the Lean definitions on `vectors/emission_vectors.json`. A proof under `verification/`
+//! shows that its translation to Lean returns the values they define at every `u64` height. That
 //! proof trusts the translator.
 
 use crate::{Amount, BlockHeight};

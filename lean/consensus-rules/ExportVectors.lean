@@ -1,12 +1,13 @@
 /-
 ExportVectors.lean
 
-Emits `vectors/asert_vectors.json`: ASERT targets, compact `n_bits` cases and
-timestamp-validity cases computed by the definitions in `AsertSpec.lean`.
+Emits `vectors/asert_vectors.json`: ASERT targets, compact `n_bits` cases,
+timestamp-validity cases, whole timestamp histories and the `n_bits` that a
+header must have, computed by the definitions in `AsertSpec.lean`.
 
-* The consensus mirror in `crates/core-types` (#86) replays `asert`, `nbits`
-  and `compress` in `tests/asert_vectors.rs`, and `timestamps` in
-  `tests/timestamp_vectors.rs` (sample parity only).
+* The consensus mirror in `crates/core-types` (#86) replays `asert`, `nbits`,
+  `compress` and `header_nbits` in `tests/asert_vectors.rs`, and `timestamps`
+  and `histories` in `tests/timestamp_vectors.rs` (sample parity only).
 * `crates/adversary-sim/tests/asert_vectors.rs` also replays `asert` against
   the non-consensus `asert_next_target_u256` prototype.
 -/
@@ -95,13 +96,6 @@ def historyInputs : List (List Nat) :=
    inc ++ List.replicate 7 11, inc ++ List.replicate 7 11 ++ [12],
    [0, 1, 2, MAX_CONSENSUS_TIMESTAMP], [0, 1, 2, MAX_CONSENSUS_TIMESTAMP + 1]]
 
-/-- `(ancestors, local_clock)`: each of the three terms is the greatest once. -/
-def templateInputs : List (List Nat × Nat) :=
-  let inc := List.range 11
-  [([0], 0), ([0], 1), ([0], 5), ([0, 1, 2, 9], 3), ([0, 1, 2, 9], 9), ([0, 1, 2, 9], 100),
-   (inc ++ List.replicate 6 11, 0), (inc ++ List.replicate 6 11, 13),
-   ([0, 1, 2], MAX_CONSENSUS_TIMESTAMP)]
-
 /-- `(genesis n_bits, genesis timestamp, parent timestamp, height, n_bits)`. The
 genesis target is `0xffff × 256²⁶`; its double is `0x1d01fffe` and its half is
 `0x1c7fff80`, both worked out by hand. -/
@@ -135,11 +129,6 @@ def headerJson : (Nat × Nat × Nat × Nat × Nat) → String
 def historyJson (ts : List Nat) : String :=
   lbrace ++ "\"history\":" ++ listJson ts ++ ",\"valid\":" ++ boolStr (timestampsValid ts) ++ rbrace
 
-def templateJson : (List Nat × Nat) → String
-  | (ts, clock) =>
-    lbrace ++ "\"ancestors\":" ++ listJson ts ++ ",\"local_clock\":" ++ toString clock ++
-    ",\"template\":" ++ toString (templateTimestamp ts clock) ++ rbrace
-
 def jsonSection (name : String) (rows : List String) : String :=
   "  \"" ++ name ++ "\": [\n    " ++ joinWith ",\n    " rows ++ "\n  ]"
 
@@ -156,5 +145,4 @@ def main : IO Unit := do
     jsonSection "compress" (compressInputs.map compressJson) ++ ",\n" ++
     jsonSection "timestamps" (timestampInputs.map timestampJson) ++ ",\n" ++
     jsonSection "histories" (historyInputs.map historyJson) ++ ",\n" ++
-    jsonSection "templates" (templateInputs.map templateJson) ++ ",\n" ++
     jsonSection "header_nbits" (headerInputs.map headerJson) ++ "\n" ++ rbrace)

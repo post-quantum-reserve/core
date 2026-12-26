@@ -162,6 +162,7 @@ class TestVectorSuiteAndSpecComputedValues(unittest.TestCase):
             ("signed", "preimage", full["signed"][1]["preimage"]),
             ("signed", "message", wrong),
             ("locks", "locking_digest", wrong),
+            ("pow", "inner", wrong),
             ("pow", "context", wrong),
             ("pow", "digest", wrong),
             ("hashes", "digest", wrong),

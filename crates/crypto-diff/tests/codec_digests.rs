@@ -1,12 +1,16 @@
-//! Checks the hash table of `vectors/codec_vectors.json` against RustCrypto's `SHA3-256`.
+//! Checks the hash table of `vectors/codec_vectors.json` against RustCrypto's `SHA3-256`, and its
+//! `pow` rows against the `blake3` crate.
 //!
-//! The Lean exporter computes those digests with its own small Keccak. With this check,
-//! `crates/core-types/tests/codec_vectors.rs` can use the table as `SHA3-256`.
+//! The Lean exporter computes the digests with its own small Keccak, and holds two `BLAKE3` outputs
+//! as constants. With this check, `crates/core-types/tests/codec_vectors.rs` can use the table as
+//! `SHA3-256`, and the `pow` rows hold real `pow_hash` values.
 
 #[path = "../../core-types/tests/support/mod.rs"]
 #[allow(dead_code)]
 mod support;
 
+use core_types::block::pow_hash;
+use core_types::codec::{BlockHeader, NBits, Timestamp, Wire};
 use sha3::{Digest, Sha3_256};
 use support::Json;
 
@@ -18,6 +22,28 @@ fn lean_digests_are_sha3_256() {
     for row in rows {
         let digest: [u8; 32] = Sha3_256::digest(row.get("input").bytes()).into();
         assert_eq!(digest, row.get("digest").hash());
+    }
+}
+
+#[test]
+fn pow_rows_are_real_pow_hashes() {
+    let sha3 = |tag: u8, data: &[u8]| Sha3_256::digest([&[tag], data].concat()).into();
+    let blake3 = |data: &[u8]| *blake3::hash(data).as_bytes();
+    let vectors = Json::vectors();
+    let rows = vectors.get("pow").arr();
+    assert_eq!(rows.len(), 2);
+    for row in rows {
+        let h = row.get("header");
+        let header = BlockHeader {
+            nonce: h.get("nonce").hash(),
+            prev_hash: h.get("prev_hash").hash(),
+            tx_merkle_root: h.get("tx_merkle_root").hash(),
+            witness_commitment_root: h.get("witness_commitment_root").hash(),
+            timestamp: Timestamp::new(h.get("timestamp").str().parse().unwrap()).unwrap(),
+            n_bits: NBits::new(h.get("n_bits").str().parse().unwrap()).unwrap(),
+        };
+        assert_eq!(blake3(&header.encode()), row.get("inner").hash());
+        assert_eq!(pow_hash(&sha3, &blake3, &header), row.get("digest").hash());
     }
 }
 

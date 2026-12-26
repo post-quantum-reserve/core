@@ -28,7 +28,7 @@ use wallet::text::Address;
 
 const USAGE: &str = "\
 pqr-devnet: a local test network for miners and wallets. FOR TESTS ONLY: its coins have no value
-and its rules are a prototype. Pre-launch: no coin exists yet.
+and its rules can still change. Pre-launch: no coin exists yet.
 
   run <directory> [port]
       Runs a node that keeps its chain in the directory.

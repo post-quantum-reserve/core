@@ -3,8 +3,8 @@
 //!
 //! Replays the `asert`, `nbits`, `compress` and `header_nbits` tables and asserts exact row counts
 //! (`564`, `24`, `22`, `13`). The `asert` rows whose anchor has an exact `n_bits` also go through
-//! `core_types::block::expected_n_bits`, as do the `header_nbits` rows. The `timestamps`,
-//! `histories` and `templates` tables are replayed by `timestamp_vectors.rs`.
+//! `core_types::block::expected_n_bits`, as do the `header_nbits` rows. The `timestamps`
+//! and `histories` tables are replayed by `timestamp_vectors.rs`.
 
 use core_types::asert::{asert_next_target, compress, expand};
 use core_types::block::expected_n_bits;

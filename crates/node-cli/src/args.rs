@@ -5,7 +5,7 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 
 pub const USAGE: &str = "\
-pqr-node: runs a node. FOR TESTS ONLY: its coins have no value and its rules are a prototype.
+pqr-node: runs a node. FOR TESTS ONLY: its coins have no value and its rules can still change.
 Pre-launch: no coin exists yet.
 
   run <directory> [options]

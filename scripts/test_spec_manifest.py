@@ -25,6 +25,9 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 SPEC = "lean/pkg/Pkg/DemoSpec.lean"
 EMISSION = "lean/pkg/Pkg/EmissionSpec.lean"
 TOOLCHAIN = (REPO_ROOT / "lean/monetary-invariants/lean-toolchain").read_text(encoding="utf-8")
+# The registry's vector files, which hold only concrete consensus values (wave 2 §6.1(e)). The Merkle,
+# spending and whole-block files use a toy hash, and template_vectors.json holds node behaviour.
+CONSENSUS_VECTORS = [f"vectors/{name}_vectors.json" for name in ("asert", "chain", "codec", "emission", "weight")]
 
 # SHA-256("abc"), FIPS 180-4 example (NIST "SHA256.pdf" worked example).
 ABC_SHA256 = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
@@ -295,12 +298,14 @@ class WithoutLean(ManifestCase):
         self.assertEqual(set(parsed), {"consensus_spec_files", "consensus_vector_files"})
 
     def test_registry_lists_the_specs_that_wave2_names(self) -> None:
-        """The first of the two checks that §6.1 leaves to the people who check the manifest."""
+        """The first of the two checks that §6.1 leaves to the people who check the manifest, and the
+        vector files: a changed list has to change here too."""
         sentence = re.search(r"the registry must list the spec of every rule in this file: (.*?), and any",
                              (REPO_ROOT / sm.WAVE2).read_text(encoding="utf-8"))
         named = re.findall(r"`(\w+Spec)`", sentence[1])
-        listed = sm.parse_registry((REPO_ROOT / sm.REGISTRY).read_text(encoding="utf-8"))["consensus_spec_files"]
-        self.assertEqual(sorted(named), sorted(Path(path).stem for path in listed))
+        listed = sm.parse_registry((REPO_ROOT / sm.REGISTRY).read_text(encoding="utf-8"))
+        self.assertEqual(sorted(named), sorted(Path(path).stem for path in listed["consensus_spec_files"]))
+        self.assertEqual(listed["consensus_vector_files"], CONSENSUS_VECTORS)
 
     def test_missing_spec_list_fails(self) -> None:
         self.files[sm.REGISTRY] = "consensus_vector_files: []\n"
@@ -635,12 +640,9 @@ class WithLean(ManifestCase):
                        if path.startswith(("lean/consensus-rules/", "lean/wire-codec/", "lean/domain-merkle/"))
                        or path.endswith("/EmissionSpec.lean"))
         self.assertLessEqual(set(sm.parse_registry(self.files[sm.REGISTRY])["consensus_spec_files"]), set(specs))
-        # The files of concrete consensus values. The Merkle and spending files use a toy hash, so they
-        # are never listed.
-        vectors = [f"vectors/{name}_vectors.json" for name in ("asert", "chain", "codec", "emission", "weight")]
-        self.files[sm.REGISTRY] = registry(specs, vectors)
+        self.files[sm.REGISTRY] = registry(specs, CONSENSUS_VECTORS)
         self.commit()
-        self.assertLessEqual({*sm.FIXED_MEMBERS, *specs, *vectors}, set(self.paths()))
+        self.assertLessEqual({*sm.FIXED_MEMBERS, *specs, *CONSENSUS_VECTORS}, set(self.paths()))
 
     def add_top_package(self, imports: str) -> None:
         """A second package `top` whose spec is the listed one; `pkg` becomes its dependency."""

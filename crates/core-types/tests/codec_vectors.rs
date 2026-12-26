@@ -422,7 +422,7 @@ fn other_digests() {
         assert_eq!(context, row.get("context").hash());
         let digest = row.get("digest").hash();
         assert_eq!(pow_outer(&hash, &inner, &header.nonce, &context), digest);
-        // Lean leaves BLAKE3 arbitrary, so the row fixes its output.
+        // `inner` is BLAKE3(header), which `codec_digests.rs` checks with the `blake3` crate.
         assert_eq!(pow_hash(&hash, &|_: &[u8]| inner, &header), digest);
     }
 }
