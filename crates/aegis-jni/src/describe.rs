@@ -208,8 +208,9 @@ pub const NOT_A_MOVE: &str = "This is not a move to one new address of yours. Go
 
 pub const SINGLE_WAY: &str = "Each address has a single way to spend, your account's key: the phone derived it with no script path.";
 
-/// A signed payment checked out, but the record of its keys (§4.6) was not saved.
-pub const KEYS_NOT_RECORDED: &str = "The phone could not save that this payment makes the keys of the addresses it spends from public. Until a sync shows the payment, the Exposed keys screen may count coins on them as not exposed, and a signer that repeats a signature nonce of this payment may go unnoticed.";
+/// A signed payment checked out, but the record of its signatures (§5.4) and keys (§4.6) was not saved.
+pub const SIGNATURE_NOT_RECORDED: &str = "The signature checks out, but the phone could not save its record of it. Without that record, a signer that repeats a secret number in a later payment could go unnoticed.";
+pub const SIGNATURE_NOT_RECORDED_ADVICE: &str = "Do not send it yet. The phone's storage may be full or failing. Free some space, then scan the signer's result again. If the signer no longer shows it, sign the same payment again.";
 
 pub const EXPOSURE_LIMITS: &str = "This covers only what your server showed the phone, which can be incomplete. The phone cannot know whether a computer wallet, a server or another person holds this account's extended public key, which exposes every address in it.";
 

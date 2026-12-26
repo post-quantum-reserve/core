@@ -883,7 +883,6 @@ class MainActivity : Activity() {
             return@page
         }
         text(r.getString("history_note"), color = if (r.getBoolean("history_gap")) Ui.AMBER else Color.BLACK)
-        if (!r.isNull("unsaved_note")) text(r.getString("unsaved_note"), color = Ui.RED)
         val tx = r.getString("tx")
         if (r.optBoolean("built")) sendOffer(this, txid, returned)
         else text("Aegis sends only payments it created. Hand the transaction back to your wallet to send it.")

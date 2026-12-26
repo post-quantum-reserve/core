@@ -56,6 +56,9 @@ object Disk {
     /** Something failed since the last [arm] or [calm]. */
     var fired = false
         private set
+    /** The fault of the last [arm] happened. */
+    var hit = false
+        private set
     /** The steps taken since the last [arm] or [calm], to know how many there are. */
     var steps = 0
         private set
@@ -63,7 +66,7 @@ object Disk {
     /** Changes to names that a power cut can undo: the file and what it held before, oldest first. */
     private val unsynced = mutableListOf<Pair<File, ByteArray?>>()
 
-    fun arm(f: Fault, n: Int) { calm(); kind = f; after = n }
+    fun arm(f: Fault, n: Int) { calm(); hit = false; kind = f; after = n }
     @Synchronized
     fun calm() { kind = null; fired = false; steps = 0 }
 
@@ -75,6 +78,7 @@ object Disk {
         val f = kind ?: return false
         if (after > 0) { after--; return false }
         fired = true
+        hit = true
         when (f) {
             Fault.ONCE -> kind = null
             Fault.LASTING -> {}
@@ -99,7 +103,6 @@ object Disk {
 
     fun forget() { unsynced.clear(); dead = false; calm() }
     val armed get() = kind != null
-    val lasting get() = fired && kind == Fault.LASTING
     val pendingNames get() = unsynced.size
     val powerCut get() = kind == Fault.POWER
 }
@@ -128,22 +131,15 @@ object Keys {
         override fun verify(key: PublicKey?, p: String?) {}
     }
 
-    /**
-     * Reads can fail too. As in Android 15's AndroidKeyStoreSpi, a Keystore
-     * that gives an error is then only logged, and looks empty. Off, except in
-     * the history KEYLOST: the app does not stand it yet.
-     */
-    var readsFail = false
-    private fun empty() = readsFail && Disk.fails()
-
     private fun step() { if (Disk.fails()) throw ProviderException("Keystore busy") }
 
     class Store : KeyStoreSpi() {
         override fun engineLoad(s: InputStream?, p: CharArray?) {}
         override fun engineGetKey(a: String, p: CharArray?) = keys[a]
-        override fun engineGetCertificate(a: String): Certificate? = if (empty()) null else certs[a]
-        override fun engineContainsAlias(a: String) = !empty() && a in keys
-        override fun engineAliases(): Enumeration<String> = Collections.enumeration(if (empty()) emptyList() else keys.keys.toList())
+        // Android's own class only logs an error here, and answers as if nothing were there.
+        override fun engineGetCertificate(a: String): Certificate? = if (Disk.fails()) null else certs[a]
+        override fun engineContainsAlias(a: String) = !Disk.fails() && a in keys
+        override fun engineAliases(): Enumeration<String> = Collections.enumeration(if (Disk.fails()) emptyList() else keys.keys.toList())
         override fun engineDeleteEntry(a: String) { step(); keys.remove(a); certs.remove(a) }
         override fun engineSize() = keys.size
         override fun engineGetCertificateChain(a: String): Array<Certificate>? = null
@@ -166,7 +162,8 @@ object Keys {
         override fun engineInit(s: AlgorithmParameterSpec, r: SecureRandom?) { name = alias(s) }
         override fun engineGenerateKey(): SecretKey {
             step()
-            return SecretKeySpec(ByteArray(32).also { SecureRandom().nextBytes(it) }, "AES").also { keys[name] = it }
+            // It can also make the key and then report a failure.
+            return SecretKeySpec(ByteArray(32).also { SecureRandom().nextBytes(it) }, "AES").also { keys[name] = it; step() }
         }
     }
 

@@ -2308,7 +2308,7 @@ fn a_key_is_recorded_as_public_only_on_lasting_evidence() {
 }
 
 /// A signed payment that checks out carries its keys, also when no server ever
-/// lists it. A record that cannot be saved does not withhold the payment.
+/// lists it. A record that cannot be saved withholds the payment.
 #[test]
 fn a_checked_signed_payment_makes_its_keys_public() {
     let (mut app, mut m, _, id) = instructed_hold();
@@ -2322,11 +2322,12 @@ fn a_checked_signed_payment_makes_its_keys_public() {
     assert!(app.public_keys.is_empty(), "a refused return proves nothing");
     m.fail = true;
     let r = app.check_signed(&mut m, &id, &signed_return(), None, NOW);
-    assert_eq!((&r["decision"], &r["saved"]), (&Value::from("MATCH"), &Value::from(false)));
-    assert!(r["tx"].is_string() && r["unsaved_note"].is_string() && app.public_keys.is_empty());
+    assert_eq!((&r["decision"], &r["saved"], &r["tampering"]), (&Value::from("HOLD"), &Value::from(false), &Value::from(false)));
+    assert!(!r.to_string().contains(&hex(&signed_return())), "{r}");
+    assert!(r["findings"].as_array().unwrap().len() == 1 && r["advice"].is_string() && app.public_keys.is_empty(), "{r}");
     m.fail = false;
     let r = app.check_signed(&mut m, &id, &signed_return(), None, NOW);
-    assert!(r["saved"] == true && r["unsaved_note"].is_null(), "{r}");
+    assert!(r["decision"] == "MATCH" && r["saved"] == true && r["tx"].is_string(), "{r}");
     let mut app = reopen(&m);
     assert_eq!(app.public_keys, [unhex(R0.1).unwrap(), unhex(R1.1).unwrap()]);
     let v = app.exposure(&c, t);
@@ -2613,11 +2614,11 @@ fn a_nonce_repeated_from_a_payment_this_phone_checked_is_withheld() {
     let (a, sa, _) = pay_and_sign(&mut app, &mut m, &c, 0, 50_000, [k(5), k(6)], NOW);
     let first = sa.serialize();
 
-    // Nothing is recorded when the write fails, and the result says so.
+    // Nothing is recorded when the write fails, and then nothing is passed on.
     m.fail = true;
     let r = app.check_signed(&mut m, &a, &first, Some(&c), NOW);
     m.fail = false;
-    assert!(r["decision"] == "MATCH" && r["saved"] == false && r["unsaved_note"].as_str().unwrap().contains("nonce"), "{r}");
+    assert!(r["decision"] == "HOLD" && r["saved"] == false && r.get("tx").is_none(), "{r}");
     assert!(app.signed_nonces.is_empty());
 
     for _ in 0..2 {

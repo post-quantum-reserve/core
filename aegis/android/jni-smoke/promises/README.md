@@ -34,6 +34,5 @@ An entry is a debt, not an excuse: add one only for a break that is reported in 
 - The Trezor path, promise 11, a real phone, a real Keystore and the fingerprint prompt.
 - Moving coins, payment requests, reorganisations of the chain, files of an older app version and server data padded to the size limit (#695).
 - The check that the newest block is recent. It is off on regtest.
-- A Keystore that fails to read in random histories. `KEYLOST` in `Breaks.kt` has it. One such failure can also freeze the app until its owner recovers it.
 - Blocks from the future in random histories. They need real proof of work outside regtest. `Breaks.kt` has them.
 - A history that keeps every promise proves nothing about the others.
