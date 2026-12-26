@@ -41,7 +41,9 @@ on:
       - 'crates/aegis-*/**'
       - 'Cargo.lock'
       - 'Cargo.toml'
+      - '.cargo'
       - '.cargo/**'
+      - '**/.gitattributes'
       # No pin file exists today; adding one must also change toolchain: below.
       - 'rust-toolchain.toml'
       - 'scripts/check_gradle_licences.py'
