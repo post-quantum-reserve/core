@@ -50,7 +50,7 @@ class G2RequiredTests(unittest.TestCase):
         needs = re.search(r"(?m)^    needs: \[(.*)\]$", self.gate)
         self.assertIsNotNone(needs)
         self.assertEqual(set(needs[1].split(", ")), parts - {"g2-required"})
-        self.assertIn("\n    if: ${{ always() }}\n", self.gate)
+        self.assertIn("\n    if: ${{ !cancelled() }}\n", self.gate)
         # The name that main's ruleset requires.
         self.assertIn('    name: "G2: Lean 4 Build & Standard Axioms"\n', self.gate)
         for name in parts:

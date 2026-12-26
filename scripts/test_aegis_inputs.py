@@ -206,10 +206,15 @@ class AegisInputs(Repo):
         for name in CALLERS:
             text = (WORKFLOWS / f"{name}.yml").read_text(encoding="utf-8")
             paths = re.findall(r"(?m)^      - '([^']+)'$", text.split("\njobs:", 1)[0])
-            self.assertIn("Cargo.lock", paths)
-            self.assertIn(".github/workflows/aegis-inputs.yml", paths)
+            # The script can say run=true only if a workflow starts.
+            self.assertLessEqual(aegis_inputs.MANIFESTS | {".cargo", ".cargo/**", "**/.gitattributes",
+                                                           ".github/workflows/aegis-inputs.yml"}, set(paths), name)
             for path in set(paths) - aegis_inputs.MANIFESTS:
                 self.assertIsNotNone(aegis_inputs.AEGIS.match(path), f"{name}: {path}")
+
+    def test_a_nearer_workspace_starts_the_emulators(self) -> None:
+        text = (WORKFLOWS / "aegis-trezor-emulator.yml").read_text(encoding="utf-8")
+        self.assertIn("      - 'crates/Cargo.toml'\n", text.split("\njobs:", 1)[0])
 
     def test_every_job_waits_for_the_answer(self) -> None:
         # A job that needs no other job must need `inputs`. The rest follow one of these.
