@@ -2,7 +2,7 @@
 
 - **Status:** Draft for Testnet v0 ([#86](https://github.com/post-quantum-reserve/core/issues/86)). Pre-launch: no coin exists yet.
 - **Scope:** the program `pqr-node`, which joins the parts of a node: block storage, the block and spending rules, the [peer protocol](./p2p-wire.md), the [waiting transactions](./mempool.md) and the [interface for local programs](./node-rpc.md).
-- **For tests only.** The rules are not admitted yet ([`ARCHITECTURE.md`](../ARCHITECTURE.md) §8). So the program runs only the local test network and rehearsals of a launch, and coins there have no value.
+- **For tests only.** Testnet v0 has not started. So the program runs only the local test network and rehearsals of a launch, and coins there have no value.
 - **Code:** [`crates/node-cli`](../crates/node-cli).
 
 ## 1. Two computers

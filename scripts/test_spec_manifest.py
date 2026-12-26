@@ -6,6 +6,7 @@ import contextlib
 import io
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -292,6 +293,14 @@ class WithoutLean(ManifestCase):
     def test_registry_on_main_parses(self) -> None:
         parsed = sm.parse_registry((REPO_ROOT / sm.REGISTRY).read_text(encoding="utf-8"))
         self.assertEqual(set(parsed), {"consensus_spec_files", "consensus_vector_files"})
+
+    def test_registry_lists_the_specs_that_wave2_names(self) -> None:
+        """The first of the two checks that §6.1 leaves to the people who check the manifest."""
+        sentence = re.search(r"the registry must list the spec of every rule in this file: (.*?), and any",
+                             (REPO_ROOT / sm.WAVE2).read_text(encoding="utf-8"))
+        named = re.findall(r"`(\w+Spec)`", sentence[1])
+        listed = sm.parse_registry((REPO_ROOT / sm.REGISTRY).read_text(encoding="utf-8"))["consensus_spec_files"]
+        self.assertEqual(sorted(named), sorted(Path(path).stem for path in listed))
 
     def test_missing_spec_list_fails(self) -> None:
         self.files[sm.REGISTRY] = "consensus_vector_files: []\n"
@@ -617,7 +626,7 @@ class WithLean(ManifestCase):
         super().setUp()
 
     def test_every_finished_consensus_spec_can_be_admitted(self) -> None:
-        """Admission waits for ValidBlockSpec (#528). Rehearse it, so that nothing else blocks it then."""
+        """A locked spec can wait for its admission. Rehearse it, so that nothing else blocks it then."""
         listed = subprocess.run(
             ["git", "-C", str(REPO_ROOT), "ls-files", "-z", "CONSTITUTION.md", "rfcs", "lean", "vectors", sm.CI_GATES],
             check=True, capture_output=True, text=True).stdout.split("\0")[:-1]
@@ -625,7 +634,7 @@ class WithLean(ManifestCase):
         specs = sorted(path for path in sm.parse_locked_specs(self.files[sm.FORMALIZATION])
                        if path.startswith(("lean/consensus-rules/", "lean/wire-codec/", "lean/domain-merkle/"))
                        or path.endswith("/EmissionSpec.lean"))
-        self.assertGreaterEqual(len(specs), 7)
+        self.assertLessEqual(set(sm.parse_registry(self.files[sm.REGISTRY])["consensus_spec_files"]), set(specs))
         # The files of concrete consensus values. The Merkle and spending files use a toy hash, so they
         # are never listed.
         vectors = [f"vectors/{name}_vectors.json" for name in ("asert", "chain", "codec", "emission", "weight")]

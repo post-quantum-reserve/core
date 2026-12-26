@@ -10,9 +10,9 @@
 //! - the transactions that wait for a block: [`pool`] orders them by what they pay, and [`mempool`]
 //!   checks them and follows the chain.
 //!
-//! Status: Rust-only prototype. No live node may use [`rules`] or [`spending`] before their rules
-//! pass `ARCHITECTURE.md` §8. Blocks are opaque bytes to the storage. The messages decode them with
-//! [`core_types::codec`], which is also a prototype until it is admitted.
+//! Status: prototype, for tests only. The rules behind [`rules`], [`spending`] and
+//! [`core_types::codec`], which decodes the messages, are admitted under `ARCHITECTURE.md` §8(a).
+//! Blocks are opaque bytes to the storage.
 #![forbid(unsafe_code)]
 
 pub mod archive;

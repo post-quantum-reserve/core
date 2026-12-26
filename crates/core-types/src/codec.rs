@@ -1,9 +1,9 @@
 //! Testnet v0 wire codec: headers, outputs, transactions, witnesses, blocks and the sighash
 //! preimage (`#87`, wave 2 specification §2 and §4).
 //!
-//! Status: prototype. It mirrors `lean/wire-codec/WireCodec/CodecSpec.lean` and replays
-//! `vectors/codec_vectors.json`, but it is not admitted to consensus code until the
-//! `ARCHITECTURE.md` §8(a) steps are complete.
+//! Status: admitted under `ARCHITECTURE.md` §8(a) (`lean/consensus-registry.yaml`). It mirrors
+//! `lean/wire-codec/WireCodec/CodecSpec.lean` and replays `vectors/codec_vectors.json` (samples, not
+//! a proof about this code).
 //!
 //! Every object has exactly one encoding. A decoder rejects every other byte string, including
 //! one with trailing bytes, and it never reserves memory for a count it has not read data for.

@@ -1,9 +1,9 @@
 //! Spending rules for one block: value conservation, locks, coinbase maturity and `SingleSig`
 //! authorization (`#114`, wave 2 specification §4.2 to §4.4).
 //!
-//! Status: prototype. It mirrors `lean/consensus-rules/ConsensusRules/SpendSpec.lean` and
-//! replays `vectors/spend_vectors.json`, but it is not admitted to consensus code until the
-//! `ARCHITECTURE.md` §8(a) steps are complete. Agreement on those rows is not a proof about
+//! Status: admitted under `ARCHITECTURE.md` §8(a) (`lean/consensus-registry.yaml`). It mirrors
+//! `lean/consensus-rules/ConsensusRules/SpendSpec.lean` and replays
+//! `vectors/spend_vectors.json`. Agreement on those rows is not a proof about
 //! this code. That proof, for every input, is written but not merged yet (#80).
 //!
 //! Header rules, commitments and block weight are not checked here.

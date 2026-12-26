@@ -1,5 +1,4 @@
-//! Header chains for tests, with rules that are only for tests: the real ones are not admitted yet
-//! (`ARCHITECTURE.md` §8).
+//! Header chains for tests, with simple rules that are only for tests.
 #![allow(dead_code)]
 
 use core_types::asert::expand;
