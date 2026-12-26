@@ -13,6 +13,9 @@ on:
       - 'crates/aegis-check/**'
       - 'Cargo.lock'
       - 'Cargo.toml'
+      # Built by its own manifest's path, so Cargo takes a nearer workspace first.
+      - 'crates/Cargo.toml'
+      - 'rust-toolchain.toml'
       - '.cargo'
       - '.cargo/**'
       - '**/.gitattributes'
