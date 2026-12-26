@@ -214,6 +214,8 @@ pub struct ChainStore<F, I, R> {
     /// Number and work of each block that is not known to be invalid and has at least the work of
     /// the active tip, in archive order. The active tip is one of them.
     candidates: Vec<(u64, ChainWork)>,
+    /// The candidate that wins a tie. Kept in memory only.
+    preferred: Option<u64>,
     /// Blocks known to be invalid, with all their descendants. Kept in memory only: after a restart
     /// they are checked again, so that a verdict caused by a local fault cannot last.
     invalid: HashSet<u64>,
@@ -266,6 +268,7 @@ impl<F: ArchiveFs, I: UtxoIndex, R: ChainRules> ChainStore<F, I, R> {
                 recent: vec![genesis_link],
             },
             candidates: Vec::new(),
+            preferred: None,
             invalid: HashSet::new(),
             needs_reopen: false,
         };
@@ -398,6 +401,33 @@ impl<F: ArchiveFs, I: UtxoIndex, R: ChainRules> ChainStore<F, I, R> {
         } else {
             Added::SideBranch
         })
+    }
+
+    /// Like [`ChainStore::add_block`], but this block wins a tie, also against the active tip. It never
+    /// wins against more work.
+    ///
+    /// Which of two chains with the same work a node follows is its own policy. After a restart, the
+    /// block that was stored first wins again.
+    pub fn prefer_block(&mut self, block: &[u8]) -> Result<Added, StoreError> {
+        let added = self.add_block(block)?;
+        if added != Added::SideBranch {
+            return Ok(added);
+        }
+        let id = self.rules.link(block).map(|link| link.id);
+        let number = id.map(|id| self.number(&id)).transpose()?.flatten();
+        let work = |number| self.candidates.iter().find(|(n, _)| Some(*n) == number);
+        let tip = self.number(&self.tip())?;
+        // With less work, it would only forget the choice that led to this tip.
+        if work(number).map(|(_, work)| work) != work(tip).map(|(_, work)| work) {
+            return Ok(added);
+        }
+        let before = std::mem::replace(&mut self.preferred, number);
+        let done = self.activate_best();
+        if done.is_err() || number.is_some_and(|number| self.invalid.contains(&number)) {
+            self.preferred = before;
+        }
+        done?;
+        self.add_block(block)
     }
 
     /// Moves the active chain to the best valid one and records all archived blocks in the index.
@@ -680,10 +710,13 @@ impl<F: ArchiveFs, I: UtxoIndex, R: ChainRules> ChainStore<F, I, R> {
         number
     }
 
-    /// The best block not known to be invalid. The earliest archived one wins a tie, which is node
-    /// policy and gives the same choice after a rebuild.
+    /// The best block not known to be invalid. The preferred one wins a tie, or else the earliest
+    /// archived one, which is node policy and gives the same choice after a rebuild.
     fn best(&self) -> Option<u64> {
-        let best = self.candidates.iter().reduce(|best, new| {
+        let preferred = |(number, _): &&(u64, ChainWork)| Some(*number) == self.preferred;
+        let preferred = self.candidates.iter().find(preferred);
+        let best = preferred.into_iter().chain(&self.candidates);
+        let best = best.reduce(|best, new| {
             if self.rules.outworks(&new.1, &best.1) {
                 new
             } else {

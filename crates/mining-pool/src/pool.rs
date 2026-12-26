@@ -18,7 +18,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::net::SocketAddr;
 use std::path::Path;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 /// The name of the log in the pool's directory.
 pub const LOG_NAME: &str = "pool-log.jsonl";
@@ -78,6 +78,9 @@ pub struct Pool {
     state: Mutex<State>,
     /// Held while a job is made, so that only one is made at a time.
     making: Mutex<()>,
+    /// Held from the look at the node's tip until the node has the pool's choice between two blocks.
+    /// Otherwise two blocks that are found at once could both be the choice.
+    choosing: Mutex<()>,
 }
 
 struct Live {
@@ -97,6 +100,8 @@ struct State {
     compared: BTreeSet<(u64, Hash32)>,
     /// Found blocks that the node has not answered for.
     unsent: Vec<Vec<u8>>,
+    /// The last found block that became the node's tip, with its ID and height.
+    own: Option<(Arc<[u8]>, Hash32, u64)>,
     /// The number of lines after the last job, and the template that it was made from.
     latest: Option<(usize, Vec<u8>)>,
     /// Who asked for work on this tip, by the start of their nonces.
@@ -119,6 +124,7 @@ struct Template {
 
 #[derive(Deserialize)]
 struct ChainInfo {
+    height: u64,
     tip: Hex<Hash32>,
 }
 
@@ -132,6 +138,13 @@ struct ChainSpec {
 struct BlockAt {
     id: Hex<Hash32>,
     block: Hex<Vec<u8>>,
+}
+
+/// The block that a job follows, and which of the pool's jobs it was, if any.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct ParentBlock {
+    pub block: Hex<Vec<u8>>,
+    pub job: Option<u32>,
 }
 
 #[derive(Deserialize)]
@@ -347,6 +360,7 @@ impl Pool {
                 active: Vec::new(),
                 compared: BTreeSet::new(),
                 unsent: Vec::new(),
+                own: None,
                 latest: None,
                 asked: BTreeMap::new(),
                 adopted: BTreeSet::new(),
@@ -354,6 +368,7 @@ impl Pool {
                 broken: false,
             }),
             making: Mutex::new(()),
+            choosing: Mutex::new(()),
         };
         if new {
             let mut random = Hex([0; 16]);
@@ -386,6 +401,7 @@ impl Pool {
         let failed = |_| PoolError::Other("the pool failed and must be restarted");
         let _making = self.making.lock().map_err(failed)?;
         self.send_blocks()?;
+        self.keep_own()?;
         let mut payees = self.state()?.ledger.rules.usual_payees;
         // Another try is needed when a block arrives in between, or when there are more payees. Their
         // number only rises, up to the limit of the rules, so those tries end by themselves.
@@ -510,8 +526,7 @@ impl Pool {
                 .collect()
         };
         for height in heights.into_iter().rev() {
-            let params = json!({ "height": height });
-            let Some(at) = call::<Option<BlockAt>>(self.node, "getblock", params)? else {
+            let Some(at) = self.block_at(height)? else {
                 continue;
             };
             if self.state()?.compared.contains(&(height, at.id.0)) {
@@ -583,14 +598,78 @@ impl Pool {
     }
 
     /// Sends one of the unsent blocks. Returns the node's answer.
+    ///
+    /// If somebody else's block came first at the same height, the pool works on its own one all the
+    /// same. If both are the pool's, it stays with the first.
     fn send_block(&self, block: &[u8]) -> Result<String, PoolError> {
+        let _choosing = self.choose()?;
         let params = json!({ "block": Hex(block) });
-        let submitted: Submitted = call(self.node, "submitblock", params)?;
+        let mut submitted: Submitted = call(self.node, "submitblock", params)?;
+        if submitted.status == "side_branch" && !self.own_tip()? {
+            let params = json!({ "block": Hex(block), "prefer": true });
+            submitted = call(self.node, "submitblock", params)?;
+        }
         self.state()?.unsent.retain(|unsent| unsent != block);
         if submitted.status != "active" {
             eprintln!("A found block is {}.", submitted.status);
+            return Ok(submitted.status);
+        }
+        // Without this the block counts all the same.
+        let info: Result<ChainInfo, _> = call(self.node, "getchaininfo", json!({}));
+        let own = Block::decode(block).map(|block| block_id(&sha3, &block.header));
+        if let Some(info) = info.ok().filter(|info| own == Ok(info.tip.0)) {
+            self.state()?.own = Some((block.into(), info.tip.0, info.height));
         }
         Ok(submitted.status)
+    }
+
+    fn choose(&self) -> Result<MutexGuard<'_, ()>, PoolError> {
+        let failed = |_| PoolError::Other("the pool failed and must be restarted");
+        self.choosing.lock().map_err(failed)
+    }
+
+    /// Makes the node take the pool's last block again. After a restart, a node goes back to the one of
+    /// two tied blocks that it stored first.
+    fn keep_own(&self) -> Result<(), PoolError> {
+        let _choosing = self.choose()?;
+        let Some((block, id, height)) = self.state()?.own.clone() else {
+            return Ok(());
+        };
+        let info: ChainInfo = call(self.node, "getchaininfo", json!({}))?;
+        if info.tip.0 == id || info.height < height {
+            return Ok(());
+        }
+        if info.height == height && !self.own_tip()? {
+            let params = json!({ "block": Hex(&block[..]), "prefer": true });
+            let submitted: Submitted = call(self.node, "submitblock", params)?;
+            if submitted.status == "active" {
+                return Ok(());
+            }
+        }
+        self.state()?.own = None;
+        Ok(())
+    }
+
+    /// Whether the last block of the node's chain is one of the pool's jobs.
+    fn own_tip(&self) -> Result<bool, PoolError> {
+        let info: ChainInfo = call(self.node, "getchaininfo", json!({}))?;
+        let at = self.block_at(info.height)?;
+        Ok(at
+            .map(|at| self.job_of(&at))
+            .transpose()?
+            .flatten()
+            .is_some())
+    }
+
+    fn job_of(&self, at: &BlockAt) -> Result<Option<u32>, PoolError> {
+        let block = Block::decode(&at.block.0);
+        let block = block.map_err(|_| PoolError::Other("the node's block does not decode"))?;
+        let context = pow_context(&sha3, &block.header);
+        Ok(self.state()?.ledger.job_of(&context))
+    }
+
+    fn block_at(&self, height: u64) -> Result<Option<BlockAt>, PoolError> {
+        Ok(call(self.node, "getblock", json!({ "height": height }))?)
     }
 
     pub fn info(&self) -> Result<PoolInfo, PoolError> {
@@ -692,6 +771,26 @@ impl Pool {
         let live = state.live.get(&job);
         Ok(live.map(|live| Hex(live.block.encode())))
     }
+
+    /// The block that a current job follows. A miner's node may have another one at that height.
+    fn parent_block(&self, job: u32) -> Result<Option<ParentBlock>, PoolError> {
+        let (height, parent) = {
+            let state = self.state()?;
+            let Some(live) = state.live.get(&job) else {
+                return Ok(None);
+            };
+            (live.work.height, live.block.header.prev_hash)
+        };
+        let at = self.block_at(height.saturating_sub(1))?;
+        let Some(at) = at.filter(|at| at.id.0 == parent) else {
+            return Ok(None);
+        };
+        let job = self.job_of(&at)?;
+        Ok(Some(ParentBlock {
+            block: at.block,
+            job,
+        }))
+    }
 }
 
 enum Tried {
@@ -727,6 +826,10 @@ impl Service for Pool {
             "getworkblock" => {
                 let params: JobParams = params.read()?;
                 result(&self.block(params.job)?)
+            }
+            "getparentblock" => {
+                let params: JobParams = params.read()?;
+                result(&self.parent_block(params.job)?)
             }
             _ => Err(RpcError::new(
                 RpcError::UNKNOWN_METHOD,
