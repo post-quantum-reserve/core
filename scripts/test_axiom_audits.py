@@ -82,7 +82,9 @@ class AxiomAuditTests(unittest.TestCase):
                 (path / f"{name}.lean").write_text(text, encoding="utf-8")
                 built = self.command("lean", "-o", f"{name}.olean", f"{name}.lean", cwd=path, **env)
                 self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
-            return self.command("lean", "--run", str(audit), cwd=path, **env)
+            # verification/rules-aeneas takes a file to write and a list of functions. The others take nothing.
+            (path / "started").touch()
+            return self.command("lean", "--run", str(audit), "used", "started", cwd=path, **env)
 
     def test_lean_packages(self) -> None:
         """Audit each package as it is, with one more theorem in its root module and AxiomCheck.lean."""

@@ -73,6 +73,7 @@ def checkClaim (env : Environment) (started : Array String) (c : Claim) : IO (Li
     | _ => none
   if typeOf c.thm != some (mkConst c.stmt) then
     errors := s!"{c.thm} is not a theorem that proves {c.stmt}" :: errors
+  if (typeOf c.refutation).isNone then errors := s!"{c.refutation} is not a theorem" :: errors
   match ((env.find? c.stmt).bind (·.value?)).bind app? with
   | some (p, .const f _) =>
     for (n, mod) in [(c.stmt, `RulesAeneas.RustSpec), (p, `RulesAeneas.RustSpec),
@@ -83,7 +84,7 @@ def checkClaim (env : Environment) (started : Array String) (c : Claim) : IO (Li
     | some (q, other) =>
       if q != p || other.getAppFn.constName? == some f then
         errors := s!"{c.refutation} does not refute {p} for another function" :: errors
-    | none => errors := s!"{c.refutation} is not a theorem of the form ¬ {p} f" :: errors
+    | none => errors := s!"{c.refutation} does not say ¬ {p} f" :: errors
   | _ => errors := s!"{c.stmt} is not a condition applied to one function" :: errors
   -- Two functions in the Rust can have the same name in Lean, such as `emission::f` and a method `f` of a
   -- type `emission`. If `emission.rs` has only `pub use other::f`, the translation leaves out `other::f`.
@@ -253,7 +254,7 @@ def checkNames (env : Environment) : List String := Id.run do
     -- Names that the compiler makes count too, such as `f._redArg` for a function `f`.
     if let some m := moduleOf? env n then
       if m != `RulesAeneas.Generated then errors := s!"{m} hides {n}" :: errors
-    -- With a Rust module `_root_`, a name would leave `core_types`. As `RulesAeneas.WireCodec.x` it would
+    -- With a Rust module `_root_`, a name would leave `core_types`. Under RulesAeneas.WireCodec it would
     -- come before the rule `WireCodec.x` in `RustSpec.lean`. Lean itself names the instances like this.
     unless (`core_types).isPrefixOf n || n.toString.startsWith "instDiscriminant" do
       errors := s!"{n} is outside core_types" :: errors
