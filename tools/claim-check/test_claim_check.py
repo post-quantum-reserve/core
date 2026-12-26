@@ -105,6 +105,9 @@ class Answers(unittest.TestCase):
     def test_cautions(self):
         self.assertIn("block 0 only", cc.render(self.checker.check("no-premine")))
         self.assertIn("undo a payment", cc.render(self.checker.check("no-double-spend")))
+        self.assertIn("some rental attacks succeed", cc.render(self.checker.check("attack-simulations")))
+        # crypto-diff never calls the code that sets the signed message and the empty context.
+        self.assertIn("cargo test --locked -p node --test spending", self.checker.check("signatures")["check"])
         code = cc.render(self.checker.check("rust-code-proof"))
         for part in ("not the whole node", "No CI job runs this yet", "BlockHeader::read"):
             self.assertIn(part, code)
