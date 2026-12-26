@@ -116,8 +116,8 @@ enum class Break(val promise: Int, val says: String?, val history: Machine.() ->
         }
     }),
 
-    /** An account without a fingerprint is enrolled, and then no backup of it passes. */
-    F13(9, "the check of its backup says", {
+    /** An account without a fingerprint was enrolled, and then no backup of it passed. */
+    F13(9, null, {
         Phone.new()
         val d = Account.DESCRIPTOR.replace("73c5da0a", "00000000")
         val r = Aegis.config(Aegis.signer()) { h, s -> Native.appEnroll(h, s, d, "regtest", Aegis.now()) }
@@ -125,8 +125,8 @@ enum class Break(val promise: Int, val says: String?, val history: Machine.() ->
         must(9, r.getString("result") != "ok" || b.optBoolean("passed")) { "an account is enrolled, and the check of its backup says: $b" }
     }),
 
-    /** A payee added again under another name starts with an empty limit. */
-    F16(3, "a payment over a limit is shown", {
+    /** A payee added again under another name started with an empty limit. Fixed in #694. */
+    F16(3, null, {
         fun month(name: String) = rule(org.json.JSONObject().put("kind", "payee_month_cap").put("payee", name).put("value", 100_000))
         payee()
         month("Alice")

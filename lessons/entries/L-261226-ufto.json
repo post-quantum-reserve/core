@@ -1,0 +1,13 @@
+{
+  "id": "L-261226-ufto",
+  "date": "2026-12-26",
+  "origin": "Reviews of the mining pool at 07d02c4 and 1ed708d (#664)",
+  "mistake": "The design said \"at most\" and \"gains nothing\" without a test that tries to exceed it, and a limit in seconds blamed honest pools in long runs and missed dishonest ones in short runs.",
+  "rule": "Every guarantee, limit and harmless gap that a design names has a test or a calculation that tries to break it, with a long honest run and a short dishonest one, and is measured in what it protects.",
+  "checks": [
+    "crates/mining-pool/tests/ledger.rs",
+    "crates/mining-pool/tests/network.rs",
+    "crates/mining-pool/tests/cheat.rs"
+  ],
+  "coverage": "judgment"
+}

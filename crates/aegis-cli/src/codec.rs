@@ -6,9 +6,8 @@ use std::path::Path;
 
 use aegis_check::address::Network;
 use aegis_check::bip32::{Enrollment, Xpub};
-use aegis_check::rules::{Chain, ScriptKind};
 use aegis_check::tx;
-use aegis_qr::account::{bare_key_script, AccountScript};
+use aegis_qr::descriptor::{read_account, supported};
 use aegis_qr::{text, Progress, Scanner, MAX_MESSAGE_LEN};
 use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::{Map, Number, Value};
@@ -16,11 +15,6 @@ use serde_json::{Map, Number, Value};
 use crate::error::CliError;
 
 const B64_ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
-// BIP 380 output-descriptor checksum tables.
-const DESC_INPUT_CHARSET: &[u8; 95] =
-    b"0123456789()[],'/*abcdefgh@:$%{}IJKLMNOPQRSTUVWXYZ&+-.;<=>?!^_|~ijklmnopqrstuvwxyzABCDEFGH`#\"\\ ";
-const DESC_CHECKSUM_CHARSET: &[u8; 32] = b"qpzry9x8gf2tvdw0s3jn54khce6mua7l";
 
 /// Encode bytes as lowercase hex.
 pub fn hex_encode(bytes: &[u8]) -> String {
@@ -163,56 +157,6 @@ pub fn decode_address(network: Network, addr: &str) -> Result<Vec<u8>, CliError>
     })
 }
 
-fn descsum_polymod(symbols: &[u8]) -> u64 {
-    const GEN: [u64; 5] = [
-        0xf5dee51989,
-        0xa9fdca3312,
-        0x1bab10e32d,
-        0x3706b1677a,
-        0x644d626ffd,
-    ];
-    let mut chk: u64 = 1;
-    for &v in symbols {
-        let top = chk >> 35;
-        chk = ((chk & 0x07ff_ffff_ffff) << 5) ^ (v as u64);
-        for (i, &g) in GEN.iter().enumerate() {
-            if ((top >> i) & 1) != 0 {
-                chk ^= g;
-            }
-        }
-    }
-    chk
-}
-
-/// Compute the 8-character BIP 380 checksum for a descriptor body.
-pub fn descriptor_checksum(body: &str) -> Option<String> {
-    let mut symbols: Vec<u8> = Vec::with_capacity(body.len() * 2 + 8);
-    let mut groups: u8 = 0;
-    let mut group_count: u8 = 0;
-    for b in body.bytes() {
-        let pos = DESC_INPUT_CHARSET.iter().position(|&c| c == b)? as u8;
-        symbols.push(pos & 31);
-        groups = groups * 3 + (pos >> 5);
-        group_count += 1;
-        if group_count == 3 {
-            symbols.push(groups);
-            groups = 0;
-            group_count = 0;
-        }
-    }
-    if group_count > 0 {
-        symbols.push(groups);
-    }
-    symbols.extend_from_slice(&[0u8; 8]);
-    let pm = descsum_polymod(&symbols) ^ 1;
-    let mut out = String::with_capacity(8);
-    for i in 0..8 {
-        let idx = ((pm >> (5 * (7 - i))) & 31) as usize;
-        out.push(DESC_CHECKSUM_CHARSET[idx] as char);
-    }
-    Some(out)
-}
-
 /// Parse a BIP 32 derivation path such as `m/84'/1'/0'` or `86h/0h/0h`.
 pub fn parse_bip32_path(s: &str) -> Result<Vec<u32>, CliError> {
     let trimmed = s.trim();
@@ -250,96 +194,13 @@ pub fn parse_bip32_path(s: &str) -> Result<Vec<u32>, CliError> {
     Ok(path)
 }
 
-/// Parse an enrolled single-key account descriptor (`wpkh([fp/84'/...]xpub...)`
-/// or `tr([fp/86'/...]xpub...)`) into an [`Enrollment`].
-pub fn parse_descriptor(desc: &str) -> Result<Enrollment, CliError> {
-    let trimmed = desc.trim();
-    let body = if let Some((b, csum)) = trimmed.rsplit_once('#') {
-        if csum.len() != 8 {
-            return Err(CliError::Config(format!(
-                "descriptor checksum '{csum}' must be 8 characters"
-            )));
-        }
-        let expected = descriptor_checksum(b)
-            .ok_or_else(|| CliError::Config("invalid character in descriptor".into()))?;
-        if expected != csum {
-            return Err(CliError::Config(format!(
-                "descriptor checksum mismatch: expected #{expected}, got #{csum}"
-            )));
-        }
-        b
-    } else {
-        trimmed
-    };
-
-    let (kind, inner) =
-        // A bare key expression, as SeedSigner and Krux show an account.
-        if let Some(script @ (AccountScript::P2wpkh | AccountScript::P2tr)) = bare_key_script(body) {
-            let kind = if script == AccountScript::P2tr { ScriptKind::P2tr } else { ScriptKind::P2wpkh };
-            (kind, body)
-        } else if let Some(rest) = body.strip_prefix("wpkh(").and_then(|s| s.strip_suffix(')')) {
-            (ScriptKind::P2wpkh, rest)
-        } else if let Some(rest) = body.strip_prefix("tr(").and_then(|s| s.strip_suffix(')')) {
-            (ScriptKind::P2tr, rest)
-        } else {
-            return Err(CliError::Config(
-                "descriptor must be wpkh(...) or tr(...) single-key key-path".into(),
-            ));
-        };
-
-    if inner.contains(',') {
-        return Err(CliError::Config(
-            "Taproot script-tree descriptors are not supported in v1 (key-path only)".into(),
-        ));
-    }
-
-    let after_bracket = inner.strip_prefix('[').ok_or_else(|| {
-        CliError::Config("descriptor must include [fingerprint/account_path] key origin".into())
-    })?;
-    let (origin_str, key_expr) = after_bracket
-        .split_once(']')
-        .ok_or_else(|| CliError::Config("unclosed '[' in descriptor key origin".into()))?;
-    let (fp_hex, path_str) = match origin_str.split_once('/') {
-        Some((fp, p)) => (fp, p),
-        None => (origin_str, ""),
-    };
-    let fp_bytes = hex_decode(fp_hex)?;
-    if fp_bytes.len() != 4 {
-        return Err(CliError::Config(
-            "descriptor master fingerprint must be 8 hex characters (4 bytes)".into(),
-        ));
-    }
-    let mut fingerprint = [0u8; 4];
-    fingerprint.copy_from_slice(&fp_bytes);
-    let account_path = parse_bip32_path(path_str)?;
-
-    let xpub_str = if let Some(x) = key_expr
-        .strip_suffix("/0/*")
-        .or_else(|| key_expr.strip_suffix("/1/*"))
-        .or_else(|| key_expr.strip_suffix("/<0;1>/*"))
-    {
-        x
-    } else if key_expr.contains('/') {
-        return Err(CliError::Config(format!(
-            "unsupported descriptor derivation suffix in '{key_expr}'"
-        )));
-    } else {
-        key_expr
-    };
-
-    let xpub = Xpub::parse(xpub_str)
-        .map_err(|e| CliError::Config(format!("invalid xpub in descriptor: {e:?}")))?;
-    let enrollment = Enrollment {
-        kind,
-        xpub,
-        fingerprint,
-        account_path,
-    };
-    // Verify depth/child_number consistency immediately.
-    enrollment
-        .derive(Chain::External, 0)
-        .map_err(|e| CliError::Config(format!("account origin inconsistent with xpub: {e:?}")))?;
-    Ok(enrollment)
+/// Read an account descriptor (`wpkh([fp/84'/...]xpub...)`,
+/// `tr([fp/86'/...]xpub...)` or a bare key expression) for `network`, under the
+/// same rules as the app.
+pub fn parse_descriptor(desc: &str, network: Network) -> Result<Enrollment, CliError> {
+    read_account(desc)
+        .and_then(|e| supported(&e, network).map(|()| e))
+        .map_err(|e| CliError::Config(format!("account descriptor: {e}")))
 }
 
 /// True when `xpub`'s 4-byte SLIP-132 public version prefix matches `network`.
@@ -650,6 +511,23 @@ pub fn sync_parent_dir(path: &std::path::Path) -> Result<(), CliError> {
 
 #[cfg(test)]
 mod tests {
+    /// The cases of the shared reader (`aegis-qr/tests/descriptor.rs`), through
+    /// the command line's own entry point (#686, F-13).
+    #[test]
+    fn the_command_line_accepts_the_same_accounts_as_the_app() {
+        let v: Value =
+            serde_json::from_str(include_str!("../../aegis-qr/tests/data/descriptors.json")).unwrap();
+        for c in v["cases"].as_array().unwrap() {
+            let network = match c["network"].as_str().unwrap() {
+                "mainnet" => Network::Mainnet,
+                "regtest" => Network::Regtest,
+                other => panic!("{other}"),
+            };
+            let r = parse_descriptor(c["text"].as_str().unwrap(), network);
+            assert_eq!(r.is_ok(), c["accepted"].as_bool().unwrap(), "{}: {r:?}", c["name"]);
+        }
+    }
+
     #[test]
     fn read_limited_refuses_input_over_the_limit() {
         use std::io::Read;
@@ -686,13 +564,14 @@ mod tests {
 
     use super::*;
     use aegis_check::address::address;
+    use aegis_qr::account::bip380_descriptor_checksum;
 
     #[test]
     fn bip380_checksum_matches_core_recording_descriptors() {
         let d0 = "wpkh(tpubDDXEAqrspuUPMiptsD4yZx8zc3aKmWGkgQWTjhbZNauWfd5EBbhpKfy6DnqbCcSYpSv2cgSZjdhtg2696raYujTiijais7wTd8L86o2THCD/0/*)";
         let d1 = "wpkh(tpubDDXEAqrspuUPMiptsD4yZx8zc3aKmWGkgQWTjhbZNauWfd5EBbhpKfy6DnqbCcSYpSv2cgSZjdhtg2696raYujTiijais7wTd8L86o2THCD/1/*)";
-        assert_eq!(descriptor_checksum(d0).as_deref(), Some("w044e9km"));
-        assert_eq!(descriptor_checksum(d1).as_deref(), Some("lms5ysxr"));
+        assert_eq!(bip380_descriptor_checksum(d0), Some(*b"w044e9km"));
+        assert_eq!(bip380_descriptor_checksum(d1), Some(*b"lms5ysxr"));
     }
 
     #[test]

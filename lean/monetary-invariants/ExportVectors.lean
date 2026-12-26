@@ -1,4 +1,5 @@
-import MonetaryInvariants
+import MonetaryInvariants.MonetarySpec
+import MonetaryInvariants.MerkleSpec
 
 open MonetaryInvariants
 

@@ -28,8 +28,9 @@ def false_proof(name: str, claim: str = "False") -> str:
     return f"set_option linter.defProp false in\nunsafe def {name} : {claim} := {name}\n"
 
 
-def unproved(name: str, claim: str = "False") -> str:
-    return f"theorem {name} : {claim} := sorry\n"
+def unproved(name: str) -> str:
+    """A theorem that rests on `sorry` and on a new axiom."""
+    return f"axiom Planted.new : False\ntheorem {name} : False := (⟨Planted.new, sorry⟩ : False ∧ False).1\n"
 
 
 def audited_module(audit: Path) -> str:
@@ -101,10 +102,11 @@ class AxiomAuditTests(unittest.TestCase):
                 self.assertEqual(done.returncode, 0, done.stderr)
                 self.assertIn("'Planted.claim' depends on axioms: []", done.stdout)
 
-                for proof, error in ((false_proof, "not a theorem"), (unproved, "non-standard axioms [sorryAx]")):
+                for proof, errors in ((false_proof, ["not a theorem"]), (unproved, ["sorryAx", "Planted.new"])):
                     done = self.audit(audit, root + proof("Planted.claim"), listed, lean_path)
-                    self.assertEqual(done.returncode, 1, f"accepted a false proof: {error}")
-                    self.assertIn(f"Planted.claim: {error}", done.stderr)
+                    self.assertEqual(done.returncode, 1, f"accepted a false proof: {errors}")
+                    for error in errors:
+                        self.assertRegex(done.stderr, rf"Planted\.claim: .*\b{re.escape(error)}\b")
 
     def stand_in(self, audit: Path, proofs: dict[str, str], other: str = "") -> str:
         """What the audit says about a module that has only the theorems and their statements. Each
@@ -134,11 +136,10 @@ class AxiomAuditTests(unittest.TestCase):
                 for name, claim in claims.items():
                     self.assertIn(f"{name} is not a theorem", errors)
                     # One at a time, because an audit may name only the axiom.
-                    proof = f"theorem {name} : {claim} := Other.both.1\n"
-                    other = "axiom Other.claim : False\ntheorem Other.both : False ∧ False := ⟨Other.claim, sorry⟩\n"
-                    found = self.stand_in(audit, {name: proof}, other)
-                    for axiom in ("sorryAx", "Other.claim"):
-                        self.assertIn(axiom, found, name)
+                    proof = f"theorem {name} : {claim} := Other.claim\n"
+                    found = self.stand_in(audit, {name: proof}, unproved("Other.claim"))
+                    self.assertIn("sorryAx", found, name)
+                    self.assertIn("Planted.new", found, name)
 
 
 if __name__ == "__main__":
