@@ -1,0 +1,886 @@
+{
+ "spec": "lean/consensus-rules/ConsensusRules/SpendSpec.lean",
+ "proofs": [
+  "ConsensusRules.SpendProofs",
+  "ConsensusRules.SpendNonvacuity"
+ ],
+ "vectors": {
+  "export-spend-vectors": "vectors/spend_vectors.json"
+ },
+ "faults": [
+  {
+   "name": "COINBASE_MATURITY-1",
+   "edits": [
+    [
+     "COINBASE_MATURITY : Nat := 720",
+     "COINBASE_MATURITY : Nat := 719"
+    ]
+   ]
+  },
+  {
+   "name": "COINBASE_MATURITY+1",
+   "edits": [
+    [
+     "COINBASE_MATURITY : Nat := 720",
+     "COINBASE_MATURITY : Nat := 721"
+    ]
+   ]
+  },
+  {
+   "name": "MAX_BURN=0",
+   "edits": [
+    [
+     "MAX_BURN_OUTPUTS : Nat := 1",
+     "MAX_BURN_OUTPUTS : Nat := 0"
+    ]
+   ]
+  },
+  {
+   "name": "MAX_BURN=2",
+   "edits": [
+    [
+     "MAX_BURN_OUTPUTS : Nat := 1",
+     "MAX_BURN_OUTPUTS : Nat := 2"
+    ]
+   ]
+  },
+  {
+   "name": "lookup none",
+   "edits": [
+    [
+     "if k = op then some e else lookup rest op",
+     "if k = op then none else lookup rest op"
+    ]
+   ]
+  },
+  {
+   "name": "lookup txid only",
+   "edits": [
+    [
+     "if k = op then some e else lookup rest op",
+     "if k.txid = op.txid then some e else lookup rest op"
+    ]
+   ]
+  },
+  {
+   "name": "atoms",
+   "edits": [
+    [
+     "e.output.amount.1.1\n\n/-- Unspent",
+     "e.output.amount.1.1 + 1\n\n/-- Unspent"
+    ]
+   ]
+  },
+  {
+   "name": "utxoValue",
+   "edits": [
+    [
+     "Nat := (u.map (·.2.atoms)).sum",
+     "Nat := (u.tail.map (·.2.atoms)).sum"
+    ]
+   ]
+  },
+  {
+   "name": "outAtoms burn",
+   "edits": [
+    [
+     "  | .burnData b => b.amount.1.1\n\ndef burnAtoms",
+     "  | .burnData _ => 0\n\ndef burnAtoms"
+    ]
+   ]
+  },
+  {
+   "name": "outAtoms spendable",
+   "edits": [
+    [
+     "  | .spendable o => o.amount.1.1\n",
+     "  | .spendable o => o.amount.1.1 - 1\n"
+    ]
+   ]
+  },
+  {
+   "name": "burnAtoms",
+   "edits": [
+    [
+     "  | .spendable _ => 0\n  | .burnData b => b.amount.1.1\n",
+     "  | .spendable _ => 0\n  | .burnData _ => 0\n"
+    ]
+   ]
+  },
+  {
+   "name": "totalOut",
+   "edits": [
+    [
+     "(outs.map outAtoms).sum",
+     "(outs.tail.map outAtoms).sum"
+    ]
+   ]
+  },
+  {
+   "name": "totalBurn",
+   "edits": [
+    [
+     "(outs.map burnAtoms).sum",
+     "(outs.tail.map burnAtoms).sum"
+    ]
+   ]
+  },
+  {
+   "name": "burnCount",
+   "edits": [
+    [
+     "outs.countP fun",
+     "outs.tail.countP fun"
+    ]
+   ]
+  },
+  {
+   "name": "totalIn",
+   "edits": [
+    [
+     "(prev.map (·.atoms)).sum",
+     "(prev.tail.map (·.atoms)).sum"
+    ]
+   ]
+  },
+  {
+   "name": "toU32",
+   "edits": [
+    [
+     "⟨n % 256 ^ 4, Nat.mod_lt",
+     "⟨(n + 1) % 256 ^ 4, Nat.mod_lt"
+    ]
+   ]
+  },
+  {
+   "name": "toU64",
+   "edits": [
+    [
+     "⟨n % 256 ^ 8, Nat.mod_lt",
+     "⟨(n + 1) % 256 ^ 8, Nat.mod_lt"
+    ]
+   ]
+  },
+  {
+   "name": "createdFrom burn not counted",
+   "edits": [
+    [
+     "| n, .burnData _ :: rest => createdFrom txid height cb (n + 1) rest",
+     "| n, .burnData _ :: rest => createdFrom txid height cb n rest"
+    ]
+   ]
+  },
+  {
+   "name": "createdFrom height",
+   "edits": [
+    [
+     "⟨o, height, cb⟩",
+     "⟨o, height + 1, cb⟩"
+    ]
+   ]
+  },
+  {
+   "name": "outputsOf coinbase",
+   "edits": [
+    [
+     "| .coinbase c => c.outputs.1\n",
+     "| .coinbase _ => []\n"
+    ]
+   ]
+  },
+  {
+   "name": "outputsOf spend",
+   "edits": [
+    [
+     "| .spend s => s.outputs.1\n",
+     "| .spend s => s.outputs.1.tail\n"
+    ]
+   ]
+  },
+  {
+   "name": "isCoinbaseTx coinbase",
+   "edits": [
+    [
+     "  | .coinbase _ => true\n",
+     "  | .coinbase _ => false\n"
+    ]
+   ]
+  },
+  {
+   "name": "isCoinbaseTx spend",
+   "edits": [
+    [
+     "  | .spend _ => false\n",
+     "  | .spend _ => true\n"
+    ]
+   ]
+  },
+  {
+   "name": "created start index",
+   "edits": [
+    [
+     "(isCoinbaseTx b) 0 (outputsOf b)",
+     "(isCoinbaseTx b) 1 (outputsOf b)"
+    ]
+   ]
+  },
+  {
+   "name": "allFresh",
+   "edits": [
+    [
+     "new.all fun kv => (lookup u kv.1).isNone",
+     "new.all fun _ => true"
+    ]
+   ]
+  },
+  {
+   "name": "inputMessage genesis",
+   "edits": [
+    [
+     "genesisId := env.genesisId\n    spend",
+     "genesisId := env.hash []\n    spend"
+    ]
+   ]
+  },
+  {
+   "name": "inputMessage total",
+   "edits": [
+    [
+     "totalInputAtoms := toU64 total",
+     "totalInputAtoms := toU64 0"
+    ]
+   ]
+  },
+  {
+   "name": "inputMessage fee",
+   "edits": [
+    [
+     "toU64 (total - totalOut s.outputs.1)",
+     "toU64 total"
+    ]
+   ]
+  },
+  {
+   "name": "inputMessage index",
+   "edits": [
+    [
+     "inputIndex := toU32 i",
+     "inputIndex := toU32 0"
+    ]
+   ]
+  },
+  {
+   "name": "inputMessage scheme",
+   "edits": [
+    [
+     "    scheme := scheme }",
+     "    scheme := .sha2_128s }"
+    ]
+   ]
+  },
+  {
+   "name": "authorized key",
+   "edits": [
+    [
+     "decide (singleSigLockingDigest env.hash w.scheme w.pubkey = e.output.lockingDigest) &&",
+     "true &&"
+    ]
+   ]
+  },
+  {
+   "name": "authorized sig",
+   "edits": [
+    [
+     "env.verify w.scheme w.pubkey (inputMessage env s spent i w.scheme) w.signature\n",
+     "true\n"
+    ]
+   ]
+  },
+  {
+   "name": "resolve",
+   "edits": [
+    [
+     "| some e, some es => some (e :: es)",
+     "| some e, some _ => some [e]"
+    ]
+   ]
+  },
+  {
+   "name": "prevouts",
+   "edits": [
+    [
+     "s.inputs.1.map (·.prevout)\n\n/-- §4.3 relative",
+     "s.inputs.1.tail.map (·.prevout)\n\n/-- §4.3 relative"
+    ]
+   ]
+  },
+  {
+   "name": "ageOk relative",
+   "edits": [
+    [
+     "decide (e.createHeight + i.minAge.1 ≤ h)",
+     "decide (e.createHeight + i.minAge.1 ≤ h + 1)"
+    ]
+   ]
+  },
+  {
+   "name": "ageOk coinbase",
+   "edits": [
+    [
+     "(!e.isCoinbase ||",
+     "(e.isCoinbase ||"
+    ]
+   ]
+  },
+  {
+   "name": "spendOk in cap",
+   "edits": [
+    [
+     "decide (totalIn prev ≤ MAX_SUPPLY_ATOMS) &&",
+     "true &&"
+    ]
+   ]
+  },
+  {
+   "name": "spendOk out<=in",
+   "edits": [
+    [
+     "decide (totalOut s.outputs.1 ≤ totalIn prev) &&",
+     "true &&"
+    ]
+   ]
+  },
+  {
+   "name": "spendOk lock",
+   "edits": [
+    [
+     "decide (s.minSpendHeight.1 ≤ h) &&",
+     "true &&"
+    ]
+   ]
+  },
+  {
+   "name": "spendOk burn",
+   "edits": [
+    [
+     "decide (burnCount s.outputs.1 ≤ MAX_BURN_OUTPUTS) &&",
+     "true &&"
+    ]
+   ]
+  },
+  {
+   "name": "removeSpent",
+   "edits": [
+    [
+     "u.filter fun kv => !ops.contains kv.1",
+     "u"
+    ]
+   ]
+  },
+  {
+   "name": "applySpend fee",
+   "edits": [
+    [
+     "some (rest ++ new, totalIn prev - totalOut s.outputs.1)",
+     "some (rest ++ new, 0)"
+    ]
+   ]
+  },
+  {
+   "name": "runSpends coinbase",
+   "edits": [
+    [
+     "    | .coinbase _ => none\n    | .spend s =>\n      match applySpend",
+     "    | .coinbase _ => runSpends env h u rest\n    | .spend s =>\n      match applySpend"
+    ]
+   ]
+  },
+  {
+   "name": "runSpends fees",
+   "edits": [
+    [
+     "some (u₂, fee + fees)",
+     "some (u₂, fee)"
+    ]
+   ]
+  },
+  {
+   "name": "runSpends rejects 2nd",
+   "edits": [
+    [
+     "        match runSpends env h u₁ rest with\n        | none => none\n        | some (u₂, fees) => some (u₂, fee + fees)",
+     "        if rest.length = 0 then some (u₁, fee) else none"
+    ]
+   ]
+  },
+  {
+   "name": "txSpent",
+   "edits": [
+    [
+     "| .coinbase _ => []\n  | .spend s => prevouts s",
+     "| .coinbase _ => []\n  | .spend _ => []"
+    ]
+   ]
+  },
+  {
+   "name": "blockSpent",
+   "edits": [
+    [
+     "txs.flatMap fun t => txSpent t.base",
+     "txs.tail.flatMap fun t => txSpent t.base"
+    ]
+   ]
+  },
+  {
+   "name": "connectBlock height",
+   "edits": [
+    [
+     "decide (1 ≤ h) &&",
+     "true &&"
+    ]
+   ]
+  },
+  {
+   "name": "connectBlock cb height",
+   "edits": [
+    [
+     "decide (c.blockHeight.1 = h) &&",
+     "true &&"
+    ]
+   ]
+  },
+  {
+   "name": "connectBlock dup",
+   "edits": [
+    [
+     "decide (blockSpent rest).Nodup &&",
+     "true &&"
+    ]
+   ]
+  },
+  {
+   "name": "connectBlock subsidy",
+   "edits": [
+    [
+     "MonetaryInvariants.subsidyAtHeight h + fees) &&\n            allFresh",
+     "MonetaryInvariants.subsidyAtHeight h + fees + 1) &&\n            allFresh"
+    ]
+   ]
+  },
+  {
+   "name": "connectFrom height",
+   "edits": [
+    [
+     "connectFrom r env (h + 1) u₁ rest",
+     "connectFrom r env h u₁ rest"
+    ]
+   ]
+  },
+  {
+   "name": "connectFrom none",
+   "edits": [
+    [
+     "  | _, u, [] => some u\n  | h, u, b :: rest",
+     "  | _, _, [] => none\n  | h, u, b :: rest"
+    ]
+   ]
+  },
+  {
+   "name": "connectChain start",
+   "edits": [
+    [
+     "connectFrom r env 1 [] blocks",
+     "connectFrom r env 2 [] blocks"
+    ]
+   ]
+  },
+  {
+   "name": "basesOf",
+   "edits": [
+    [
+     "blocks.flatten.map (·.base)",
+     "blocks.tail.flatten.map (·.base)"
+    ]
+   ]
+  },
+  {
+   "name": "blockBurn",
+   "edits": [
+    [
+     "(b.map fun t => totalBurn (outputsOf t.base)).sum",
+     "(b.tail.map fun t => totalBurn (outputsOf t.base)).sum"
+    ]
+   ]
+  },
+  {
+   "name": "burnBytes",
+   "edits": [
+    [
+     "| .burnData b => b.payload.1.length\n\ndef blockBurn",
+     "| .burnData _ => 0\n\ndef blockBurn"
+    ]
+   ]
+  },
+  {
+   "name": "blockBurnBytes",
+   "edits": [
+    [
+     "(b.map fun t => ((outputsOf t.base).map burnBytes).sum).sum",
+     "(b.map fun _ => 0).sum"
+    ]
+   ]
+  },
+  {
+   "name": "blockClaim",
+   "edits": [
+    [
+     "((b.take 1).map fun",
+     "((b.take 0).map fun"
+    ]
+   ]
+  },
+  {
+   "name": "TxidCollision global",
+   "edits": [
+    [
+     "∃ a ∈ l, ∃ b ∈ l, a ≠ b",
+     "∃ a, ∃ b ∈ l, a ≠ b"
+    ]
+   ]
+  },
+  {
+   "name": "spendOk witness count",
+   "edits": [
+    [
+     "decide (wits.length = s.inputs.1.length) &&",
+     "true &&"
+    ]
+   ]
+  },
+  {
+   "name": "spendOk duplicate",
+   "edits": [
+    [
+     "decide (prevouts s).Nodup &&",
+     "true &&"
+    ]
+   ]
+  },
+  {
+   "name": "spendOk out cap",
+   "edits": [
+    [
+     "decide (totalOut s.outputs.1 ≤ MAX_SUPPLY_ATOMS) &&",
+     "true &&"
+    ]
+   ],
+   "same_rule": "follows from out <= in and the cap on the inputs"
+  },
+  {
+   "name": "spendOk in cap value",
+   "edits": [
+    [
+     "decide (totalIn prev ≤ MAX_SUPPLY_ATOMS) &&",
+     "decide (totalIn prev < MAX_SUPPLY_ATOMS) &&"
+    ]
+   ]
+  },
+  {
+   "name": "spendOk ages",
+   "edits": [
+    [
+     "((s.inputs.1.zip prev).all fun (i, e) => ageOk h i e) &&",
+     "true &&"
+    ]
+   ]
+  },
+  {
+   "name": "applySpend set",
+   "edits": [
+    [
+     "let rest := removeSpent u (prevouts s)",
+     "let rest := u"
+    ]
+   ]
+  },
+  {
+   "name": "applySpend fresh",
+   "edits": [
+    [
+     "if spendOk env h s wits prev && allFresh rest new then",
+     "if spendOk env h s wits prev then"
+    ]
+   ]
+  },
+  {
+   "name": "applySpend new entries",
+   "edits": [
+    [
+     "      some (rest ++ new, totalIn",
+     "      some (rest, totalIn"
+    ]
+   ]
+  },
+  {
+   "name": "connectBlock fresh",
+   "edits": [
+    [
+     "            allFresh mid new then",
+     "            true then"
+    ]
+   ]
+  },
+  {
+   "name": "connectBlock entries",
+   "edits": [
+    [
+     "          some (mid ++ new)",
+     "          some mid"
+    ]
+   ]
+  },
+  {
+   "name": "connectBlock first spend",
+   "edits": [
+    [
+     "    | .spend _ => none\n    | .coinbase c =>\n      match runSpends",
+     "    | .spend _ => some u\n    | .coinbase c =>\n      match runSpends"
+    ]
+   ]
+  },
+  {
+   "name": "unmarked",
+   "edits": [
+    [
+     "{ kv.2 with isCoinbase := false }",
+     "kv.2"
+    ]
+   ]
+  },
+  {
+   "name": "TxidCollision def only",
+   "edits": [
+    [
+     "∃ a ∈ l, ∃ b ∈ l, a ≠ b ∧ txid",
+     "∃ a ∈ l, ∃ b ∈ l, a = b ∧ txid"
+    ]
+   ]
+  },
+  {
+   "name": "connectBlock empty",
+   "edits": [
+    [
+     "Option Utxo\n  | [] => none\n  | t :: rest =>",
+     "Option Utxo\n  | [] => some u\n  | t :: rest =>"
+    ]
+   ]
+  },
+  {
+   "name": "runSpends empty",
+   "edits": [
+    [
+     "  | u, [] => some (u, 0)",
+     "  | u, [] => some (u, 1)"
+    ]
+   ]
+  },
+  {
+   "name": "runSpends nil set",
+   "edits": [
+    [
+     "  | u, [] => some (u, 0)",
+     "  | _, [] => some ([], 0)"
+    ]
+   ]
+  },
+  {
+   "name": "created cb flag",
+   "edits": [
+    [
+     "(isCoinbaseTx b) 0 (outputsOf b)",
+     "false 0 (outputsOf b)"
+    ]
+   ]
+  },
+  {
+   "name": "created height",
+   "edits": [
+    [
+     "createdFrom (txid env.hash b) h",
+     "createdFrom (txid env.hash b) (h + 1)"
+    ]
+   ]
+  },
+  {
+   "name": "created txid hash",
+   "edits": [
+    [
+     "createdFrom (txid env.hash b)",
+     "createdFrom (env.hash [])"
+    ]
+   ]
+  },
+  {
+   "name": "ageOk coinbase <",
+   "edits": [
+    [
+     "decide (e.createHeight + COINBASE_MATURITY ≤ h)",
+     "decide (e.createHeight + COINBASE_MATURITY < h)"
+    ]
+   ]
+  },
+  {
+   "name": "ageOk relative <",
+   "edits": [
+    [
+     "decide (e.createHeight + i.minAge.1 ≤ h)",
+     "decide (e.createHeight + i.minAge.1 < h)"
+    ]
+   ]
+  },
+  {
+   "name": "spendOk lock <",
+   "edits": [
+    [
+     "decide (s.minSpendHeight.1 ≤ h)",
+     "decide (s.minSpendHeight.1 < h)"
+    ]
+   ]
+  },
+  {
+   "name": "spendOk out<in",
+   "edits": [
+    [
+     "decide (totalOut s.outputs.1 ≤ totalIn prev)",
+     "decide (totalOut s.outputs.1 < totalIn prev)"
+    ]
+   ]
+  },
+  {
+   "name": "spendOk authorized skipped",
+   "edits": [
+    [
+     "(prev.zip wits).zipIdx.all fun ((e, w), i) => authorized env s ⟨_, hl⟩ i e w",
+     "true"
+    ]
+   ]
+  },
+  {
+   "name": "spendOk authorized first only",
+   "edits": [
+    [
+     "(prev.zip wits).zipIdx.all",
+     "((prev.zip wits).zipIdx.take 1).all"
+    ]
+   ]
+  },
+  {
+   "name": "spendOk ages first only",
+   "edits": [
+    [
+     "((s.inputs.1.zip prev).all",
+     "(((s.inputs.1.zip prev).take 1).all"
+    ]
+   ]
+  },
+  {
+   "name": "connectBlock subsidy <",
+   "edits": [
+    [
+     "MonetaryInvariants.subsidyAtHeight h + fees) &&",
+     "MonetaryInvariants.subsidyAtHeight h) &&"
+    ]
+   ]
+  },
+  {
+   "name": "blockSpent incl burn/sum",
+   "edits": [
+    [
+     "Nat := (b.map fun t => totalBurn",
+     "Nat := (b.map fun t => 1 + totalBurn"
+    ]
+   ]
+  },
+  {
+   "name": "sp-vout-8bit",
+   "edits": [
+    [
+     "def toU32 (n : Nat) : U32 := ⟨n % 256 ^ 4, Nat.mod_lt _ (by decide)⟩",
+     "def toU32 (n : Nat) : U32 := ⟨n % 256, Nat.lt_trans (Nat.mod_lt _ (by decide)) (by decide)⟩"
+    ]
+   ]
+  },
+  {
+   "name": "sp-fresh-off",
+   "edits": [
+    [
+     "def allFresh (u new : Utxo) : Bool := new.all fun kv => (lookup u kv.1).isNone",
+     "def allFresh (u new : Utxo) : Bool := new.all fun kv => (lookup u kv.1).isNone || true"
+    ]
+   ]
+  },
+  {
+   "name": "sp-msg-index-0",
+   "edits": [
+    [
+     "inputIndex := toU32 i",
+     "inputIndex := toU32 (i * 0)"
+    ]
+   ]
+  },
+  {
+   "name": "sp-relative-off",
+   "edits": [
+    [
+     "decide (e.createHeight + i.minAge.1 ≤ h) &&",
+     "decide (e.createHeight ≤ h) &&"
+    ]
+   ]
+  },
+  {
+   "name": "sp-maturity-all",
+   "edits": [
+    [
+     "(!e.isCoinbase || decide (e.createHeight + COINBASE_MATURITY ≤ h))",
+     "(decide (e.createHeight + COINBASE_MATURITY ≤ h))"
+    ]
+   ]
+  },
+  {
+   "name": "sp-spent-kept",
+   "edits": [
+    [
+     "u.filter fun kv => !ops.contains kv.1",
+     "u.filter fun kv => !ops.contains kv.1 || true"
+    ]
+   ]
+  },
+  {
+   "name": "sp-fee-last-only",
+   "edits": [
+    [
+     "some (u₂, fee + fees)",
+     "some (u₂, fees)"
+    ]
+   ]
+  },
+  {
+   "name": "sp-claim-off",
+   "edits": [
+    [
+     "decide (totalOut c.outputs.1 ≤ MonetaryInvariants.subsidyAtHeight h + fees) &&\n            allFresh",
+     "allFresh"
+    ]
+   ]
+  },
+  {
+   "name": "sp-subsidy-h+1",
+   "edits": [
+    [
+     "subsidyAtHeight h + fees) &&\n            allFresh",
+     "subsidyAtHeight (h+1) + fees) &&\n            allFresh"
+    ]
+   ]
+  }
+ ]
+}
