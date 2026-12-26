@@ -22,12 +22,7 @@ if [ "$(XDG_DATA_HOME=$tools "$tools/bin/cargo-afl" afl --version)" != "cargo-af
   echo "  XDG_DATA_HOME=$tools $tools/bin/cargo-afl afl config --build --force --verbose" >&2
   exit 1
 fi
-found=0
-for file in "${CARGO_HOME:-$HOME/.cargo}"/registry/src/*/cargo-afl-common-"$version"/AFLplusplus/LICENSE; do
-  echo "$licence  $file" | sha256sum --check --strict -
-  found=1
-done
-if [ "$found" -ne 1 ]; then
-  echo "error: no AFL++ licence to check" >&2
-  exit 1
-fi
+# The copy that was built.
+echo "$licence  $tools/afl.rs/AFLplusplus/LICENSE" | sha256sum --check --strict -
+# The plugins for GCC are under the GPL. They are built where the headers of GCC's plugins are.
+find "$tools/afl.rs" -name 'afl-gcc-*.so' -delete

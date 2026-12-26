@@ -47,6 +47,6 @@ CI ([`decoder-fuzz.yml`](../../.github/workflows/decoder-fuzz.yml)) fuzzes for 5
 
 `cargo-fuzz` links `libfuzzer-sys`, which is under the NCSA licence, and [`deny.toml`](../../deny.toml) does not allow that one. AFL++ was under Apache-2.0 up to 4.x and is under the AGPL from 5.00c on. So `cargo-afl` and `afl` stay at 0.18.2, the last version tried here that brings AFL++ 4.x. [`install.sh`](./install.sh) checks the licence text, because `cargo deny` does not see installed programs.
 
-Two details of 4.40c: its `CITATION.cff` already names the AGPL, although `LICENSE` is Apache-2.0. And it has a plugin for GCC under the GPL, which is built only where GCC's plugin headers are installed. Nothing here uses that plugin.
+Two details of 4.40c: its `CITATION.cff` has named the AGPL since 4.00c in 2022, although every release up to 4.40c has the Apache-2.0 `LICENSE`. That is an old mistake in AFL++. And it has plugins for GCC under the GPL, which are built where GCC's plugin headers are installed. Nothing here uses them, and `install.sh` deletes them.
 
 The `afl` feature is off by default, so no other build compiles the `afl` crate.
