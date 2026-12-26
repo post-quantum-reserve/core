@@ -2702,3 +2702,42 @@ fn the_pool_keeps_its_block_after_a_new_start() {
     net.pool.refresh().unwrap();
     assert_eq!(tip_of(net.node), more);
 }
+
+/// Two blocks of the pool at once, when the node has somebody else's: one of them is the pool's choice,
+/// and it stays. The slow node gives both the time to see the foreign one.
+#[test]
+fn two_blocks_at_once_are_one_choice() {
+    let split = Split::new("at-once");
+    let net = &split.net;
+    let chosen = Arc::new(AtomicU64::new(0));
+    let (count, node) = (chosen.clone(), net.node);
+    let slow = changes(node, move |method, params| {
+        if method == "getblock" {
+            std::thread::sleep(Duration::from_millis(300));
+        }
+        if params["prefer"] == true {
+            count.fetch_add(1, Ordering::SeqCst);
+        }
+        None
+    });
+    let place = Place::new("at-once-pool");
+    let pool = Pool::open(&place.0.join("pool"), slow, RULES).unwrap();
+    let at = serve(Arc::new(pool));
+    let [one, other] = [[1; 32], [2; 32]].map(|payee| {
+        let work = Miner::new(at, payee, 0, [0; 7]).work().unwrap();
+        let checked = work.check().unwrap();
+        let mut miner = Miner::new(at, payee, 0, [0; 7]);
+        let nonce = miner.search(&checked.header, &checked.target).unwrap();
+        json!({ "job": work.job, "locking_digest": Hex(payee), "nonce": Hex(nonce) })
+    });
+    mine_and_send(node);
+    let statuses = std::thread::scope(|scope| {
+        let sent = [one, other]
+            .map(|share| scope.spawn(move || -> Value { call(at, "submitshare", share).unwrap() }));
+        sent.map(|sent| sent.join().unwrap()["block"].as_str().unwrap().to_owned())
+    });
+    assert_eq!(chosen.load(Ordering::SeqCst), 1, "{statuses:?}");
+    let mut statuses = statuses;
+    statuses.sort();
+    assert_eq!(statuses, ["active", "side_branch"]);
+}

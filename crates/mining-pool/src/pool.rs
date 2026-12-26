@@ -78,6 +78,9 @@ pub struct Pool {
     state: Mutex<State>,
     /// Held while a job is made, so that only one is made at a time.
     making: Mutex<()>,
+    /// Held from the look at the node's tip until the node has the pool's choice between two blocks.
+    /// Otherwise two blocks that are found at once could both be the choice.
+    choosing: Mutex<()>,
 }
 
 struct Live {
@@ -365,6 +368,7 @@ impl Pool {
                 broken: false,
             }),
             making: Mutex::new(()),
+            choosing: Mutex::new(()),
         };
         if new {
             let mut random = Hex([0; 16]);
@@ -598,6 +602,7 @@ impl Pool {
     /// If somebody else's block came first at the same height, the pool works on its own one all the
     /// same. If both are the pool's, it stays with the first.
     fn send_block(&self, block: &[u8]) -> Result<String, PoolError> {
+        let _choosing = self.choose()?;
         let params = json!({ "block": Hex(block) });
         let mut submitted: Submitted = call(self.node, "submitblock", params)?;
         if submitted.status == "side_branch" && !self.own_tip()? {
@@ -618,9 +623,15 @@ impl Pool {
         Ok(submitted.status)
     }
 
+    fn choose(&self) -> Result<MutexGuard<'_, ()>, PoolError> {
+        let failed = |_| PoolError::Other("the pool failed and must be restarted");
+        self.choosing.lock().map_err(failed)
+    }
+
     /// Makes the node take the pool's last block again. After a restart, a node goes back to the one of
     /// two tied blocks that it stored first.
     fn keep_own(&self) -> Result<(), PoolError> {
+        let _choosing = self.choose()?;
         let Some((block, id, height)) = self.state()?.own.clone() else {
             return Ok(());
         };
