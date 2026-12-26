@@ -2,6 +2,7 @@
 //! parent (`docs/p2p-wire.md` §§8 and 11.2, G28).
 
 use super::blocks::Outcome;
+use super::compact::Pool;
 use super::headers::{first_without, HeaderRules};
 use super::message::MAX_HEADERS;
 use super::network::{Hash, Source};
@@ -12,8 +13,10 @@ use crate::crc32c::crc32c;
 use crate::error::StoreError;
 use crate::fs::ArchiveFs;
 use crate::index::UtxoIndex;
+use crate::mempool::{Mempool, Refused};
+use crate::template::TemplateRules;
 use core_types::block::{read_block, BodyError};
-use core_types::codec::{Block, BlockHeader, Wire, HEADER_BYTES};
+use core_types::codec::{Block, BlockHeader, Transaction, Wire, HEADER_BYTES};
 use core_types::Hash32;
 use std::fs;
 use std::io;
@@ -147,7 +150,10 @@ where
         let mut store = lock(self);
         let added = store.add_block(block)?;
         // A block that was refused at once is not in the store.
-        let invalid = (added == Added::Invalid).then(|| store.first_invalid(id).unwrap_or(*id));
+        let invalid = match added {
+            Added::Invalid => Some(store.first_invalid(id)?.unwrap_or(*id)),
+            _ => None,
+        };
         Ok(Outcome {
             added,
             tip: store.tip(),
@@ -161,6 +167,62 @@ where
 
     fn read_part(&self, id: &Hash32, offset: u64, part: &mut [u8]) -> Result<(), StoreError> {
         lock(self).read_part(id, offset, part)
+    }
+}
+
+/// The mempool, as the relay of transactions uses it. The calls come from several threads.
+pub trait Waiting: Send + Sync + 'static {
+    /// Checks a transaction and keeps it. An error is a failure of this node, never a verdict. `now`
+    /// is in seconds since 1970.
+    fn add(&self, tx: &Transaction, now: u64) -> Result<Result<(), Refused>, StoreError>;
+
+    /// Catches up with the active chain. Returns the `wtxid` of what the last blocks contain.
+    fn follow(&self, now: u64) -> Result<Vec<Hash32>, StoreError>;
+
+    /// Shows what waits. The caller must not call anything else here meanwhile.
+    fn read(&self, look: &mut dyn FnMut(&crate::pool::Pool));
+}
+
+/// A block store and the mempool on top of it. Each has its own lock, so that the threads of the
+/// connections can look into the mempool while a block is checked. Whoever needs both locks the
+/// store first.
+pub struct StoreAndPool<S> {
+    pub store: Arc<Mutex<S>>,
+    pub mempool: Mutex<Mempool>,
+}
+
+impl<F, I, R> Waiting for StoreAndPool<ChainStore<F, I, R>>
+where
+    F: ArchiveFs + Send + 'static,
+    I: UtxoIndex + Send + 'static,
+    R: TemplateRules + Send + 'static,
+{
+    fn add(&self, tx: &Transaction, now: u64) -> Result<Result<(), Refused>, StoreError> {
+        let store = lock(&self.store);
+        let added = lock(&self.mempool).add(&store, tx, now)?;
+        Ok(added.map(drop))
+    }
+
+    fn follow(&self, now: u64) -> Result<Vec<Hash32>, StoreError> {
+        let store = lock(&self.store);
+        let mut mempool = lock(&self.mempool);
+        mempool.follow(&store, now)?;
+        Ok(mempool.mined().to_vec())
+    }
+
+    fn read(&self, look: &mut dyn FnMut(&crate::pool::Pool)) {
+        look(lock(&self.mempool).pool());
+    }
+}
+
+impl<S: Send + 'static> Pool for StoreAndPool<S> {
+    fn ids(&self) -> Vec<Hash32> {
+        lock(&self.mempool).pool().wtxids().copied().collect()
+    }
+
+    fn get(&self, wtxid: &Hash32) -> Option<Arc<[u8]>> {
+        let mempool = lock(&self.mempool);
+        mempool.pool().by_wtxid(wtxid).map(|tx| tx.bytes.clone())
     }
 }
 
@@ -184,17 +246,19 @@ where
     I: UtxoIndex,
     R: ChainRules,
 {
-    let id_at = |height| store.active_block(height).map(|block| block.id);
-    let genesis = id_at(0).unwrap_or_else(|| store.tip());
+    let id_at = |height| store.active_block(height).map(|block| Some(block?.id));
+    let genesis = id_at(0)?.unwrap_or_else(|| store.tip());
     if genesis != headers.tree().genesis().id {
         return Err(StoreError::WrongNetwork { found: genesis });
     }
     // Without its parent no header is stored.
-    let is_known = |height| Ok(id_at(height).is_some_and(|id| headers.tree().contains(&id)));
+    let is_known = |height| Ok(id_at(height)?.is_some_and(|id| headers.tree().contains(&id)));
     let mut next = first_without(1, store.height() + 1, is_known)?;
     while next <= store.height() {
         let mut part = Vec::new();
-        for id in (next..).map_while(id_at).take(MAX_HEADERS) {
+        for height in (next..=store.height()).take(MAX_HEADERS) {
+            let id =
+                id_at(height)?.ok_or(StoreError::IndexCorrupt("an active block is missing"))?;
             let mut header = [0; HEADER_BYTES];
             store.read_part(&id, 0, &mut header)?;
             let header = BlockHeader::decode(&header);
@@ -202,7 +266,7 @@ where
         }
         next += part.len() as u64;
         // The ID of the last header commits to all before it.
-        let last = id_at(next - 1).filter(|_| headers.load(part));
+        let last = id_at(next - 1)?.filter(|_| headers.load(part));
         if !last.is_some_and(|id| headers.tree().contains(&id)) {
             break;
         }
@@ -240,4 +304,8 @@ impl Source for BlockAnswer {
 pub struct Storage {
     pub blocks: Arc<dyn Blocks>,
     pub bodies: Bodies,
+    /// The mempool, if there is one. Without it the node asks for full blocks.
+    pub pool: Option<Arc<dyn Pool>>,
+    /// The same again, if the node also passes transactions on.
+    pub waiting: Option<Arc<dyn Waiting>>,
 }

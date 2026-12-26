@@ -7,8 +7,10 @@
 #[allow(dead_code)]
 mod support;
 
+use core_types::chain_rules;
 use core_types::codec::*;
 use core_types::spend::{self, Coins, Env, Failure, SpendError, UtxoEntry};
+use core_types::weight::ExtraSigWeight;
 use core_types::Hash32;
 use std::collections::HashMap;
 use support::Json;
@@ -153,7 +155,10 @@ fn reason(name: &str) -> SpendError {
         "two coinbases" | "coinbase after a valid spend" | "coinbase before a valid spend" => {
             ExtraCoinbase
         }
-        "same input twice in one spend" | "same input in two spends" => DuplicateInput,
+        "same input twice in one spend"
+        | "same input in two spends"
+        | "output of the same block in two spends"
+        | "output of the same block twice in one spend" => DuplicateInput,
         "missing input"
         | "input 0 missing"
         | "input 1 missing"
@@ -225,7 +230,7 @@ fn spend_blocks_match_lean() {
     let parent = utxo(vectors.get("spend_utxo"));
 
     let rows = vectors.get("spend_blocks").arr();
-    assert_eq!(rows.len(), 88);
+    assert_eq!(rows.len(), 91);
     for row in rows {
         let name = row.get("name").str();
         let txs: Vec<_> = row.get("txs").arr().iter().map(transaction).collect();
@@ -332,4 +337,63 @@ fn one_transaction() {
     assert_eq!(run(900, &spend), Ok(0));
     assert_eq!(run(899, &spend), invalid(SpendError::RelativeLock));
     assert_eq!(run(900, &coinbase), invalid(SpendError::ExtraCoinbase));
+}
+
+/// `chain_rules::connect` reads the block, weighs it and then asks for the coins.
+#[test]
+fn the_transactions_of_a_whole_block() {
+    let (coins, coinbase, spend) = coin_coinbase_spend();
+    let encode = |txs: Vec<Transaction>| {
+        let header = BlockHeader {
+            nonce: [1; 32],
+            prev_hash: [2; 32],
+            tx_merkle_root: [3; 32],
+            witness_commitment_root: [4; 32],
+            timestamp: Timestamp::new(0).unwrap(),
+            n_bits: NBits::new(0x2010_0000).unwrap(),
+        };
+        let txs = BoundedVec::new(txs).unwrap();
+        Block { header, txs }.encode()
+    };
+    let run = |extra, height, left, bytes: &[u8]| {
+        let coins = coins.clone();
+        let mut set = Set { coins, left };
+        let sha2_128s = extra;
+        let extra = ExtraSigWeight {
+            sha2_128s,
+            shake_128s: 0,
+        };
+        let valid = chain_rules::connect(&colliding(), &extra, height, &mut set, bytes);
+        (valid, set.coins)
+    };
+    let block = encode(vec![coinbase, spend]);
+    let (valid, after) = run(0, 1000, 9, &block);
+    assert_eq!(valid, Ok(true));
+    // The burned coin is gone, and the coinbase has one of 1 atom.
+    let entries: Vec<_> = after
+        .values()
+        .map(|e| (e.output.amount.get(), e.is_coinbase))
+        .collect();
+    assert_eq!(entries, [(1, true)]);
+    assert_eq!(run(0, 1001, 9, &block).0, Ok(false));
+    // The limit is 2^21 = 2,097,152, and the block weighs its bytes plus 471 for the output that
+    // can be spent.
+    let room = 2_097_152 - block.len() as u64 - 471;
+    assert_eq!(run(room, 1000, 9, &block).0, Ok(true));
+    assert_eq!(run(room + 1, 1000, 9, &block).0, Ok(false));
+    for left in 0..2 {
+        assert_eq!(run(0, 1000, left, &block).0, Err(ReadError));
+    }
+    assert_eq!(run(0, 1000, 9, &block[1..]).0, Ok(false));
+
+    // The first block has one empty coinbase, and takes and adds no coin.
+    let empty = || BoundedVec::new(vec![]).unwrap();
+    let first = |height| {
+        let base = Coinbase::new(height, empty(), BoundedVec::new(vec![]).unwrap()).unwrap();
+        let none = BoundedVec::new(vec![]).unwrap();
+        encode(vec![Transaction::new(BaseTx::Coinbase(base), none).unwrap()])
+    };
+    assert_eq!(run(0, 0, 0, &first(0)), (Ok(true), coins.clone()));
+    assert_eq!(run(0, 0, 0, &first(1)).0, Ok(false));
+    assert_eq!(run(0, 0, 9, &block).0, Ok(false));
 }

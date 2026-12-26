@@ -12,7 +12,7 @@
 
 use node::p2p::budget::Ledger;
 use node::p2p::connection::HANDSHAKE_TIME;
-use node::p2p::finder::{evict_inbound, MAX_NEW, NEW_FOR};
+use node::p2p::finder::{evict_inbound, MAX_NEW, NEW_FOR, RETRY_AFTER, RETRY_WITHIN};
 use node::p2p::network::{MAX_HANDSHAKES, MAX_INBOUND};
 use node::p2p::peers::{most_served, Group, InboundPeer, Newcomer, PeerId};
 use std::net::{IpAddr, Ipv4Addr};
@@ -94,16 +94,26 @@ struct Honest {
     every: Duration,
     /// Every nth comes from one busy group, and the others from a group of their own.
     busy: u32,
+    /// Whether they are the same nodes all the time, which come back as soon as [`Finder`] allows it.
+    ///
+    /// [`Finder`]: node::p2p::finder::Finder
+    again: bool,
 }
 
 const QUIET_GROUPS: Honest = Honest {
     every: Duration::from_secs(5),
     busy: u32::MAX,
+    again: false,
 };
 
 const RARE: Honest = Honest {
     every: Duration::from_secs(100),
-    busy: u32::MAX,
+    ..QUIET_GROUPS
+};
+
+const SAME_NODES: Honest = Honest {
+    again: true,
+    ..RARE
 };
 
 /// All from one group, with this many visits in ten minutes.
@@ -111,6 +121,7 @@ fn busy_group(visits: u32) -> Honest {
     Honest {
         every: 10 * MINUTE / visits,
         busy: 1,
+        ..QUIET_GROUPS
     }
 }
 
@@ -237,8 +248,16 @@ fn visits_that_work(attack: Attack, honest: Honest, ended: Range<Duration>) -> f
     let mut seed = Seed::full();
     let start = seed.now;
     let near_every = (attack.near.count() > 0).then(|| 10 * MINUTE / attack.near.count());
-    let (mut attacks, mut nears, mut flushes, mut visits) = (0u32, 0u32, 0u32, 0u32);
-    let mut next_visit = start;
+    let (mut attacks, mut nears, mut flushes) = (0u32, 0u32, 0u32);
+    // When the next node comes, or each of those that come back, and its number.
+    let nodes = if honest.again {
+        (RETRY_AFTER + RETRY_WITHIN / 2).as_secs() / honest.every.as_secs()
+    } else {
+        1
+    };
+    let mut coming: Vec<_> = (0..nodes as u32)
+        .map(|n| (start + honest.every * n, n))
+        .collect();
     let mut random = 1u32;
     // What each visit under way still has to do, and when.
     let mut under_way: Vec<(Duration, PeerId, u32)> = Vec::new();
@@ -264,7 +283,7 @@ fn visits_that_work(attack: Attack, honest: Honest, ended: Range<Duration>) -> f
             next_attack,
             due(nears, near_every),
             due(flushes, flush_every),
-            next_visit,
+            coming.iter().map(|c| c.0).min().unwrap(),
             look,
             reaction,
             under_way.iter().map(|v| v.0).min().unwrap_or(Duration::MAX),
@@ -301,18 +320,24 @@ fn visits_that_work(attack: Attack, honest: Honest, ended: Range<Duration>) -> f
                 flushes += 1;
             }
             3 => {
-                let ip = if visits % honest.busy == honest.busy - 1 {
-                    HOME + ((visits / honest.busy % 128) << 8) + visits / 128
+                let at = coming.iter().position(|c| c.0 == now).unwrap();
+                let (_, node) = coming.swap_remove(at);
+                let ip = if node % honest.busy == honest.busy - 1 {
+                    HOME + ((node / honest.busy % 128) << 8) + node / 128
                 } else {
-                    QUIET + ((visits % 0x1000) << 16)
+                    QUIET + ((node % 0x1000) << 16)
                 };
-                // Independent visits, so the times between them are exponential.
                 random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
                 let share = (f64::from(random) + 1.0) / f64::from(u32::MAX);
-                next_visit += honest.every.mul_f64((-share.ln()).max(0.0));
+                coming.push(if honest.again {
+                    (now + RETRY_AFTER + RETRY_WITHIN.mul_f64(share), node)
+                } else {
+                    // Independent visits, so the times between them are exponential.
+                    let wait = honest.every.mul_f64((-share.ln()).max(0.0));
+                    (now + wait, node + 1)
+                });
                 let id = seed.arrives(IpAddr::from(ip.to_be_bytes()));
                 under_way.push((now + ROUND_TRIP, id, 0));
-                visits += 1;
             }
             4 => {
                 match attack.plan {
@@ -426,6 +451,7 @@ fn honest_nodes_get_through() {
         (whole_sites, busy_group(100), 1.0),
         (one_host(1_000), QUIET_GROUPS, 0.9),
         (one_host(1_000), RARE, 0.9),
+        (one_host(1_000), SAME_NODES, 0.9),
         (one_host(1_000), busy_group(100), 0.9),
         (near, busy_group(20), 0.9),
     ] {
@@ -441,6 +467,7 @@ fn honest_nodes_alone() {
     let honest = Honest {
         every: SECOND / 17,
         busy: 10,
+        ..QUIET_GROUPS
     };
     let share = visits_that_work(from(Addresses::NONE), honest, Duration::ZERO..2 * MINUTE);
     assert!(share == 1.0, "{share}");
@@ -453,6 +480,7 @@ fn figures() {
     let cases = [
         ("Alone in its group", QUIET_GROUPS, Addresses::NONE, 0),
         ("Alone, few visits", RARE, Addresses::NONE, 0),
+        ("Alone, same nodes", SAME_NODES, Addresses::NONE, 0),
         ("Busy, 30 visits", busy_group(30), Addresses::NONE, 0),
         ("Busy, 100 visits", busy_group(100), Addresses::NONE, 0),
         ("A hostile /24 near", busy_group(10), near(1, 250), 0),

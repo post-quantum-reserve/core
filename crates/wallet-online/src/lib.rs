@@ -5,23 +5,25 @@
 //! the same wallet file, and every payment goes through the same review and signer.
 #![forbid(unsafe_code)]
 
+mod saved;
+
 use core_types::codec::{single_sig_locking_digest, txid, BaseTx, Spend, Transaction, Wire};
 use core_types::weight::W_MAX;
 use core_types::Hash32;
 use node_rpc::client::{call, CallError};
 use node_rpc::hex::Hex;
 use node_rpc::jsonrpc::RpcError;
+use saved::SavedScan;
 use serde::Deserialize;
 use serde_json::json;
 use std::collections::HashSet;
 use std::io::{BufRead, Write};
 use std::net::{Ipv4Addr, SocketAddr};
-use std::sync::Mutex;
 use wallet::cli::{address_of, print, read_file, read_wallet, sign_reviewed, Args, Result};
 use wallet::file::{from_hex, to_hex, Wallet};
 use wallet::keys::{Branch, KeyPath};
-use wallet::pay::{pay, Fee};
-use wallet::scan::{fate, scan, Coin, Fate, Found, COINBASE_MATURITY, GAP};
+use wallet::pay::{pay, Fee, MIN_RATE};
+use wallet::scan::{fate, resume, Coin, Fate, Found, COINBASE_MATURITY, GAP};
 use wallet::tagged_sha3;
 use wallet::text::{atoms_from_text, coins_text, Address};
 
@@ -32,24 +34,34 @@ pqr-wallet-online: test wallet that uses a node on this computer. Pre-launch: no
       Says what the wallet holds.
   receive <wallet> [--scheme shake|sha2]
       Prints the first address that has never been used.
-  send <wallet> <address> <amount> --out <file> [--instead-of <file>] [--fee <amount>]
-       [--scheme shake|sha2] [--yes]
+  send <wallet> <address> <amount> --out <file> [--instead-of <file>]
+       [--fee <amount> | --within <blocks>] [--scheme shake|sha2] [--yes]
       Shows the payment, asks, signs it, writes it to the file and gives it to the node.
       --instead-of names an older payment that is in no block yet. The new one spends all of its
       coins, so that they cannot both go through. --scheme is for the key of the change. The fee
-      is the least that nodes pass on, and with --instead-of also the older payment's fee, unless
-      --fee names one.
+      is the least that gets the payment into one of the next 3 blocks, or as many as --within
+      says, if nothing better comes. With --instead-of it is at least the older payment's fee and
+      the lowest one, and no less for its weight than the older one. --fee names another.
   submit <file>
       Gives a signed payment to the node again, or for the first time. If it is already in a
       block, or another payment has taken its coins there, says in which one.
 
 Every command takes --port <n>, the node's port (19332 if absent). The first three take --gap <n>,
 the number of unused addresses to search after the last used one (20 if absent, and never fewer).
+The first three also keep what they have read of the chain in <wallet>.scan, so that the next one is
+fast. It holds no secret key, but shows the wallet's coins. Without it they read the chain again.
 Amounts are in PQR, such as 0.05. The other wallet commands, such as new and backup, are in
 pqr-wallet.
 ";
 
 const DEFAULT_PORT: u16 = 19332;
+
+/// Blocks within which a payment should be mined.
+const BLOCKS: u32 = 3;
+
+/// The highest rate that is taken from the node without asking. A faulty or lying node must not
+/// make the wallet pay whatever it likes, above all with `--yes`.
+const MAX_RATE: u64 = 100 * MIN_RATE;
 
 /// A transaction as large as a block, as text with a line end.
 const MAX_TRANSACTION_TEXT: u64 = 2 * W_MAX + 2;
@@ -194,22 +206,37 @@ fn paid_by(txs: &[Transaction], digests: &HashSet<Hash32>) -> Vec<String> {
 }
 
 /// Searches the chain and the payments that wait for a block, as they are without the ones that a
-/// payment instead of `old` replaces. Refuses if another payment of this wallet is among these,
-/// because its payee would lose it without a word.
-fn find(node: SocketAddr, gap: u32, wallet: &Wallet, old: Option<&Spend>) -> Result<Found> {
+/// payment instead of `old` replaces. Goes on from the scan that was saved next to the wallet file
+/// at `path`, and saves this one. Refuses if another payment of this wallet is among the replaced
+/// ones, because its payee would lose it without a word.
+fn find(
+    node: SocketAddr,
+    gap: u32,
+    path: &str,
+    wallet: &Wallet,
+    old: Option<&Spend>,
+) -> Result<Found> {
     let mut waiting = waiting(node)?;
     let replaced = old.map(|old| take_replaced(&mut waiting, old));
-    let digests = Mutex::new(HashSet::new());
-    let digest = |path: &KeyPath| {
-        let digest = wallet.key(path).locking_digest();
-        // Nothing can panic while it is locked.
-        let mut digests = digests.lock().unwrap_or_else(|e| e.into_inner());
-        digests.insert(digest);
-        digest
-    };
-    let found = scan(&wallet.genesis_id, gap, digest, blocks(node)?, &waiting)
-        .map_err(|e| e.to_string())?;
-    let digests = digests.into_inner().unwrap_or_else(|e| e.into_inner());
+    let digest = |path: &KeyPath| wallet.key(path).locking_digest();
+    let file = SavedScan::of(path);
+    let saved = file.read(wallet);
+    let (found, history) = resume(
+        &wallet.genesis_id,
+        gap,
+        saved.clone(),
+        digest,
+        blocks(node)?,
+        &waiting,
+    )
+    .map_err(|e| e.to_string())?;
+    if saved.as_ref() != Some(&history) {
+        if let Err(e) = file.write(wallet, &history) {
+            // The result is right without it, and a program may read the output.
+            eprintln!("The next command will be slow, because this scan was not saved: {e}");
+        }
+    }
+    let digests = history.digests().copied().collect();
     let ours = paid_by(&replaced.unwrap_or_default(), &digests);
     if !ours.is_empty() {
         return Err(format!(
@@ -234,7 +261,7 @@ fn gap(args: &mut Args) -> Result<u32> {
 fn balance(node: SocketAddr, args: &mut Args, output: &mut dyn Write) -> Result<()> {
     let gap = gap(args)?;
     let [path] = args.files(["the wallet file"])?;
-    let found = find(node, gap, &read_wallet(&path)?, None)?;
+    let found = find(node, gap, &path, &read_wallet(&path)?, None)?;
     let next = found.height.saturating_add(1);
     let total = |wanted: &dyn Fn(&Coin) -> bool| {
         let coins = found.coins.iter().filter(|coin| wanted(coin));
@@ -257,7 +284,7 @@ fn receive(node: SocketAddr, args: &mut Args, output: &mut dyn Write) -> Result<
     let (scheme, gap) = (args.scheme()?, gap(args)?);
     let [path] = args.files(["the wallet file"])?;
     let wallet = read_wallet(&path)?;
-    let path = find(node, gap, &wallet, None)?
+    let path = find(node, gap, &path, &wallet, None)?
         .unused
         .next(scheme, Branch::Receive);
     print(output, &format!("{}\n", address_of(&wallet, &path)))
@@ -273,24 +300,44 @@ fn send(
     let yes = args.flag("--yes");
     let (scheme, gap) = (args.scheme()?, gap(args)?);
     let fee = args.option("--fee")?;
+    let within = args.number("--within", BLOCKS)?;
     let old = args.option("--instead-of")?;
     let [path, to, amount] = args.files(["the wallet file", "the address", "the amount"])?;
     let atoms = |text: &str| atoms_from_text(text).ok_or(format!("{text} is not an amount"));
     let amount = atoms(&amount)?;
-    let fee = match fee {
-        Some(fee) => Fee::Atoms(atoms(&fee)?),
-        None => Fee::Lowest,
-    };
+    let fee = fee.map(|fee| atoms(&fee)).transpose()?;
     let old = old.map(|path| Payment::read(&path)).transpose()?;
     let wallet = read_wallet(&path)?;
     let to = Address::parse_for(wallet.network, &to).map_err(|e| format!("{to}: {e}"))?;
 
     let old = old.as_ref().map(|old| &old.spend);
-    let found = find(node, gap, &wallet, old)?;
+    let found = find(node, gap, &path, &wallet, old)?;
+    let fee = match fee {
+        Some(fee) => Fee::Atoms(fee),
+        None => Fee::Rate(fee_rate(node, within)?),
+    };
     let request = pay(&wallet, &found, &to, amount, fee, scheme, old).map_err(|e| e.to_string())?;
     let reviewed = request.review(&wallet).map_err(|e| e.to_string())?;
     sign_reviewed(&wallet, reviewed, &out, yes, input, output)?;
     submit_file(node, &out, old, output)
+}
+
+/// The rate at which a payment is mined within so many blocks, if nothing better comes.
+fn fee_rate(node: SocketAddr, blocks: u32) -> Result<u64> {
+    #[derive(Deserialize)]
+    struct Answer {
+        rate: u64,
+    }
+    let blocks = json!({ "blocks": blocks });
+    let answer: Answer = call(node, "getfeerate", blocks).map_err(|e| e.to_string())?;
+    if answer.rate > MAX_RATE {
+        return Err(format!(
+            "The node asks for more than {} times the lowest fee. If you want to pay that, name \
+             the fee with --fee.",
+            MAX_RATE / MIN_RATE
+        ));
+    }
+    Ok(answer.rate)
 }
 
 fn submit(node: SocketAddr, args: &mut Args, output: &mut dyn Write) -> Result<()> {
@@ -346,9 +393,10 @@ fn submit_file(
         return Err(format!(
             "Not submitted: {id}\n\
              It would cancel another payment that waits for a block and spends the same coin: {}\n\
-             If you sent that one instead of this one, there is nothing to do. Otherwise wait until \
-             it is in a block and more have followed. Then submit this one again, which says \
-             whether you can pay anew.\n{still}",
+             If you sent that one instead of this one, there is nothing to do. If this one was meant \
+             to replace that one, use send with --instead-of and the file of that one. Otherwise \
+             wait until it is in a block and more have followed. Then submit this one again, which \
+             says whether you can pay anew.\n{still}",
             rivals.join(", ")
         ));
     }
@@ -504,5 +552,28 @@ mod tests {
         let service = Arc::new(Moves(AtomicU8::new(0), texts));
         std::thread::spawn(move || server.serve(service));
         assert_eq!(waiting(node).unwrap(), [after]);
+    }
+
+    #[test]
+    fn any_shared_coin_counts() {
+        let coin = |n, vout| OutPoint {
+            txid: [n; 32],
+            vout,
+        };
+        let spend = |coins: &[OutPoint]| {
+            let input = |prevout: &OutPoint| TxIn {
+                prevout: *prevout,
+                min_input_age_blocks: 0,
+            };
+            let BaseTx::Spend(mut spend) = payment(coins[0], OURS, 5).base().clone() else {
+                panic!()
+            };
+            spend.inputs = BoundedVec::new(coins.iter().map(input).collect()).unwrap();
+            spend
+        };
+        let two = spend(&[coin(1, 0), coin(2, 0)]);
+        assert!(share_a_coin(&two, &spend(&[coin(3, 0), coin(2, 0)])));
+        // Another output of the same transaction is another coin.
+        assert!(!share_a_coin(&two, &spend(&[coin(2, 1)])));
     }
 }

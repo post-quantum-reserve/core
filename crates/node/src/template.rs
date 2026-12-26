@@ -10,7 +10,8 @@ use crate::chain::{Ancestors, ChainRules, ChainStore, Coins};
 use crate::error::StoreError;
 use crate::fs::ArchiveFs;
 use crate::index::{CoinChanges, UtxoIndex};
-use core_types::codec::Transaction;
+use crate::spending::key;
+use core_types::codec::{OutPoint, Transaction};
 
 /// The questions that only a miner has. The methods of [`ChainRules`] use the same rules.
 pub trait TemplateRules: ChainRules {
@@ -26,13 +27,16 @@ pub trait TemplateRules: ChainRules {
         coins: &mut Coins<'_>,
     ) -> Result<Option<u64>, StoreError>;
 
-    /// Like [`spend`](TemplateRules::spend), but the signatures need not be right.
+    /// Like [`spend`](TemplateRules::spend), but may leave out the check of the signatures. See
+    /// [`NextBlock::add_unsigned`].
     fn spend_unsigned(
         &self,
         height: u64,
         tx: &Transaction,
         coins: &mut Coins<'_>,
-    ) -> Result<Option<u64>, StoreError>;
+    ) -> Result<Option<u64>, StoreError> {
+        self.spend(height, tx, coins)
+    }
 }
 
 /// The block after the active tip, while its transactions are being chosen.
@@ -54,24 +58,49 @@ impl NextBlock<'_> {
         self.ask(|rules, height, coins| rules.spend(height, tx, coins))
     }
 
-    /// Like [`NextBlock::add`], but does not check the signatures. For transactions whose signatures
-    /// were right before, or are checked before anybody relies on the answer. A block for a miner
-    /// still passes [`ChainStore::check_template`], which checks them all.
+    /// Like [`add`](NextBlock::add), but does not check the signatures. Nothing may be kept or put
+    /// into a block on this answer alone: `add`, or a block that was in the active chain, must also
+    /// have shown that the same witnesses are valid, on any tip. A signature that was valid once
+    /// stays valid, because its message depends only on the network, the transaction and the outputs
+    /// that it spends, and the IDs of those outputs fix them.
+    ///
+    /// [`ChainStore::check_template`] and [`ChainStore::add_block`] still check every signature.
     pub fn add_unsigned(&mut self, tx: &Transaction) -> Result<Option<u64>, StoreError> {
         self.ask(|rules, height, coins| rules.spend_unsigned(height, tx, coins))
     }
 
+    /// Asks for the fee of a transaction, and keeps its changes if it has one.
     fn ask(
         &mut self,
-        spend: impl FnOnce(&dyn TemplateRules, u64, &mut Coins<'_>) -> Result<Option<u64>, StoreError>,
+        question: impl FnOnce(
+            &dyn TemplateRules,
+            u64,
+            &mut Coins<'_>,
+        ) -> Result<Option<u64>, StoreError>,
     ) -> Result<Option<u64>, StoreError> {
+        let (rules, height) = (self.rules, self.height);
         let (fee, changes, _) = Coins::ask(self.index, &self.coins, |coins| {
-            spend(self.rules, self.height, coins)
+            question(rules, height, coins)
         })?;
         if fee.is_some() {
             self.coins.extend(changes);
         }
         Ok(fee)
+    }
+
+    /// Whether this coin can be spent, as far as anybody knows who does not ask the rules.
+    pub fn has_coin(&self, coin: &OutPoint) -> Result<bool, StoreError> {
+        let coin = key(coin);
+        match self.coins.get(&coin) {
+            Some(change) => Ok(change.is_some()),
+            None => Ok(self.index.coin(&coin)?.is_some()),
+        }
+    }
+
+    /// The same as if this were so many blocks later.
+    pub fn later(mut self, blocks: u64) -> Self {
+        self.height = self.height.saturating_add(blocks);
+        self
     }
 
     /// What the added transactions changed, for [`ChainStore::resume_block`].

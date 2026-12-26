@@ -834,6 +834,18 @@ fn history_p2wpkh(t: &Tx, n: usize, f: &TxOut, w: &[Vec<u8>]) -> Option<([u8; 32
     Some((r, digest))
 }
 
+/// Whether input `n` of `t` carries a signature of the key behind `funding`, the
+/// P2WPKH output it spends. Only the signer can make one, so the key is public
+/// whoever shows `t`, in a block or not. A key without such a signature proves
+/// nothing: whoever holds the account's extended public key can write one into a
+/// transaction. `false` for any other script type.
+pub fn signed_p2wpkh_spend(t: &Tx, n: usize, funding: &TxOut) -> bool {
+    script_kind(&funding.script) == ScriptKind::P2wpkh
+        && t.inputs
+            .get(n)
+            .is_some_and(|i| history_p2wpkh(t, n, funding, &i.witness).is_some())
+}
+
 fn history_p2tr(
     t: &Tx,
     n: usize,

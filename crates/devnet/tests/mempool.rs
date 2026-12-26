@@ -140,7 +140,7 @@ fn a_reorganization_loses_no_payment() {
 /// Ten payments in a row were in three blocks. Eight can wait together.
 #[test]
 fn a_long_chain_comes_back_in_two_parts() {
-    let node = TestNode::new("long");
+    let mut node = TestNode::new("long");
     let blocks = node.grow(&owner(), 730);
     let rivals = rivals("long-rival", &blocks, 4);
     let chain = chain_of(coins(&blocks)[0], 10);
@@ -151,6 +151,9 @@ fn a_long_chain_comes_back_in_two_parts() {
         confirm(&node);
     }
     take_over(&node, &rivals);
+    assert_eq!(listed(&node), texts(&chain));
+    // The file has those that are aside too.
+    node = node.restart(quick_rules(), |_| {});
     assert_eq!(listed(&node), texts(&chain));
     let block = confirm(&node);
     assert_eq!(
@@ -191,7 +194,7 @@ fn a_payment_aside_can_lose_its_coin() {
 /// Whoever pays with a coin of a payment that is kept aside has given that one up.
 #[test]
 fn a_newer_payment_takes_the_place_of_one_aside() {
-    let node = TestNode::new("newer");
+    let mut node = TestNode::new("newer");
     let blocks = node.grow(&owner(), 730);
     let rivals = rivals("newer-rival", &blocks, 2);
     let coin = coins(&blocks);
@@ -211,7 +214,11 @@ fn a_newer_payment_takes_the_place_of_one_aside() {
     assert!(!node.send(&newer(8_000)));
     assert_eq!(pending(&node), 3);
     assert!(node.send(&newer(FEE)));
-    assert_eq!(listed(&node), texts(&[parent, newer(FEE)]));
+    // The file still has the old one, which pays more.
+    for _ in 0..2 {
+        assert_eq!(listed(&node), texts(&[parent.clone(), newer(FEE)]));
+        node = node.restart(quick_rules(), |_| {});
+    }
     assert!(node.send(&other), "its coins are free again");
     confirm(&node);
     assert_eq!(pending(&node), 0);
@@ -399,6 +406,9 @@ fn waiting_payments_come_in_pages() {
     assert_eq!(payments[1].encode().len(), 8_001);
     assert_eq!(sizes, [250, 250]);
     assert_eq!(json!(pages.concat()), texts(&payments));
+    // The first pays 100,000 for 12,056, and the others 20,000 for 8,472.
+    let rate = |blocks: u32| node.call("getfeerate", json!({ "blocks": blocks }))["rate"].clone();
+    assert_eq!([0, 1, 2, 3].map(rate), [8_295, 2_361, 2_361, 1_000]);
     // A block has room for 2,096,152. The first weighs 12,056 and pays most, and 245 of the
     // others with 8,472 each fill the rest but for 8,456.
     let block = Block::decode(&confirm(&node)).unwrap();
@@ -416,10 +426,10 @@ impl SpendRules for Failing {
         &self,
         genesis_id: &Hash32,
         height: u64,
-        txs: &[Transaction],
+        block: &[u8],
         coins: &mut Coins<'_>,
     ) -> Result<bool, StoreError> {
-        self.0.connect(genesis_id, height, txs, coins)
+        self.0.connect(genesis_id, height, block, coins)
     }
 
     fn spend(
@@ -509,6 +519,33 @@ fn no_page_leaves_out_what_waits() {
     assert_eq!(left_out.count(), 0);
 }
 
+/// Brings `node` to 730 blocks and four more, after which a row of 11 payments waits again, the last
+/// three aside. The last one also spends the second coin. `other` gets the blocks and no payment.
+/// Returns the 730 blocks, their coins and the row.
+fn with_three_aside(
+    node: &TestNode,
+    name: &str,
+    other: &TestNode,
+) -> (Vec<Vec<u8>>, Vec<Coin>, Vec<Transaction>) {
+    let blocks = node.grow(&owner(), 730);
+    let first = rivals(&format!("{name}-first"), &blocks, 4);
+    let coin = coins(&blocks);
+    let mut row = chain_of(coin[0], 10);
+    row.push(spend(&[created(&row[9])[0], coin[1]], 100_000, 1, SOUND));
+    for part in row.chunks(4) {
+        for tx in part {
+            assert!(node.send(tx));
+        }
+        confirm(node);
+    }
+    take_over(node, &first);
+    assert_eq!(listed(node), texts(&row));
+    for block in blocks.iter().chain(&first) {
+        assert_eq!(other.submit(block), "active");
+    }
+    (blocks, coin, row)
+}
+
 /// Another reorganization while three payments are aside, and then a block with their parents only.
 #[test]
 fn what_is_aside_survives_another_reorganization() {
@@ -539,6 +576,46 @@ fn what_is_aside_survives_another_reorganization() {
     assert_eq!(node.submit(&confirm(&other)), "active");
     confirm(&node);
     assert_eq!(pending(&node), 0);
+}
+
+/// Somebody else's block spends a coin of a payment that is aside. If that block is lost too, its
+/// payment waits, and the one aside has lost its coin for good.
+#[test]
+fn a_payment_from_a_lost_block_beats_one_aside() {
+    let [mut node, other] = ["beats", "beats-other"].map(TestNode::new);
+    let (blocks, coin, chain) = with_three_aside(&node, "beats", &other);
+    let second = rivals("beats-second", &blocks[..729], 7);
+    let rival = spend(&[coin[1]], FEE, 1, SOUND);
+    assert!(other.send(&rival));
+    assert_eq!(node.submit(&confirm(&other)), "active");
+    assert_eq!(listed(&node), texts(&chain));
+    take_over(&node, &second);
+    let expected = [&[rival][..], &chain[..10]].concat();
+    for _ in 0..2 {
+        assert_eq!(listed(&node), texts(&expected));
+        node = node.restart(quick_rules(), |_| {});
+    }
+}
+
+/// The same if the payment from the lost block has to wait aside too, because its parent is back.
+#[test]
+fn of_two_aside_the_one_from_a_lost_block_stays() {
+    let [mut node, other] = ["both", "both-other"].map(TestNode::new);
+    let (blocks, coin, chain) = with_three_aside(&node, "both", &other);
+    let second = rivals("both-second", &blocks[..729], 8);
+    let parent = spend(&[coin[2]], FEE, 1, SOUND);
+    let rival = spend(&[created(&parent)[0], coin[1], coin[3]], 100_000, 1, SOUND);
+    for tx in [&parent, &rival] {
+        assert!(other.send(tx));
+        assert_eq!(node.submit(&confirm(&other)), "active");
+    }
+    assert_eq!(listed(&node), texts(&chain));
+    take_over(&node, &second);
+    let expected = [&[parent][..], &chain[..8], &[rival], &chain[8..10]].concat();
+    for _ in 0..2 {
+        assert_eq!(listed(&node), texts(&expected));
+        node = node.restart(quick_rules(), |_| {});
+    }
 }
 
 static ASIDE_CLOCK: AtomicU64 = AtomicU64::new(NOW);
@@ -656,4 +733,251 @@ fn a_full_list_stays_full() {
         .collect();
     assert_eq!(rest, BTreeSet::from([4, 5, 6, 10]));
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Payments wait again after a restart, in the same order and with the time at which they came. What
+/// has left before does not come back.
+#[test]
+fn payments_survive_a_restart() {
+    const DAY: u64 = 86_400;
+    static LATER: AtomicU64 = AtomicU64::new(NOW);
+    let mut node = TestNode::with("restart", quick_rules(), || LATER.load(Ordering::Relaxed));
+    let blocks = node.grow(&owner(), 730);
+    let rivals = rivals("restart-rival", &blocks, 2);
+    let coin = coins(&blocks);
+    let mined = spend(&[coin[0]], FEE, 1, SOUND);
+    let replaced = spend(&[coin[1]], FEE, 1, SOUND);
+    assert!(node.send(&mined) && node.send(&replaced));
+    confirm(&node);
+    let first = spend(&[coin[2]], FEE, 1, SOUND);
+    let old = spend(&[coin[3]], FEE, 1, SOUND);
+    let new = spend(&[coin[3]], 2 * FEE, 1, SOUND);
+    let after = spend(&created(&new), FEE, 1, SOUND);
+    for tx in [&first, &old, &new] {
+        assert!(node.send(tx));
+    }
+    LATER.store(NOW + 10 * DAY, Ordering::Relaxed);
+    assert!(node.send(&after));
+    let expected = [first.clone(), new.clone(), after.clone()];
+    for _ in 0..2 {
+        node = node.restart(quick_rules(), |_| {});
+        assert_eq!(listed(&node), texts(&expected));
+    }
+    // A payment from a lost block is in the file too.
+    take_over(&node, &rivals);
+    let expected = [&[mined, replaced][..], &expected].concat();
+    let sorted = |txs: &Value| {
+        let txs = txs.as_array().unwrap().iter();
+        txs.map(Value::to_string).collect::<BTreeSet<_>>()
+    };
+    assert_eq!(sorted(&listed(&node)), sorted(&texts(&expected)));
+    node = node.restart(quick_rules(), |_| {});
+    assert_eq!(sorted(&listed(&node)), sorted(&texts(&expected)));
+    // They leave 14 days after they came. Those from the block came again on the tenth.
+    LATER.store(NOW + 14 * DAY + 1, Ordering::Relaxed);
+    assert_eq!(sorted(&listed(&node)), sorted(&texts(&expected[..2])));
+}
+
+/// The file still has payments that left because they were too old. They must not take the place of
+/// what came later for the same coins, even if that pays less.
+#[test]
+fn an_old_record_does_not_beat_a_newer_one() {
+    const LATER: u64 = NOW + 14 * 86_400 + 1;
+    static CLOCK: AtomicU64 = AtomicU64::new(NOW);
+    let mut node = TestNode::with("records", quick_rules(), || CLOCK.load(Ordering::Relaxed));
+    let coin = coins(&node.grow(&owner(), 760));
+    // The first has more than 64 KiB.
+    let again = spend(&coin[10..20], 90_000, 1, SOUND);
+    assert!(again.encode().len() > 1 << 16);
+    let old = spend(&[coin[0]], 5 * FEE, 1, SOUND);
+    let child = spend(&created(&old), FEE, 1, SOUND);
+    let new = spend(&[coin[0]], FEE, 1, SOUND);
+    for tx in [&again, &old, &child] {
+        assert!(node.send(tx));
+    }
+    CLOCK.store(LATER, Ordering::Relaxed);
+    assert_eq!(pending(&node), 0);
+    assert!(node.send(&again) && node.send(&new));
+    for _ in 0..2 {
+        assert_eq!(listed(&node), texts(&[again.clone(), new.clone()]));
+        node = node.restart(quick_rules(), |_| {});
+    }
+    // They wait for 14 days from the second time.
+    CLOCK.store(LATER + 14 * 86_400, Ordering::Relaxed);
+    assert_eq!(pending(&node), 2);
+    CLOCK.store(LATER + 14 * 86_400 + 1, Ordering::Relaxed);
+    assert_eq!(pending(&node), 0);
+}
+
+/// Only the last payment for a coin comes back, whatever the rules for a replacement say now.
+#[test]
+fn what_was_replaced_stays_replaced() {
+    let [mut node, other] = ["replaced", "replaced-other"].map(TestNode::new);
+    let blocks = node.grow(&owner(), 760);
+    let coin = coins(&blocks);
+    for block in &blocks {
+        assert_eq!(other.submit(block), "active");
+    }
+    // The second has the coins of both others, so the first has gone although the third is not its
+    // rival.
+    let row = [
+        spend(&[coin[0]], FEE, 1, SOUND),
+        spend(&coin[..2], 3 * FEE, 1, SOUND),
+        spend(&[coin[1]], 5 * FEE, 1, SOUND),
+    ];
+    // The newer child pays more, but at a lower rate. It wins only as long as the cheap parent waits.
+    let parent = spend(&coin[20..30], 85_000, 1, SOUND);
+    let old = spend(&created(&parent), 100_000, 1, SOUND);
+    let new = spend(&[created(&parent)[0], coin[2]], 120_000, 1, SOUND);
+    for tx in row.iter().chain([&parent, &old, &new]) {
+        assert!(node.send(tx));
+    }
+    assert!(other.send(&parent));
+    assert_eq!(node.submit(&confirm(&other)), "active");
+    for _ in 0..2 {
+        assert_eq!(listed(&node), texts(&[row[2].clone(), new.clone()]));
+        node = node.restart(quick_rules(), |_| {});
+    }
+}
+
+/// When the file cannot grow any more, the node goes on without it, and writes it anew with the
+/// next block. The test runs itself again in a process that may only write files of 1 or 2 MiB, and
+/// where standard error is a full disk too.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_full_disk_does_not_end_the_file() {
+    const CHILD: &str = "PQR_TEST_SMALL_FILES";
+    if std::env::var_os(CHILD).is_none() {
+        // The limit counts in 512 or 1,024 bytes. Without the signal, a write fails with an error.
+        let run = std::process::Command::new("sh")
+            .args([
+                "-c",
+                "trap '' XFSZ; ulimit -f 2048; exec \"$0\" \"$@\" 2>/dev/full",
+            ])
+            .arg(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "--nocapture",
+                "a_full_disk_does_not_end_the_file",
+            ])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&run.stdout);
+        assert!(run.status.success() && said.contains("1 passed"), "{said}");
+        return;
+    }
+    let mut node = TestNode::new("full-disk");
+    let blocks = node.grow(&owner(), 730);
+    let next = rivals("full-disk-next", &blocks, 1);
+    let coin = coins(&blocks);
+    let size = |node: &TestNode| std::fs::metadata(node.file()).unwrap().len();
+    let record = |tx: &Transaction| 16 + tx.encode().len() as u64;
+    // One payment is replaced again and again, until a record does not fit.
+    let paying = |fee: u64| spend(&coin[3..6], fee * 30_000, 1, SOUND);
+    let large = record(&paying(1));
+    let mut fee = 0;
+    let full = loop {
+        fee += 1;
+        let before = size(&node);
+        assert!(node.send(&paying(fee)));
+        if size(&node) < before + large {
+            break before;
+        }
+        assert!(fee < 200, "no write failed");
+    };
+    // There is room for a smaller one, which must not go behind half a record.
+    assert_eq!(size(&node), full);
+    let other = spend(&[coin[1]], FEE, 1, SOUND);
+    let small = record(&other);
+    assert!(node.send(&other));
+    assert_eq!(size(&node), full + small);
+    assert!(node.send(&paying(fee + 1)));
+    assert_eq!(node.submit(&next[0]), "active");
+    let more = spend(&[coin[2]], FEE, 1, SOUND);
+    assert_eq!(pending(&node), 2);
+    assert_eq!(size(&node), 8 + small + large);
+    assert!(node.send(&more));
+    let expected = texts(&[other, paying(fee + 1), more]);
+    assert_eq!(listed(&node), expected);
+    node = node.restart(quick_rules(), |_| {});
+    assert_eq!(listed(&node), expected);
+}
+
+/// A file that is damaged or cut off gives back what comes before, and the node goes on with it.
+#[test]
+fn a_damaged_file_costs_only_waiting_payments() {
+    let mut node = TestNode::new("damaged");
+    let blocks = node.grow(&owner(), 730);
+    let coin = coins(&blocks);
+    let txs: Vec<_> = (0..3).map(|i| spend(&[coin[i]], FEE, 1, SOUND)).collect();
+    assert!(txs.iter().all(|tx| node.send(tx)));
+    let record = 16 + txs[0].encode().len();
+    let mut whole = Vec::new();
+    node = node.restart(quick_rules(), |file| whole = std::fs::read(file).unwrap());
+    assert_eq!(whole.len(), 8 + 3 * record);
+    let flipped = |at: usize| {
+        let mut bytes = whole.clone();
+        bytes[at] ^= 1;
+        bytes
+    };
+    let second = 8 + record;
+    let cases = [
+        (flipped(0), 0),
+        (flipped(second), 1),
+        (flipped(second + 3), 1),
+        (flipped(second + 4), 1),
+        (flipped(second + 12), 1),
+        (flipped(second + 16), 1),
+        (flipped(8 + 2 * record - 1), 1),
+        (whole[..second].to_vec(), 1),
+        (whole[..second + 15].to_vec(), 1),
+        (whole[..8 + 2 * record - 1].to_vec(), 1),
+        (whole[..5].to_vec(), 0),
+        (Vec::new(), 0),
+        (whole.clone(), 3),
+    ];
+    for (bytes, kept) in cases {
+        node = node.restart(quick_rules(), |file| std::fs::write(file, &bytes).unwrap());
+        assert_eq!(listed(&node), texts(&txs[..kept]));
+        // The next one goes behind what is left.
+        for tx in &txs[kept..] {
+            assert!(node.send(tx));
+        }
+        node = node.restart(quick_rules(), |file| {
+            assert_eq!(std::fs::read(file).unwrap(), whole);
+        });
+        assert_eq!(pending(&node), 3);
+    }
+}
+
+/// The file does not grow for ever.
+#[test]
+fn the_file_is_written_anew() {
+    let mut node = TestNode::new("tidy");
+    let blocks = node.grow(&owner(), 960);
+    let coin = coins(&blocks);
+    let stays = spend(&[coin[239]], FEE, 1, SOUND);
+    assert!(node.send(&stays));
+    // Each of the others is replaced again and again: 2,240 payments of 8,000 bytes.
+    let size = |node: &TestNode| std::fs::metadata(node.file()).unwrap().len();
+    for round in 0..14 {
+        for coin in &coin[..160] {
+            assert!(node.send(&spend(&[*coin], (round + 1) * FEE, 1, SOUND)));
+        }
+    }
+    assert!(size(&node) > 17 << 20);
+    let before = listed(&node);
+    assert_eq!(node.submit(&node.mine(&owner()).0), "active");
+    let after = listed(&node);
+    let left = after.as_array().unwrap().len() as u64;
+    assert!(left < before.as_array().unwrap().len() as u64);
+    let record = 16 + stays.encode().len() as u64;
+    assert_eq!(size(&node), 8 + left * record);
+    // What comes now goes into the new file.
+    assert!(node.send(&spend(&[coin[240]], FEE, 1, SOUND)));
+    let after = listed(&node);
+    assert_eq!(after.as_array().unwrap().len() as u64, left + 1);
+    node = node.restart(quick_rules(), |_| {});
+    assert_eq!(listed(&node), after);
 }

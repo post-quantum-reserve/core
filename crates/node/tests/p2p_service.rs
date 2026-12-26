@@ -15,6 +15,7 @@ use node::p2p::finder::{self, Finder, Now, Seed};
 use node::p2p::frame::{encode, magic, FrameHeader, HEADER_BYTES};
 use node::p2p::message::*;
 use node::p2p::network::{Clock, Config, MAX_INBOUND};
+use node::p2p::peers::{Outbound, PeerId};
 use node::p2p::service;
 use node::p2p::storage::Storage;
 use node::p2p::sync::HeaderSync;
@@ -740,14 +741,20 @@ fn who_is_not_this_node() {
     raw.send(&Message::Ping(1));
     assert_eq!(raw.next(), Message::Pong(1));
     settle(&[&node]);
+    let mut chain = Chain::new(hash);
     let mut dial = || {
         // Without outbound peers, the node asks this one for headers.
         raw.catch_up();
         settle(&[&node]);
-        // Longer than the wait after a failed attempt.
-        time.pass(11 * MINUTE);
+        // The longest wait after a failed attempt.
+        time.pass(32 * MINUTE);
         // It has been silent for so long that the node would close the connection.
         raw.catch_up();
+        // Without a new block for so long, the node would only ask who comes next for headers.
+        chain.add(START, EASY, 1);
+        let block = chain.headers.last().unwrap().clone();
+        assert!(node.with_headers(|h| h.add_own(block)));
+        assert!(node.new_block(chain.tip()));
         node.network().tick();
         peer.set_nonblocking(true).unwrap();
         let accepted = (0..2_000).find_map(|_| {
@@ -801,7 +808,8 @@ fn places_become_free() {
     settle(&[&node]);
     drop(raw);
     wait(|| node.network().connections() == 0);
-    // It is tried again, but not before 10 minutes have passed.
+    // It has answered, so it is tried again, but not before 16 minutes have passed.
+    time.pass(15 * MINUTE);
     step(&time, &[&node]);
     assert!(!was_dialled(&peer), "{address} was dialled too early");
     let again = std::thread::spawn(move || Raw::accept(&peer).shake(2));
@@ -814,6 +822,33 @@ fn places_become_free() {
         std::thread::sleep(Duration::from_millis(10));
     }
     panic!("it is not dialled again");
+}
+
+/// A node that starts before its network does tries its seeds again after a minute.
+#[test]
+fn a_node_that_starts_before_its_network() {
+    let time = Time::new();
+    // No other test listens there, so the port stays free until this one takes it again.
+    let address = {
+        let unused = TcpListener::bind("127.0.0.3:0").unwrap();
+        unused.local_addr().unwrap()
+    };
+    let node = service(&time, finder(&time, &[address], None));
+    node.network().tick();
+    wait(|| node.network().connections() == 0);
+    let socket = TcpListener::bind(address).unwrap();
+    time.pass(MINUTE - 1);
+    step(&time, &[&node]);
+    wait(|| {
+        node.network().tick();
+        node.network().connections() == 1
+    });
+    // Now somebody answers and drops the node, as a busy seed does. Then it waits for longer.
+    drop(Raw::accept(&socket));
+    wait(|| node.network().connections() == 0);
+    time.pass(15 * MINUTE);
+    step(&time, &[&node]);
+    assert!(!was_dialled(&socket));
 }
 
 /// Places for seeds that cannot be reached stay free until the first sync ends.
@@ -855,11 +890,23 @@ fn seeds_keep_their_places() {
 fn no_block_for(seeds: &[SocketAddr]) -> u64 {
     let time = Time::new();
     let mut finder = finder(&time, seeds, None);
+    let now = Now::read(&time.clock());
+    // It makes no check without a lasting peer.
+    let mut dialled = None;
+    finder.dial(now, |addr, kind| {
+        dialled = Some((addr, kind));
+        Some(PeerId(0))
+    });
+    let (addr, kind) = dialled.unwrap();
+    let Message::Hello(hello) = hello(1) else {
+        panic!()
+    };
+    finder.connected(PeerId(0), addr, Some(kind), &hello, now);
     time.pass(30 * MINUTE);
     let is_due = |_: &u64| {
         let mut is_due = false;
         finder.dial(Now::read(&time.clock()), |_, kind| {
-            is_due = kind == node::p2p::peers::Outbound::Temporary;
+            is_due = kind == Outbound::Temporary;
             None
         });
         time.pass(1);
@@ -912,6 +959,24 @@ fn a_new_block_puts_off_the_check() {
     assert_eq!(connections(), 11);
 }
 
+/// Peers that shake hands with every node that connects to them, and then arrive through the channel.
+fn peers(count: usize) -> (Vec<SocketAddr>, mpsc::Receiver<Raw>) {
+    let sockets: Vec<_> = (0..count).map(|_| listener()).collect();
+    let addresses = sockets.iter().map(|(_, address)| *address).collect();
+    let (tell, reached) = mpsc::channel();
+    for (socket, _) in sockets {
+        let tell = tell.clone();
+        std::thread::spawn(move || loop {
+            let mut raw = Raw::accept(&socket);
+            raw.shake(1);
+            if tell.send(raw).is_err() {
+                return;
+            }
+        });
+    }
+    (addresses, reached)
+}
+
 /// A node after its first sync, with ten lasting peers that have nothing new, and an eleventh address
 /// that nobody has dialled. Every peer that the node connects to arrives through the channel.
 struct Crowded {
@@ -923,21 +988,9 @@ struct Crowded {
 impl Crowded {
     fn new(time: &Time) -> Self {
         time.pass(60 * MINUTE);
-        let sockets: Vec<_> = (0..11).map(|_| listener()).collect();
-        let addresses: Vec<_> = sockets.iter().map(|(_, address)| *address).collect();
+        let (addresses, reached) = peers(11);
         let node = service(time, finder(time, &addresses, None));
         node.first_sync_done();
-        let (tell, reached) = mpsc::channel();
-        for (socket, _) in sockets {
-            let tell = tell.clone();
-            std::thread::spawn(move || loop {
-                let mut raw = Raw::accept(&socket);
-                raw.shake(1);
-                if tell.send(raw).is_err() {
-                    return;
-                }
-            });
-        }
         let peers = Vec::new();
         let mut crowded = Crowded {
             node,
@@ -1017,8 +1070,9 @@ fn hidden_blocks_change_a_peer() {
     wait(|| crowded.connections() == 10);
     settle(&[&crowded.node]);
 
-    // The other one no longer takes the temporary place, or there would be no room for this one.
-    time.pass(10 * MINUTE);
+    // The other one no longer takes the temporary place, or there would be no room for this one. It
+    // is the peer that left, and by now it may be tried again.
+    time.pass(32 * MINUTE);
     let mut next = crowded.dialled(11);
     next.answer_getheaders();
     assert!(next.is_closed());
@@ -1042,14 +1096,18 @@ fn a_block_that_arrives_ends_the_check() {
     assert_eq!(crowded.connections(), 10);
 }
 
-/// A node with one seed, which it has just asked for its chain, and a stranger that has connected to
-/// the node before. The seed has shown a block that the node lacks.
-fn check_with_a_stranger(storage: Option<Storage>) -> (Time, Service, Raw, Raw) {
+/// A node with a lasting peer, a stranger that has connected to it, and a temporary peer, which it has
+/// just asked for its chain. That one has shown a block that the node lacks. The lasting peer is only
+/// there to stay connected.
+fn check_with_a_stranger(storage: Option<Storage>) -> (Time, Service, Raw, Raw, Raw) {
     let time = Time::new();
-    let (socket, address) = listener();
-    let node = syncing_service(&time, finder(&time, &[address], None), 0, storage);
+    let (addresses, reached) = peers(2);
+    let node = syncing_service(&time, finder(&time, &addresses, None), 0, storage);
     let own = node.listen(listener().0).unwrap();
     node.first_sync_done();
+    node.network().tick();
+    let mut lasting = reached.recv_timeout(SOON).unwrap();
+    lasting.catch_up();
     let mut stranger = Raw::connect(own, 7);
     stranger.catch_up();
     assert_eq!(stranger.best_header(), (1, genesis_id()));
@@ -1057,8 +1115,7 @@ fn check_with_a_stranger(storage: Option<Storage>) -> (Time, Service, Raw, Raw) 
     settle(&[&node]);
     time.pass(32 * MINUTE);
     node.network().tick();
-    let mut seed = Raw::accept(&socket);
-    seed.shake(1);
+    let mut seed = reached.recv_timeout(SOON).unwrap();
     let Message::GetHeaders(request) = seed.next() else {
         panic!()
     };
@@ -1069,8 +1126,8 @@ fn check_with_a_stranger(storage: Option<Storage>) -> (Time, Service, Raw, Raw) 
         headers: hidden().headers[1..].to_vec(),
     }));
     seed.catch_up();
-    assert_eq!(node.network().connections(), 2);
-    (time, node, seed, stranger)
+    assert_eq!(node.network().connections(), 3);
+    (time, node, seed, stranger, lasting)
 }
 
 fn hidden() -> Chain {
@@ -1094,7 +1151,7 @@ fn a_stranger_does_not_notice_a_check() {
     messages.push(Message::Addr(vec![claim(dead(1))]));
     messages.push(Message::Addr((1..=20).map(|n| claim(dead(n))).collect()));
     let try_out = |message: &Message, storage: Option<Storage>| {
-        let (time, node, mut seed, mut stranger) = check_with_a_stranger(storage);
+        let (time, node, mut seed, mut stranger, _lasting) = check_with_a_stranger(storage);
         seed.send(message);
         seed.until_handled();
         time.pass(1);

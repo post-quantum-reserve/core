@@ -22,7 +22,7 @@ The [Testnet v0 target](./rfcs/specs/wave2-tier1-consensus.md) pays zero at gene
 - [Engineering Lessons & Mechanical Enforcement](./LESSONS.md): Conflict-free lessons register (`lessons/entries/`) and CI-enforced `repo_lint.py` rules.
 - [Shared Agent Skills](./.agents/skills/repro-first-bugfix/SKILL.md): Portable `SKILL.md` playbooks (mirrored in `.claude/skills/`) for repro-first bugfixes, lessons-to-lints, pre-PR verification, cross-model reviews, and Lean ↔ Rust parity.
 - [Threat Model](./docs/threat-model.md): Repository security boundaries, untrusted-PR rules, and consensus/tooling threat surfaces.
-- [Wave 2 Tier-1 Consensus Spec](./rfcs/specs/wave2-tier1-consensus.md): Consolidated Testnet v0 wire, PoW, weight, and emission specification (`v5.6`).
+- [Wave 2 Tier-1 Consensus Spec](./rfcs/specs/wave2-tier1-consensus.md): Consolidated Testnet v0 wire, PoW, weight, and emission specification.
 
 ## Open Design RFCs (`rfcs/README.md`)
 - `rfcs/001-consensus-and-propagation.md`: Linear Nakamoto PoW vs. BlockDAG; DAA; censorship-resistant gossip (working baseline in `ARCHITECTURE.md`).
@@ -38,6 +38,7 @@ The [Testnet v0 target](./rfcs/specs/wave2-tier1-consensus.md) pays zero at gene
 - `crates/crypto-diff`: Rust differential tests for SHA-256, SHA3-256 and SHAKE256.
 - `crates/wallet`, `crates/wallet-online`: Test wallet for Testnet v0 (keys from one seed, addresses, offline signer) and its commands that use a node (balance, payments, restore); described in `docs/wallet-format.md`.
 - `crates/decoder-fuzz`: Coverage-guided fuzzing of the consensus and peer-to-peer decoders, compared with the Lean specification and a Python decoder.
+- `crates/node-cli`: The program `pqr-node`, a whole node that syncs with others, for tests only; described in `docs/running-a-node.md`.
 - `crates/node-rpc`, `crates/devnet`: Interface of a node (block templates, JSON-RPC) and a local test network for miners and wallets, with stand-in spending rules; described in `docs/node-rpc.md`.
 
 ## Imperative Agent Execution Checklist

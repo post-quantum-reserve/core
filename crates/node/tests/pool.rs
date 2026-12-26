@@ -9,8 +9,8 @@ use core_types::codec::{
 };
 use core_types::Hash32;
 use node::pool::{
-    fee_at, Chunk, Left, Payment, Pool, Refusal, FLOOR_HALF_LIFE, MAX_CHILD_WEIGHT, MAX_CLUSTER,
-    MAX_WEIGHT, MEMORY, MIN_OUTPUT, MIN_RATE, RESERVED_WEIGHT,
+    fee_at, step_from, Chunk, Left, Payment, Pool, Refusal, FLOOR_HALF_LIFE, MAX_CHILD_WEIGHT,
+    MAX_CLUSTER, MAX_WEIGHT, MEMORY, MIN_OUTPUT, MIN_RATE, RESERVED_WEIGHT,
 };
 use node::rules::sha3;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -1217,4 +1217,76 @@ fn a_pair_comes_back_into_a_full_pool() {
     assert_eq!(pool.floor(0), 4_000);
     assert!(pool.make_room(9).is_empty());
     assert_eq!(pool.floor(0), 4_000);
+}
+
+/// What a wallet pays to be mined soon: more than the first one that would leave it no room.
+#[test]
+fn the_rate_to_be_mined_within_some_blocks() {
+    // A block has room for 2,096,152, and the payment takes 8,970 of the last one.
+    let filled = |last| {
+        let mut pool = pool();
+        for n in 2..=21 {
+            put(&mut pool, light(n, &[coin(n)], 100_000, 200_000 * n));
+        }
+        put(&mut pool, light(1, &[coin(1)], last, 3 * last));
+        pool
+    };
+    let within = |pool: &Pool| [0, 1, 2].map(|blocks| pool.rate_within(blocks, 0));
+    assert_eq!(within(&filled(87_182)), [42_001, 1_000, 1_000]);
+    assert_eq!(within(&filled(87_183)), [42_001, 3_001, 1_000]);
+    let mut pool = filled(87_183);
+    // One more that pays 100 pushes the one that pays 4 into the way.
+    put(&mut pool, light(30, &[coin(30)], 100_000, 10_000_000));
+    assert_eq!(within(&pool), [100_001, 4_001, 1_000]);
+    assert_eq!(pool.rate_within(u64::MAX, 0), 1_000);
+    // A full pool asks for more than its worst, however many blocks there are.
+    let mut full = Pool::new(1_700);
+    put(&mut full, light(1, &[coin(1)], 9_000, 45_000));
+    assert_eq!(full.wanted(0), 5_001);
+    // Peers hear the next step: 1,000, 1,250, 1,563, 1,954, 2,443, 3,054, 3,818, 4,773, 5,967. They
+    // would not hear of a payment below it.
+    assert_eq!(within(&full), [5_967, 5_967, 5_967]);
+    assert_eq!(
+        [0, 1_000, 1_001, 1_563, 1_564].map(step_from),
+        [1_000, 1_000, 1_250, 1_563, 1_954]
+    );
+}
+
+/// Payments with one input and two outputs, of which a block holds 233.
+#[test]
+fn the_rate_is_enough_in_an_ordinary_queue() {
+    for blocks in 1..=4 {
+        let mut pool = pool();
+        for n in 1..=1_000 {
+            put(&mut pool, light(n, &[coin(n)], TWO_OUT, 20_000 + 100 * n));
+        }
+        let fee = fee_at(pool.rate_within(blocks, 0), TWO_OUT);
+        put(&mut pool, light(2_000, &[coin(2_000)], TWO_OUT, fee));
+        let mut mined = 0;
+        while pool.get(&id(2_000)).is_some() {
+            let room = core_types::weight::W_MAX - RESERVED_WEIGHT;
+            pool.remove(pool.select(room, 4_095));
+            mined += 1;
+        }
+        assert!(mined <= blocks, "wanted within {blocks}, mined in {mined}");
+    }
+}
+
+#[test]
+fn a_transaction_is_judged_without_its_children() {
+    let mut pool = pool();
+    // A grandparent pays 1,000, its child 4,000, and a grandchild 9,000. Another child pays 1,500.
+    put(&mut pool, light(1, &[coin(1)], 1_000, 1_000));
+    put(&mut pool, light(2, &[out(1, 0)], 1_000, 4_000));
+    put(&mut pool, light(3, &[out(2, 0)], 1_000, 9_000));
+    put(&mut pool, light(4, &[out(1, 1)], 1_000, 1_500));
+    let highest = |n| (0..20_000).rev().find(|rate| pool.reaches(&id(n), *rate));
+    assert_eq!(highest(1), Some(1_000));
+    // With what it needs: (1,000 + 4,000) / 2 and (1,000 + 4,000 + 9,000) / 3.
+    assert_eq!(highest(2), Some(2_500));
+    assert_eq!(highest(3), Some(4_666));
+    // Together with the first alone it would pay 1,250. The others pay for the first, and then it
+    // has its own 1,500.
+    assert_eq!(highest(4), Some(1_500));
+    assert_eq!(highest(5), None);
 }

@@ -12,6 +12,7 @@ use ripemd::Ripemd160;
 use sha2::{Digest, Sha256, Sha512};
 
 use crate::rules::{Account, Chain, DerivedKey, KeyOrigin, PerChain, ScriptKind};
+use crate::state::MAX_WINDOW;
 use crate::tx::sha256d;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,6 +64,10 @@ fn base58_decode(s: &str) -> Result<Vec<u8>, Bip32Error> {
 }
 
 fn decompress(key: &[u8; 33]) -> Result<AffinePoint, Bip32Error> {
+    // `from_bytes` also reads SEC 1's 0x05 ("compact"), which BIP 32 does not have.
+    if !matches!(key[0], 0x02 | 0x03) {
+        return Err(Bip32Error::BadKey);
+    }
     let ep = EncodedPoint::from_bytes(key).map_err(|_| Bip32Error::BadKey)?;
     Option::from(AffinePoint::from_encoded_point(&ep)).ok_or(Bip32Error::BadKey)
 }
@@ -267,6 +272,21 @@ impl Enrollment {
                 fingerprint: self.fingerprint,
                 path,
             },
+        })
+    }
+
+    /// Whether `script` is the owner's own at any index the widest window
+    /// (§5.3) reaches: 0 to the chain's highest used index plus [`MAX_WINDOW`],
+    /// on both chains. Enrolling a payee asks this and not [`rules::locate`],
+    /// which knows only the window in force: a later payment or a wider window
+    /// would bring the address into it (§4.2).
+    ///
+    /// [`rules::locate`]: crate::rules::locate
+    pub fn owns(&self, script: &[u8], highest_used: PerChain<Option<u32>>) -> bool {
+        [Chain::External, Chain::Internal].into_iter().any(|c| {
+            let used = highest_used.get(c).map_or(0, |h| h as u64 + 1);
+            let end = (used + MAX_WINDOW as u64).min(MAX_ACCOUNT_KEYS as u64);
+            (0..end as u32).any(|i| self.derive(c, i).is_ok_and(|k| k.script == script))
         })
     }
 

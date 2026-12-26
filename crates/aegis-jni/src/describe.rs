@@ -27,7 +27,7 @@ pub const RECEIVE_COPY_NOTE: &str = "Give the payer this address from the phone'
 
 pub const GIVEN_BEFORE_NOTE: &str = "No new address is left, so this is one you gave out before. No payment to it is known. Two payers using one address can see each other's payments.";
 
-pub const NO_RECEIVE_ADDRESS: &str = "There is no receive address to show. The server reports a payment to each one within the limit, except any set aside for a payment you confirmed. If you do not expect those payments, the server may be wrong: use another one. Otherwise sync again after an incoming payment confirms.";
+pub const NO_RECEIVE_ADDRESS: &str = "There is no receive address to show. For each one within the limit, the server reports a payment or shows its key, or it is set aside for a payment you confirmed. If you do not expect that, the server may be wrong: use another one, then sync again. Otherwise sync again after an incoming payment confirms.";
 
 pub const NO_RECEIVE_WINDOW: &str = "There is no receive address to show, because the receive window is 0.";
 
@@ -58,6 +58,14 @@ fn addr(n: Network, script: &[u8]) -> String {
         Some(a) => grouped(&a),
         None => format!("script {}", crate::codec::hex(script)),
     }
+}
+
+/// A payee with one of the owner's own addresses (§4.2). Nothing is checked
+/// until it is removed.
+pub fn own_payee(name: &str) -> String {
+    format!(
+        "The payee \u{201c}{name}\u{201d} has an address of your own wallet. Aegis would show money sent there as paid to someone else, so it checks no payment while that payee is there. Remove the payee first."
+    )
 }
 
 pub fn finding(f: &Finding, n: Network) -> String {
@@ -164,7 +172,7 @@ pub fn build_error(e: &BuildError) -> String {
         BuildError::Insufficient { short_by, committed } => format!("The free coins are {short_by} sats short of the amount and its fee. {committed} sats more are held back for payments you approved earlier."),
         BuildError::OverFeeOrSizeLimit => "Your coins cover this payment, but not within your fee cap and the size a signer can take. Try a lower fee rate or a smaller amount.".into(),
         BuildError::ChangeTooSmall => "What is left over is too small to return to you and too large to add to the fee. Change the amount a little, or lower the fee rate.".into(),
-        BuildError::NoFreshChange => "No unused change address is left. Sync again after your pending payments confirm, or use another server.".into(),
+        BuildError::NoFreshChange => "No unused change address is left. Sync again after your pending payments confirm. If you have none, the server may be wrong: use another one, then sync again.".into(),
     }
 }
 
@@ -188,7 +196,7 @@ pub fn move_error(e: &MoveError) -> String {
         MoveError::NothingWorthMoving { committed: 0 } => "No confirmed coin here is worth moving at this fee rate: the fee would use it up. Coins that are not confirmed yet cannot move.".into(),
         MoveError::NothingWorthMoving { committed } => format!("Nothing here can move at this fee rate without coins that are held back: {committed} sats are for payments you approved earlier."),
         MoveError::OverFeeOrSizeLimit => "These coins cannot move within your fee cap and the size a signer can take. Try a lower fee rate.".into(),
-        MoveError::NoFreshReceive => "The phone has no new receive address to move the coins to. Every one in reach is used, reserved or was given out before.".into(),
+        MoveError::NoFreshReceive => "The phone has no new receive address to move the coins to. Every one in reach is used, reserved or was given out before. If you do not expect that, the server may be wrong: use another one, then sync again.".into(),
     }
 }
 
@@ -200,8 +208,9 @@ pub const NOT_A_MOVE: &str = "This is not a move to one new address of yours. Go
 
 pub const SINGLE_WAY: &str = "Each address has a single way to spend, your account's key: the phone derived it with no script path.";
 
-/// A signed payment checked out, but the record of its keys (§4.6) was not saved.
-pub const KEYS_NOT_RECORDED: &str = "The phone could not save that this payment makes the keys of the addresses it spends from public. Until a sync shows the payment, the Exposed keys screen may count coins on them as not exposed, and a signer that repeats a signature nonce of this payment may go unnoticed.";
+/// A signed payment checked out, but the record of its signatures (§5.4) and keys (§4.6) was not saved.
+pub const SIGNATURE_NOT_RECORDED: &str = "The signature checks out, but the phone could not save its record of it. Without that record, a signer that repeats a secret number in a later payment could go unnoticed.";
+pub const SIGNATURE_NOT_RECORDED_ADVICE: &str = "Do not send it yet. The phone's storage may be full or failing. Free some space, then scan the signer's result again. If the signer no longer shows it, sign the same payment again.";
 
 pub const EXPOSURE_LIMITS: &str = "This covers only what your server showed the phone, which can be incomplete. The phone cannot know whether a computer wallet, a server or another person holds this account's extended public key, which exposes every address in it.";
 
@@ -306,5 +315,68 @@ pub(crate) fn request_error(e: aegis_qr::bip21::Bip21Error) -> &'static str {
         InvalidAmount | ZeroAmount | AmountOutOfRange => "The request's amount cannot be read.",
         EmptyOrInvalidAddress => "Not a valid address in the request.",
         Size | Syntax | PercentEncoding => "This payment request cannot be read.",
+    }
+}
+
+/// `t` as "25 December 2026, 08:10 UTC". Later than the year 9999 reads as its end.
+fn utc(t: u64) -> String {
+    const MONTHS: [(&str, u64); 12] = [
+        ("January", 31), ("February", 28), ("March", 31), ("April", 30), ("May", 31), ("June", 30),
+        ("July", 31), ("August", 31), ("September", 30), ("October", 31), ("November", 30), ("December", 31),
+    ];
+    let t = t.min(253_402_300_799);
+    let (mut days, mut year) = (t / 86_400, 1970);
+    let leap = |y: u64| u64::from(y.is_multiple_of(4) && (!y.is_multiple_of(100) || y.is_multiple_of(400)));
+    while days >= 365 + leap(year) {
+        days -= 365 + leap(year);
+        year += 1;
+    }
+    let mut month = 0;
+    loop {
+        let len = MONTHS[month].1 + if month == 1 { leap(year) } else { 0 };
+        if days < len {
+            break;
+        }
+        days -= len;
+        month += 1;
+    }
+    format!("{} {} {year}, {:02}:{:02} UTC", days + 1, MONTHS[month].0, t / 3600 % 24, t / 60 % 60)
+}
+
+/// Why nothing may be dated before `seen` now, and what the owner can do
+/// (§3.1). Someone who set the clock back would like the owner to install Aegis
+/// again, so it warns of that, and compares with another device: by this
+/// phone's own date, `seen` is always still to come.
+pub fn clock_behind(seen: u64) -> String {
+    let date = utc(seen);
+    format!(
+        "Aegis has on record that it was already {date}. This phone's clock now shows an earlier time. If someone told you to \
+         change the date or the server, or to install Aegis again, stop: it may be a scam. Set the date and time to automatic, \
+         sync from a server you trust, then try again.\n\n\
+         Only if another device also shows that {date} is still to come: this phone's date was wrong during an earlier sync, \
+         and Aegis refuses this until then. Waiting is the safe way. Installing Aegis again would clear the record, but it also \
+         erases the payees, limits, payments on hold and other records, and with them the check that stopped this. Your coins \
+         are not affected: their keys are in your signer."
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::utc;
+
+    /// Expected dates from `date -u -d @<t>` of GNU coreutils.
+    #[test]
+    fn dates_match_the_calendar() {
+        for (t, d) in [
+            (0, "1 January 1970, 00:00 UTC"),
+            (951_782_400, "29 February 2000, 00:00 UTC"),
+            (1_798_186_212, "25 December 2026, 08:10 UTC"),
+            (1_830_297_599, "31 December 2027, 23:59 UTC"),
+            (1_835_395_200, "29 February 2028, 00:00 UTC"),
+            (4_107_542_400, "1 March 2100, 00:00 UTC"),
+            (u64::MAX, "31 December 9999, 23:59 UTC"),
+        ] {
+            assert_eq!(utc(t), d);
+        }
     }
 }

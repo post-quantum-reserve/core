@@ -90,6 +90,8 @@ struct Peer {
     turn: u64,
     /// The header with the most work that the peer has shown to know.
     known: Option<Hash32>,
+    /// The last block that was pushed to it, so that it needs no announcement.
+    pushed: Option<Hash32>,
 }
 
 enum Pass {
@@ -348,8 +350,7 @@ impl<R: HeaderRules> HeaderSync<R> {
         }
         let headers = self.tree.new_since(&before, MAX_ANNOUNCED_HEADERS);
         for (peer, state) in &self.peers {
-            let has_it = state.known.is_some_and(|k| self.tree.is_before(&tip, &k));
-            if has_it || self.is_check(*peer) {
+            if !self.lacks_block(*peer, state, &tip) {
                 continue;
             }
             let announcement = Headers {
@@ -358,6 +359,32 @@ impl<R: HeaderRules> HeaderSync<R> {
             };
             self.out.push((*peer, Message::Headers(announcement)));
         }
+    }
+
+    /// Whether to tell the peer of this block.
+    fn lacks_block(&self, id: PeerId, peer: &Peer, block: &Hash32) -> bool {
+        let knows = |k: Hash32| self.tree.is_before(block, &k);
+        !peer.known.is_some_and(knows) && peer.pushed != Some(*block) && !self.is_check(id)
+    }
+
+    /// Which of these peers a new block can be pushed to. They get no announcement of it later.
+    pub fn push(&mut self, block: &Hash32, to: impl Iterator<Item = PeerId>) -> Vec<PeerId> {
+        if !self.serving {
+            return Vec::new();
+        }
+        let mut chosen = Vec::new();
+        for id in to {
+            let peer = self.peers.get(&id);
+            if peer.is_some_and(|peer| self.lacks_block(id, peer, block)) {
+                chosen.push(id);
+            }
+        }
+        for id in &chosen {
+            if let Some(peer) = self.peers.get_mut(id) {
+                peer.pushed = Some(*block);
+            }
+        }
+        chosen
     }
 
     /// Takes the messages that wait to be sent.
@@ -468,24 +495,44 @@ impl<R: HeaderRules> HeaderSync<R> {
         self.first_sync
     }
 
-    /// The first sync has ended: every block of the chosen chain is connected. Announces the last one,
-    /// because this node may have made it or got it since it caught up.
+    /// The first sync has ended: every block of the chosen chain is connected.
     pub fn first_sync_done(&mut self) {
         self.first_sync = false;
-        if !std::mem::replace(&mut self.serving, true) {
-            let tip = self.tree.active();
-            if let Some(header) = self
-                .tree
-                .header(&tip)
-                .filter(|_| tip != self.tree.genesis().id)
-            {
-                self.announced = header.prev_hash;
-                self.announce();
-            }
-        }
+        self.start_serving();
         // A node that starts with a recent chain asks all its outbound peers at once.
         if self.phase == Phase::First && self.syncs.is_empty() {
             self.phase = Phase::Done;
+        }
+    }
+
+    /// From now on this node answers and announces. Announces its last block, because it may have
+    /// made it or got it since it caught up.
+    fn start_serving(&mut self) {
+        if std::mem::replace(&mut self.serving, true) {
+            return;
+        }
+        let tip = self.tree.active();
+        let header = self.tree.header(&tip);
+        if let Some(header) = header.filter(|_| tip != self.tree.genesis().id) {
+            self.announced = header.prev_hash;
+            self.announce();
+        }
+    }
+
+    /// Announces the last block to one outbound peer. To that peer this node is an inbound one, so
+    /// it does not ask what this node has.
+    fn show_tip(&mut self, id: PeerId) {
+        let tip = self.tree.active();
+        let is_temporary = self.peers.get(&id).is_none_or(|peer| peer.temporary);
+        if !self.serving || is_temporary || tip == self.tree.genesis().id {
+            return;
+        }
+        if let Some(header) = self.tree.header(&tip) {
+            let announcement = Headers {
+                request_id: 0,
+                headers: vec![header],
+            };
+            self.out.push((id, Message::Headers(announcement)));
         }
     }
 
@@ -508,10 +555,12 @@ impl<R: HeaderRules> HeaderSync<R> {
             next: outbound.then_some(Purpose::Probe),
             turn: 0,
             known: None,
+            pushed: None,
         };
         self.peers.insert(id, peer);
         if outbound {
             self.alone_since = None;
+            self.show_tip(id);
         }
         self.go_on(now)
     }
@@ -573,7 +622,7 @@ impl<R: HeaderRules> HeaderSync<R> {
         }
         if self.is_alone(now) {
             // Otherwise the first nodes of a network would wait for each other.
-            self.serving = true;
+            self.start_serving();
         }
         let bytes = self
             .height_bound(now)

@@ -121,6 +121,7 @@ impl Handler for TestHandler {
     fn closed(&self, peer: PeerId, why: &Closed) {
         let why = match why {
             Closed::Io(_) => "Io".into(),
+            Closed::Unreachable(_) => "Unreachable".into(),
             other => format!("{other:?}"),
         };
         self.tell(Told::Closed(peer, why));
@@ -424,7 +425,7 @@ fn an_attempt_that_fails() {
     let address = unused.local_addr().unwrap();
     drop(unused);
     let id = a.network.connect(address, Outbound::Full).unwrap();
-    assert_eq!(a.next(), Told::Closed(id, "Io".into()));
+    assert_eq!(a.next(), Told::Closed(id, "Unreachable".into()));
     a.left(0);
 }
 
