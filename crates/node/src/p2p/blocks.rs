@@ -32,6 +32,9 @@ pub const WINDOW: usize = 1_024;
 pub const MAX_ASKED: usize = 160;
 /// Peers asked at once while the node is behind.
 pub const MAX_AT_ONCE: usize = 10;
+/// How many places must be free before a peer gets another request during the first sync. Each
+/// request costs one of the peer's frames (C7), which limits how fast small blocks arrive.
+pub const BATCH: usize = MAX_BLOCKS_ASKED / 2;
 /// A node that has caught up counts as behind again once it lacks more blocks than this.
 pub const NEAR: usize = 16;
 /// How long a peer may stay silent about a new block before the node also asks another one.
@@ -1011,7 +1014,16 @@ impl BlockSync {
         let first = self.turn % able.len().max(1);
         able.rotate_left(first);
         let (mut asked, mut expected) = (self.asked(), self.expected_blocks());
+        // While the store works, more places in the window become free by themselves.
+        if WINDOW.saturating_sub(expected) < BATCH && ids.first().is_some_and(|id| self.is_here(id))
+        {
+            return;
+        }
         for (supplier, part) in able {
+            let owes = self.peers.get(&supplier.id).map_or(0, |p| p.owes.len());
+            if owes > MAX_BLOCKS_ASKED - BATCH {
+                continue;
+            }
             while asked < MAX_ASKED && expected < WINDOW {
                 let next = first_in(&open, &part).filter(|_| self.has_room(supplier.id));
                 let Some((at, id)) = next.and_then(|at| Some((at, ids.get(at)?))) else {

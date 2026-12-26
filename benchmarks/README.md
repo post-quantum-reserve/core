@@ -1,6 +1,6 @@
 # PQR Formal Verification Benchmark (`pqr-formal-bench`)
 
-A permissively licensed (`MIT OR Apache-2.0`), machine-gradable **Lean 4 + Rust consensus & cryptographic verification benchmark** extracted directly from `post-quantum-reserve/core`.
+A permissively licensed (`MIT OR Apache-2.0`), machine-gradable **Lean 4 + Rust consensus & cryptographic verification benchmark** extracted directly from `continuon-org/core`.
 
 ## Why This Exists
 

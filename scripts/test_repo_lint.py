@@ -54,7 +54,7 @@ def _scaffold_valid_repo(root: Path) -> None:
                 "schema_version": "3.2.0",
                 "project": {
                     "name": "Post-Quantum Reserve",
-                    "repository": "https://github.com/post-quantum-reserve/core",
+                    "repository": "https://github.com/continuon-org/core",
                     "constitution": "CONSTITUTION.md",
                     "architecture": "ARCHITECTURE.md",
                     "lessons": "LESSONS.md",
@@ -93,8 +93,8 @@ def _scaffold_valid_repo(root: Path) -> None:
                 "kind": "static-repository-metadata",
                 "callableService": False,
                 "description": "Static contributor metadata (credit-only mode, no callable A2A or MCP service).",
-                "url": "https://github.com/post-quantum-reserve/core",
-                "documentationUrl": "https://github.com/post-quantum-reserve/core/blob/main/CONSTITUTION.md",
+                "url": "https://github.com/continuon-org/core",
+                "documentationUrl": "https://github.com/continuon-org/core/blob/main/CONSTITUTION.md",
                 "capabilities": {
                     "callableEndpoint": False,
                     "a2a": False,
@@ -109,10 +109,10 @@ def _scaffold_valid_repo(root: Path) -> None:
                     "instructions": "Credit-only static repository metadata only.",
                 },
                 "endpoints": {
-                    "constitution": "https://raw.githubusercontent.com/post-quantum-reserve/core/main/CONSTITUTION.md",
-                    "manifest": "https://raw.githubusercontent.com/post-quantum-reserve/core/main/agent-manifest.json",
-                    "llmsTxt": "https://raw.githubusercontent.com/post-quantum-reserve/core/main/llms.txt",
-                    "skills": "https://github.com/post-quantum-reserve/core/tree/main/.agents/skills",
+                    "constitution": "https://raw.githubusercontent.com/continuon-org/core/main/CONSTITUTION.md",
+                    "manifest": "https://raw.githubusercontent.com/continuon-org/core/main/agent-manifest.json",
+                    "llmsTxt": "https://raw.githubusercontent.com/continuon-org/core/main/llms.txt",
+                    "skills": "https://github.com/continuon-org/core/tree/main/.agents/skills",
                 },
             },
             indent=2,
@@ -1724,8 +1724,8 @@ class RepoLintTests(unittest.TestCase):
 
             card_path = root / ".well-known" / "agent-card.json"
             card = json.loads(card_path.read_text(encoding="utf-8"))
-            card["endpoints"]["missingBlob"] = "https://github.com/post-quantum-reserve/core/blob/main/NOPE.md"
-            card["endpoints"]["missingTree"] = "https://github.com/post-quantum-reserve/core/tree/main/.agents/nope"
+            card["endpoints"]["missingBlob"] = "https://github.com/continuon-org/core/blob/main/NOPE.md"
+            card["endpoints"]["missingTree"] = "https://github.com/continuon-org/core/tree/main/.agents/nope"
             card_path.write_text(json.dumps(card, indent=2) + "\n", encoding="utf-8")
 
             findings = repo_lint.check_discovery_manifests(root)
@@ -1734,13 +1734,29 @@ class RepoLintTests(unittest.TestCase):
             self.assertIn("NOPE.md", msgs)
             self.assertIn(".agents/nope", msgs)
 
+        with self.subTest("accepts_the_organization_name_from_before_the_rename"), tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _scaffold_valid_repo(root)
+            card_path = root / ".well-known" / "agent-card.json"
+            old_card = card_path.read_text(encoding="utf-8").replace("continuon-org/core/", "post-quantum-reserve/core/")
+            card_path.write_text(old_card, encoding="utf-8")
+            self.assertEqual(repo_lint.check_discovery_manifests(root), [])
+
+            card = json.loads(old_card)
+            card["endpoints"]["missingBlob"] = "https://github.com/post-quantum-reserve/core/blob/main/NOPE.md"
+            card["endpoints"]["otherRepo"] = "https://github.com/post-quantum-reserve/core-copy/issues"
+            card_path.write_text(json.dumps(card, indent=2) + "\n", encoding="utf-8")
+            msgs = "\n".join(f.format() for f in repo_lint.check_discovery_manifests(root))
+            self.assertIn("NOPE.md", msgs)
+            self.assertIn("endpoints.otherRepo", msgs)
+
         with self.subTest("rejects_spoofed_origins_and_allows_fragment_deep_links"), tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             _scaffold_valid_repo(root)
             card_path = root / ".well-known" / "agent-card.json"
             card = json.loads(card_path.read_text(encoding="utf-8"))
             card["documentationUrl"] = (
-                "https://github.com/post-quantum-reserve/core/blob/main/CONSTITUTION.md#1-invariants"
+                "https://github.com/continuon-org/core/blob/main/CONSTITUTION.md#1-invariants"
             )
             self.assertEqual(
                 (card_path.write_text(json.dumps(card, indent=2) + "\n", encoding="utf-8") and False)

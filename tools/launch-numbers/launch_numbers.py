@@ -186,9 +186,7 @@ def expand_nbits(n_bits: int) -> int:
     if not (0 <= n_bits <= 0xFFFF_FFFF):
         raise InputValidationError(f"n_bits out of u32 range: {n_bits}")
     exp = (n_bits >> 24) & 0xFF
-    mant = n_bits & 0x00FF_FFFF
-    if exp == 0 or mant == 0 or (mant & 0x0080_0000) != 0:
-        return 0
+    mant = n_bits & 0x007F_FFFF
     if exp <= 3:
         return mant >> (8 * (3 - exp))
     return mant << (8 * (exp - 3))

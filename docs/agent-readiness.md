@@ -23,7 +23,7 @@ An earlier draft listed twelve "agent-readiness" items as a roadmap of their own
 | --- | --- | --- |
 | Release reproducibility (old item 6) | #99, #71 | There is no release binary yet. Pinning the toolchain can happen under #99. |
 | RPC and endpoint commitments (old item 7) | #86 owns the node RPC schema. #96 deliverable 2 aligns with it | Any schema written before a node exists would be redesigned. Integer units and typed errors are notes for #86. |
-| One-command mining for agents | [Roadmap](./roadmap.md#testnet-work-list), item T13 | It needs the node, the GPU miner and the pool on a public testnet. It is a program the owner runs, separate from the read-only MCP adapter below. |
+| One-command mining for agents | [Roadmap](./roadmap.md#testnet-work-list), item T13 | It needs the node, the GPU miner and the pool on a public testnet. It is a program the owner runs, and the local MCP adapter below may control it. |
 | Custody guidance (old item 11) | None yet. Needs a reference wallet or signer first | Guidance about software nobody has built goes stale or misleads. #96 has no custody-guidance deliverable. |
 
 ## Research only, with no project defaults
@@ -45,7 +45,12 @@ v5.3 §4.1 already has `TxOut::BurnData { burn_amount, payload ≤ 80 B }`. A `B
 
 ## MCP and A2A
 
-The design constraints still hold for any future MCP adapter. It is read-only, holds no keys, has no broadcast, and runs outside `crates/node` and `crates/core-types`. #96 deliverable 4 scopes such an adapter, but it stays unscheduled until a node and RPC exist. A2A does not apply to the chain itself.
+Any future MCP adapter holds no keys, never asks for one, has no broadcast, and runs outside `crates/node` and `crates/core-types`. There are two versions:
+
+- **Hosted:** read-only.
+- **Local, on the owner's computer:** it can also set up, start and pause mining (item T13). The owner approves the first start and sets the limits outside the chat, and the agent cannot raise them. It cannot spend.
+
+Both are planned for the public testnet. A separate claim checker (#707) comes first: it is local, read-only and needs no node. #96 deliverable 4 scopes the read-only part. A2A does not apply to the chain itself.
 
 ---
 *Assisted-by: Claude Code (Anthropic)*

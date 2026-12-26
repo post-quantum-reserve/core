@@ -86,7 +86,7 @@ struct NetworkInfo {
     connections: usize,
     /// Whether it has looked for the best chain since the start and caught up with it.
     first_sync_done: bool,
-    /// Whether it has every block that anybody has shown it.
+    /// Whether it has caught up with what others have shown it, but for the last 16 blocks at most.
     synced: bool,
     /// The height of the best chain by its headers. The blocks may still be missing.
     best_header_height: u64,

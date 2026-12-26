@@ -18,11 +18,16 @@ import org.json.JSONObject
  * no unlock. Alarms are rescheduled from the sealed ledger after a reboot or
  * an app update, so the reminders survive both; the hold itself lives in the
  * ledger and the release check, not in these alarms.
+ *
+ * They run on the time since the phone started, as the wait does (§3.1), so
+ * setting the phone clock moves none of them. That time starts over with the
+ * phone, so an hourly alarm saves how much of it has been counted.
  */
 object Reminders {
     internal const val CHANNEL = "holds"
     const val ACTION_REMIND = "org.continuon.aegis.REMIND"
     const val ACTION_CANCEL = "org.continuon.aegis.CANCEL"
+    const val ACTION_COUNT = "org.continuon.aegis.COUNT"
     const val EXTRA_TXID = "txid"
     private const val HOUR = 3600L
     // Notifications are told apart by their tag (the full txid), never a hash.
@@ -39,23 +44,41 @@ object Reminders {
         return nm.areNotificationsEnabled() && nm.getNotificationChannel(CHANNEL)?.importance != NotificationManager.IMPORTANCE_NONE
     }
 
-    /** Schedule every reminder still ahead for every held payment. */
+    /** Schedule every reminder still ahead for every held payment, and the
+     * next save of the count. Called whenever something begins to wait. */
     fun scheduleAll(context: Context) {
         if (!Aegis.init(context)) return
-        val now = Aegis.now()
         // An error view (no handle, internal error) schedules nothing.
-        val approvals = Aegis.view().optJSONArray("approvals") ?: return
+        val view = Aegis.view()
+        val approvals = view.optJSONArray("approvals") ?: return
+        if (!view.isNull("timer")) scheduleCount(context, view.getString("timer") == "wait")
         for (i in 0 until approvals.length()) {
             val a = approvals.getJSONObject(i)
             if (a.getString("status") != "held") continue
-            val confirmed = a.getLong("confirmed_at")
-            val release = a.getLong("release_at")
-            val times = listOf(confirmed + HOUR, release - 3 * HOUR, release).filter { it > now }
-            times.forEachIndexed { n, t -> schedule(context, a.getString("txid"), n, t) }
+            if (a.isNull("left")) continue // its payment cannot be read, so it can only be cancelled
+            val left = a.getLong("left")
+            listOf(HOUR - a.getLong("waited"), left - 3 * HOUR, left).forEachIndexed { n, t ->
+                if (t > 0) schedule(context, a.getString("txid"), n, t)
+            }
         }
     }
 
-    private fun schedule(context: Context, txid: String, n: Int, at: Long) {
+    /** On the next full hour of the phone's running time, so that scheduling it
+     * again never puts it off. Only a wait of a day or so wakes the phone for it. */
+    private fun scheduleCount(context: Context, wake: Boolean) {
+        val am = context.getSystemService(AlarmManager::class.java)!!
+        val pi = PendingIntent.getBroadcast(
+            context, 0, Intent(context, HoldReceiver::class.java).setAction(ACTION_COUNT),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        am.setAndAllowWhileIdle(
+            if (wake) AlarmManager.ELAPSED_REALTIME_WAKEUP else AlarmManager.ELAPSED_REALTIME,
+            (Aegis.uptime() / HOUR + 1) * HOUR * 1000, pi,
+        )
+    }
+
+    /** Remind of [txid] in [secs] seconds. */
+    private fun schedule(context: Context, txid: String, n: Int, secs: Long) {
         val am = context.getSystemService(AlarmManager::class.java)!!
         val pi = PendingIntent.getBroadcast(
             context,
@@ -65,7 +88,7 @@ object Reminders {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         // Inexact is enough for "about an hour"; it needs no exact-alarm permission.
-        am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at * 1000, pi)
+        am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, (Aegis.uptime() + secs) * 1000, pi)
     }
 
     /** Post the reminder for a held payment now (also called at Confirm). */
@@ -81,7 +104,7 @@ object Reminders {
             val b = brief.getJSONObject(i)
             lines.append("${b.getString("name")}: ${b.getLong("sats")} sats to ${b.getString("address")}\n")
         }
-        lines.append("Releases ${Ui.time(a.getLong("release_at"))}. Scammers often push for urgent payments. If anyone is rushing you, cancel.")
+        lines.append("On hold until at least ${Ui.time(a.getLong("release_at"))}. Scammers often push for urgent payments. If anyone is rushing you, cancel.")
         val cancel = PendingIntent.getBroadcast(
             context,
             0,
@@ -121,6 +144,11 @@ class HoldReceiver : BroadcastReceiver() {
         val txid = intent.getStringExtra(Reminders.EXTRA_TXID)
         when (intent.action) {
             Reminders.ACTION_REMIND -> if (txid != null) Reminders.notify(context, txid)
+            Reminders.ACTION_COUNT -> if (Aegis.init(context)) {
+                // A failed save is tried again in an hour. It only makes a wait longer.
+                Aegis.saveTimer()
+                Reminders.scheduleAll(context)
+            }
             Reminders.ACTION_CANCEL -> if (txid != null && Aegis.init(context)) {
                 // Cancelling only makes things safer, so it needs no unlock (§5.6).
                 val r = Aegis.ledger { h, s -> Native.appCancel(h, s, txid, Aegis.now()) }

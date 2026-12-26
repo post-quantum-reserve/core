@@ -38,7 +38,7 @@ pub fn timestamp_valid(ancestors: &[u64], candidate: u64) -> bool {
     candidate >= parent && candidate > median && candidate <= MAX_CONSENSUS_TIMESTAMP
 }
 
-/// Miner template timestamp `max(local_clock, parent, mtp11 + 1)` (spec §3.2 rule 2).
+/// Miner template timestamp `max(local_clock, parent, mtp11 + 1)` (spec §3.4 item 4).
 ///
 /// Returns `None` when `ancestors` is empty or when the resulting timestamp would be above
 /// [`MAX_CONSENSUS_TIMESTAMP`] (including when `mtp11 + 1` would overflow `u64`).
@@ -250,7 +250,7 @@ mod tests {
         assert_eq!(template_timestamp(&[], 0), None);
         assert_eq!(template_timestamp(&[], 500), None);
 
-        // Spec §3.2 rule 2: max(local_clock, parent, mtp11 + 1), capped at 2^40.
+        // Spec §3.4 item 4: max(local_clock, parent, mtp11 + 1), capped at 2^40.
         // Hand-worked cases covering each of the three inputs being strictly the largest,
         // ancestor lengths 1, 2, 10, 11, 12, and ceiling 2^40 vs 2^40 + 1.
         let valid_cases: &[(&[u64], u64, u64)] = &[

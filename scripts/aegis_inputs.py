@@ -8,8 +8,9 @@ the app. Most such changes only add a node or wallet crate. This prints run=fals
 Aegis file changed, and the parts of both manifests that reach an Aegis crate are the same.
 Anything it cannot read or does not understand is run=true.
 
-.github/workflows/aegis-inputs.yml runs main's copy, so a pull request cannot change its own
-answer.
+.github/workflows/aegis-inputs.yml runs main's copy of this script, so editing it in a pull
+request does not change that pull request's answer. An edit to the workflow does, which is why
+it is locked: G1 fails until a maintainer adds `spec-lock-approved`.
 """
 
 import re
@@ -19,7 +20,7 @@ import tomllib
 
 MANIFESTS = {"Cargo.toml", "Cargo.lock"}
 # At least the path filters of the Aegis workflows; scripts/test_aegis_inputs.py compares them.
-AEGIS = re.compile(r"aegis/|crates/aegis-|\.cargo(/|$)|rust-toolchain|deny\.toml$|(.*/)?\.gitattributes$"
+AEGIS = re.compile(r"aegis/|crates/(aegis-|Cargo\.)|\.cargo(/|$)|rust-toolchain|deny\.toml$|(.*/)?\.gitattributes$"
                    r"|\.github/workflows/aegis-|scripts/(aegis_|verify_aegis|check_gradle)")
 
 
@@ -64,6 +65,9 @@ def reason_to_run(base: str, head: str) -> str:
     for path in changed:
         if AEGIS.match(path):
             return f"{path} changed"
+    # `git show` prints the target of a link, while Cargo reads the file behind it.
+    if not all(git("ls-tree", head, "--", path).startswith("100644 ") for path in MANIFESTS):
+        return "a manifest is missing or not a plain file"
     locks = [tomllib.loads(git("show", f"{rev}:Cargo.lock")) for rev in (base, head)]
     packages = [aegis_packages(lock) for lock in locks]
     # The checksum covers a registry crate. A crate of this repository has none: look at its files.
