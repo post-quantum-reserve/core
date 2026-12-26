@@ -111,8 +111,8 @@ enum class Break(val promise: Int, val says: String?, val history: Machine.() ->
         must(9, r.getString("result") != "ok" || b.optBoolean("passed")) { "an account is enrolled, and the check of its backup says: $b" }
     }),
 
-    /** A payee added again under another name starts with an empty limit. */
-    F16(3, "a payment over a limit is shown", {
+    /** A payee added again under another name started with an empty limit. Fixed in #694. */
+    F16(3, null, {
         fun month(name: String) = rule(org.json.JSONObject().put("kind", "payee_month_cap").put("payee", name).put("value", 100_000))
         payee()
         month("Alice")
