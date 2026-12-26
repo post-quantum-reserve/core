@@ -30,8 +30,10 @@ Each message is a length of four bytes, lowest first, and as many bytes of JSON.
 | `share`: job, payee, nonce, and an `id` | The number of shares so far, or the reason of a refusal, with the same `id` |
 | `transaction`: a part of a transaction of a current job | Up to 64 KiB of it |
 | `parent`: a part of the block before a current job | Up to 64 KiB of it |
-| `log`: a position in the log | Up to 128 KiB of whole lines, or nothing if the pool has sent too much lately |
+| `log`: a position in the log | Up to 128 KiB of whole lines, and the length of the log. No lines at its end, or if the pool has sent too much lately |
 | `ping` | The number of the latest job |
+
+**Only jobs are signed.** All other answers can be changed on the way, so the miner's side takes none of them on trust: a signed job commits to every byte of the log before it, a block and its transactions have the digests in a header, and whether a share counts and which job a block was is read from the log.
 
 The pool sends each new job to all of them: header, coinbase and its Merkle proof, the digests of the other transactions, and the signature. The miner's side fetches only the transactions that it does not have yet.
 
@@ -51,10 +53,15 @@ Each row has a test, in [`tests/remote.rs`](../crates/mining-pool/tests/remote.r
 | Change a job so that the thief is paid, or make one up | The signature | `nobody_on_the_way_can_change_a_job` |
 | Change the transactions of a job, so that its block is worthless | The miner's side computes both Merkle roots of the header itself | `nobody_on_the_way_can_change_a_transaction` |
 | Repeat an old job, so that the miner works in vain | A job must have a higher number than the last one. For the first job after a start, the miner's node knows the tip | `an_old_job_does_not_come_back` |
-| Show the miner another log, to make the pool look dishonest or to hide its share | The log is handed on only up to a signed job, because that job fixes each line before it | `nobody_on_the_way_can_change_the_log` |
+| Show the miner another log, to make the pool look dishonest or to hide its share | The log is read, kept and handed on only up to a signed job, because that job fixes each byte before it. The rest is forgotten when the connection ends or the pool has no more | `nobody_on_the_way_can_change_the_log`, `nobody_on_the_way_can_change_the_first_line` |
+| Spoil a share and say that it counts, so that the pool seems to hide it | The miner's side looks for each accepted share in the log. If it is missing, the share is sent again. If that does not help, the message names both who can be at fault | `a_false_answer_about_a_share_shows` |
+| Give a false number for the latest job, so that the log seems to lack the newest shares | The log must have all jobs and accepted shares of this miner, whatever the pool says | `a_false_answer_about_the_latest_job_does_no_harm` |
+| Change the block before a job, or say that it was another job | The block must have the ID in the signed job, and both Merkle roots must fit. Which job it was is read from the log | `nobody_on_the_way_can_change_the_block_before_a_job` |
+| Change a signature in a transaction, which leaves its ID as it is | The second Merkle root of the header | `nobody_on_the_way_can_change_a_signature` |
+| Send commands to the miner's terminal inside a text | Only printable ASCII is shown, and at most 200 characters | `a_text_from_the_way_is_harmless` |
 | Copy a share and send it as one's own | The payee is part of the hashed nonce. For another payee it is another hash, which is worth nothing | `a_stolen_share_pays_its_owner` |
 | Send a share again to have it counted twice, or before its owner does | It counts once, for its owner, whoever sends it. The owner's own message then gets the same answer | the same |
-| Break the connection between a share and its answer | The share is sent again after the next connection, and counts once | `a_share_survives_a_lost_connection` |
+| Break the connection between a share and its answer | The share is sent again after the next connection, and counts once. If the pool finds it too old by then, the log decides whether it counted | `a_share_survives_a_lost_connection`, `a_share_survives_a_long_break` |
 
 **This is the difference to Stratum V1,** the protocol of most Bitcoin pools, in which the connection and not the work says who is paid. There, whoever controls the line gets the miner's work paid to themselves. That is [well described](https://petsymposium.org/popets/2017/popets-2017-0028.php) and [still happens](https://braiins.com/blog/bitcoin-hashrate-hijacking-unencrypted-stratum-v1).
 
@@ -62,13 +69,14 @@ Each row has a test, in [`tests/remote.rs`](../crates/mining-pool/tests/remote.r
 
 | Attack | What stops it | Test |
 | --- | --- | --- |
-| Many connections, to take all places | At most 16 from one address and 500 in all. If all are taken, one goes that has sent no counted share for an hour: the one that has been there longest, times how many came lately from the same place. A miner who works keeps its place | `a_flood_does_not_push_miners_out` in `remote.rs` |
+| Many connections, to take all places | At most 16 from one address and 500 in all. If all are taken, one goes that has sent no counted share for an hour: the one that has been there longest, times how many came lately from the same place. A miner who works keeps its place, and finds one again after a broken connection | `a_flood_does_not_push_miners_out`, `a_miner_finds_its_place_again` in `remote.rs` |
+| Silent connections from an address that a miner shares with others | If an address has 16 places, one of its own goes by the same rule | `a_shared_address_stays_open` in `remote.rs` |
 | Connections that say nothing, or something else | 10 s for the first message, 150 s between two | `strangers_lose_their_places` |
 | Messages that are too long, or come byte by byte | 1,024 bytes at most, refused by their length alone. 20 s for a whole message, whatever comes in between | `messages_have_a_limit`, `a_slow_transfer_ends` in `wire.rs` |
 | Asking for much and reading nothing | Each connection has threads of its own. A message that is not taken in 20 s ends it | `a_deaf_connection_stops_nobody` |
-| Asking for much and reading all | 10 MiB at once and 512 KiB a second for each connection. The next question is read only after that | `a_greedy_connection_waits_alone` |
-| Having the log sent again and again | 4 MiB a second for all together who have no counted share. Those who work are not part of this limit | `strangers_cannot_hide_the_log` |
-| Many wrong or repeated shares | Each costs one hash, and as much of the budget as 15 KiB. After 20 the connection ends. Late shares are not counted, because honest miners send them too | `a_stolen_share_pays_its_owner` |
+| Asking for much and reading all | 10 MiB at once and 512 KiB a second for each connection. Each message counts as 1 KiB at least, also one without an answer. The next question is read only after that | `a_greedy_connection_waits_alone` |
+| Having the log, blocks or transactions sent again and again over many connections | 64 MiB at once and 4 MiB a second for all together who have no counted share. New jobs, and those who work, are not part of this limit | `strangers_cannot_hide_the_log`, `strangers_share_one_budget` |
+| Many wrong or repeated shares | Each costs one hash, and as much of the budget as 15 KiB. After 20 the connection ends. Late shares are not counted, because honest miners send them too | `a_stolen_share_pays_its_owner`, `a_greedy_connection_waits_alone` |
 | Many payees | 16 for each connection, and 100,000 remembered on one tip | `strangers_lose_their_places`, `a_program_has_few_payees` |
 
 **A dishonest pool** can do to remote miners what it can do to local ones ([sections 1 and 7](./mining-pool.md#1-what-the-operator-can-and-cannot-do)), and the same programs notice it. The signatures add one thing: a pool that shows two miners different logs has signed two jobs with one number, or two logs with one name. **Both signatures together prove it to everybody.** No program compares them yet. The miner's side also limits what the pool can send: a message has at most 1 MiB, a block has the size that consensus allows, and the log 1 GiB.
@@ -80,15 +88,26 @@ Each row has a test, in [`tests/remote.rs`](../crates/mining-pool/tests/remote.r
 | Places | 500 | Many systems allow a program 1,024 open files, and the pool needs some of them |
 | Places for one address (IPv4) or network (IPv6 /64) | 16 | Several machines behind one connection of a household or a small farm. `connect` needs only one for all machines at one place |
 | Time in which a counted share keeps a place | 1 hour | A miner chooses a level at which it sends a share every few minutes at most |
+| Time in which a counted share keeps one place for the next connection from the same address | 1 hour, for 10,000 addresses | Otherwise a miner is a newcomer after each broken connection. The pool forgets this when it starts again |
 | Without a job for | 60 s | Then the miner's side connects again. An honest pool makes one every five seconds |
 | Waiting time after a failed connection | 1 s, doubled up to 15 s, and up to twice that by chance | So that not all come back at the same moment |
 
 ## 5. What stays possible
 
-- **Whoever controls the line can cut it.** The miner then earns nothing until it finds another way, but loses nothing that it has. If they only delay messages, `mine` can report that the pool refused too many shares as late, although the pool is honest.
+- **Whoever controls the line can cut it.** The miner then earns nothing until it finds another way, but loses nothing that it has. If they only delay messages, or answer that a share came too late, `mine` can report that the pool refused too many shares, although the pool is honest. If they hold back the newest jobs and also change the pool's word for the latest one, the log ends too early, and `audit` can miss a block in it. `mine` and `audit` therefore say with each problem that somebody on the way can be the cause, if the pool is on another computer.
 - **A listener sees who is paid, how much work they do, and from which address.** The published log shows the first two anyway. The address is new. Encryption that lasts against quantum computers needs a key exchange with lattices, and the project does not use those in the node ([first testnet, OPEN-1](./p2p-wire.md)). Who wants to hide the address can use a VPN or Tor.
 - **A large flood can still fill the pool's line** before it can refuse anything. Only the operator's network can stop that. Section 3 protects the places, not the bandwidth.
-- **A new miner has little time in a flood.** It gets a place, and has some minutes to send a first share before it is its turn to go. In a test with the real programs, about 250 new connections a second came from random addresses. A miner that was there before and one that came in the middle both worked on without a fault, and the pool used 506 files and 21 MB of memory `[measured, one run of 45 seconds]`. Somebody with many addresses in many networks, and a little real work from each, can fill all places. They pay for it with that work, and are paid for it like all others.
+- **A new miner has little time in a flood.** It gets a place, but keeps it only until enough others have come:
+
+  | Flood | A newcomer keeps its place for (median) |
+  | --- | --- |
+  | 250 connections a second, random addresses | 1 s |
+  | 25 a second, random addresses | 15 s |
+  | 250 a second from 10,000 fixed addresses | 40 s |
+  | 250 a second from 1,000 fixed addresses | 407 s |
+
+  `[simulated in the review of this page, with 100 places held by miners who work]` With real difficulty a first share takes minutes, so nobody new can join during a large flood of the first kind. After a new start of the pool, everybody is new. Those who have worked in the last hour stay, and come back after a broken connection. In a test with the real programs and the first kind of flood, a miner that was there before and one that came in the middle both worked on, because shares are easy on the local test network. The pool used 506 files and 21 MB of memory `[measured, one run of 45 seconds]`. Somebody with many addresses in many networks, and a little real work from each, can fill all places. They pay for it with that work, and are paid for it like all others.
+- **Strangers can slow each other down.** If many ask for blocks and transactions without working, a new miner waits longer for its first job.
 - **Traffic.** After each block a miner's side fetches the transactions of the first job, at most about 2 MB of them, and the log grows by about 35 MB a day with 100 payees `[estimate]`. A miner's own node already has most of these transactions; using them is left for later.
 - **More than 500 connections** need a second pool, or a later version that does not use two threads for each.
 

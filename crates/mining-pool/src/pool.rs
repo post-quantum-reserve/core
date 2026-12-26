@@ -16,6 +16,7 @@ use node_rpc::jsonrpc::{result, Params, RpcError, Service};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use serde_json::value::RawValue;
+use std::collections::btree_map::Entry as Slot;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::net::SocketAddr;
@@ -111,6 +112,9 @@ struct State {
     latest: Option<(usize, Vec<u8>)>,
     /// Who asked for work on this tip, by the start of their nonces.
     asked: BTreeMap<[u8; 16], Hash32>,
+    /// The same for connections from other computers, which say it only once, and how many of them there
+    /// are for each payee.
+    near: BTreeMap<[u8; 16], (Hash32, usize)>,
     /// Shares that were found in the chain as blocks. Their miners can still send them.
     adopted: BTreeSet<(u32, Hash32)>,
     /// Who asked for work first, also before a new start. Paid while there are no shares.
@@ -376,6 +380,7 @@ impl Pool {
                 own: None,
                 latest: None,
                 asked: BTreeMap::new(),
+                near: BTreeMap::new(),
                 adopted: BTreeSet::new(),
                 first,
                 broken: false,
@@ -558,7 +563,8 @@ impl Pool {
             if let Some(job) = state.ledger.job_of(&context).filter(|_| !known) {
                 let nonce = block.header.nonce;
                 let tail: Tail = std::array::from_fn(|i| nonce[16 + i]);
-                let payee = state.asked.get(&nonce[..16]).copied().or_else(|| {
+                let near = state.near.get(&nonce[..16]).map(|(payee, _)| payee);
+                let payee = state.asked.get(&nonce[..16]).or(near).copied().or_else(|| {
                     // After a new start, nobody has asked yet.
                     let mut miners = state.ledger.miners().iter();
                     miners.find(|payee| miner_id(payee) == nonce[..16]).copied()
@@ -735,17 +741,31 @@ impl Pool {
         Ok(self.state()?.live.last_key_value().map(|(job, _)| *job))
     }
 
-    /// Somebody on another computer will work for this payee. Only the first one costs more than a
-    /// look into memory.
+    /// Somebody on another computer will work for this payee until [`Pool::leave`]. Only the first one
+    /// costs more than a look into memory.
     pub(crate) fn expect(&self, payee: &Hash32) -> Result<(), PoolError> {
         let start = {
             let mut state = self.state()?;
             state.first.get_or_insert(*payee);
-            state.remember(payee);
+            let near = state.near.entry(miner_id(payee));
+            near.or_insert((*payee, 0)).1 += 1;
             state.live.is_empty()
         };
         if start {
             self.refresh()?;
+        }
+        Ok(())
+    }
+
+    /// The connection has ended. Its last block may still come, so the payee is known until the next tip.
+    pub(crate) fn leave(&self, payee: &Hash32) -> Result<(), PoolError> {
+        let mut state = self.state()?;
+        if let Slot::Occupied(mut near) = state.near.entry(miner_id(payee)) {
+            near.get_mut().1 -= 1;
+            if near.get().1 == 0 {
+                near.remove();
+                state.remember(payee);
+            }
         }
         Ok(())
     }

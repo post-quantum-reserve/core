@@ -70,11 +70,14 @@ pub enum Answer {
         job: u32,
         from: u32,
         part: Option<Part>,
-        /// The pool's job that this block was.
-        was: Option<u32>,
     },
-    /// Whole lines. Empty at the end, or if the pool has too much to send now.
-    Log { from: u64, text: String },
+    /// Whole lines, and the length of the whole log. Without any line, the log ends there, or the pool
+    /// has too much to send now.
+    Log {
+        from: u64,
+        text: String,
+        length: u64,
+    },
     /// The latest job, which may not be signed yet.
     Pong { id: u64, latest: Option<u32> },
 }

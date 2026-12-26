@@ -70,18 +70,19 @@ fn main() -> ExitCode {
         }
         ["connect", dir, pool] => connect(dir, pool, POOL_PORT),
         ["connect", dir, pool, port] => number(port).and_then(|p| connect(dir, pool, p)),
-        ["mine", to, count] => number(count).and_then(|n| mine(to, n, POOL_PORT, NODE_PORT)),
+        ["mine", to, count] => {
+            number(count).and_then(|n| fair(POOL_PORT, mine(to, n, POOL_PORT, NODE_PORT)))
+        }
         ["mine", to, count, port] => {
-            number(count).and_then(|n| mine(to, n, number(port)?, NODE_PORT))
+            number(count).and_then(|n| fair(number(port)?, mine(to, n, number(port)?, NODE_PORT)))
         }
-        ["mine", to, count, port, node] => {
-            number(count).and_then(|n| mine(to, n, number(port)?, number(node)?))
-        }
+        ["mine", to, count, port, node] => number(count)
+            .and_then(|n| fair(number(port)?, mine(to, n, number(port)?, number(node)?))),
         ["account", of] => account(of, POOL_PORT),
         ["account", of, port] => number(port).and_then(|p| account(of, p)),
-        ["audit"] => check(POOL_PORT, NODE_PORT),
-        ["audit", port] => number(port).and_then(|p| check(p, NODE_PORT)),
-        ["audit", port, node] => number(port).and_then(|p| check(p, number(node)?)),
+        ["audit"] => fair(POOL_PORT, check(POOL_PORT, NODE_PORT)),
+        ["audit", port] => number(port).and_then(|p| fair(p, check(p, NODE_PORT))),
+        ["audit", port, node] => number(port).and_then(|p| fair(p, check(p, number(node)?))),
         _ => Err(USAGE.into()),
     };
     match done {
@@ -181,6 +182,24 @@ fn digest_of(address: &str, port: u16) -> Result<[u8; 32]> {
 #[derive(Deserialize)]
 struct ChainInfo {
     tip: Hex<[u8; 32]>,
+}
+
+/// Nobody can change a pool's jobs or its log on the way, but they can change its other answers, and hold
+/// back all of them. So a problem with a pool on another computer needs a second look.
+fn fair(port: u16, done: Result<()>) -> Result<()> {
+    let problem = match done {
+        Ok(()) => return Ok(()),
+        Err(problem) => problem,
+    };
+    let far: std::result::Result<bool, _> = call(local(port), "isremote", json!({}));
+    if far.is_ok_and(|far| far) {
+        return Err(format!(
+            "{problem}\nThe pool is on another computer. Somebody on the way can cause this too, by \
+             holding back what it sends. Try again on another connection before you blame the pool."
+        )
+        .into());
+    }
+    Err(problem)
 }
 
 fn mine(to: &str, count: u16, port: u16, node: u16) -> Result<()> {

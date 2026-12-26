@@ -151,7 +151,13 @@ pub struct Ledger {
 /// or zeros. A line is hashed as the pool writes it, without the end of the line.
 pub(crate) fn next_head(last: &Hash32, entry: &Entry) -> Result<Hash32, Fault> {
     let line = serde_json::to_vec(entry).map_err(|_| Fault::Unwritable)?;
-    Ok(sha3(TAG_LOG, &[&last[..], &line].concat()))
+    Ok(line_head(last, &line))
+}
+
+/// The same for the bytes of a line, without its end. An entry can be spelled in many ways, for example
+/// with more spaces, and only the pool's own spelling has the digest that its jobs commit to.
+pub(crate) fn line_head(last: &Hash32, line: &[u8]) -> Hash32 {
+    sha3(TAG_LOG, &[&last[..], line].concat())
 }
 
 impl Ledger {

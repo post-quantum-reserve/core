@@ -2,7 +2,7 @@
 //! digest of that line names the log. A miner who knows the name can check every job, whoever passes it
 //! on. `docs/mining-pool-remote.md` says why.
 
-use crate::ledger::{next_head, Entry, HeaderRest};
+use crate::ledger::{line_head, Entry, HeaderRest};
 use crate::share::TAG_JOB;
 use core_types::codec::{SchemeId, SIGNATURE_BYTES};
 use core_types::Hash32;
@@ -78,15 +78,17 @@ pub struct Identity {
 impl Identity {
     /// Reads the first line of a log, without its end. `None` if it has no key or another name.
     pub fn read(first_line: &str, log: &Hash32) -> Option<Identity> {
+        if line_head(&[0; 32], first_line.as_bytes()) != *log {
+            return None;
+        }
         let entry: Entry = crate::journal::parse(first_line).ok()?;
         let Entry::Pool { key: Some(key), .. } = &entry else {
             return None;
         };
-        let identity = Identity {
+        Some(Identity {
             log: *log,
             key: key.0,
-        };
-        (next_head(&[0; 32], &entry).ok()? == *log).then_some(identity)
+        })
     }
 
     pub fn signed(&self, job: u32, header: &HeaderRest, signature: &[u8]) -> bool {

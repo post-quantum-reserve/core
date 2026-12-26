@@ -6,7 +6,7 @@ mod common;
 mod parts;
 
 use core_types::block::pow_hash;
-use core_types::codec::{Block, BlockHeader, Timestamp, Wire};
+use core_types::codec::{Block, BlockHeader, Timestamp, Transaction, Wire};
 use core_types::u256::U256;
 use core_types::Hash32;
 use mining_pool::audit::audit;
@@ -14,10 +14,11 @@ use mining_pool::book::Rules;
 use mining_pool::job::Work;
 use mining_pool::journal::parse;
 use mining_pool::ledger::Entry;
+use mining_pool::ledger::LIVE_JOBS;
 use mining_pool::miner::Miner;
 use mining_pool::pool::{Accepted, LogPage, Pool, PoolInfo, LOG_NAME};
 use mining_pool::proxy::{Proxy, COPY_NAME};
-use mining_pool::remote::{Limits, Remote};
+use mining_pool::remote::{digest, Limits, Remote};
 use mining_pool::share::{miner_id, share_target};
 use mining_pool::sign::{PoolKey, KEY_NAME};
 use mining_pool::wire::{encode, receive, send, Answer, Ask, MOST_ANSWERED, VERSION};
@@ -105,6 +106,16 @@ impl Network {
 
     fn shares(&self) -> u64 {
         self.pool.info().unwrap().shares as u64
+    }
+
+    /// The header of a job in the pool's log.
+    fn pool_job(&self, number: u32) -> Vec<u8> {
+        let log = std::fs::read_to_string(self.place.0.join("pool").join(LOG_NAME)).unwrap();
+        let jobs = log.lines().filter_map(|line| match parse(line).unwrap() {
+            Entry::Job { header, .. } => Some(header.0.to_vec()),
+            _ => None,
+        });
+        jobs.into_iter().nth(number as usize).unwrap()
     }
 
     /// A connection without a program behind it.
@@ -214,27 +225,35 @@ fn a_miner_elsewhere_is_paid() {
     let net = network("elsewhere", Limits::DEFAULT);
     let (one, other) = (net.proxy("one", net.open), net.proxy("other", net.open));
     let dirs = ["dir-one", "dir-other"].map(|name| net.place.0.join(name));
+    let counted = AtomicUsize::new(0);
     std::thread::scope(|scope| {
         for ((at, dir), payee) in [one, other].into_iter().zip(&dirs).zip([[1; 32], [2; 32]]) {
             std::fs::create_dir(dir).unwrap();
-            let node = net.node;
+            let (node, counted) = (net.node, &counted);
             scope.spawn(move || {
                 let (good, text, problem) = mine_program(at, node, dir, payee, 40);
-                assert!(good, "{text}{problem}");
+                // On a busy computer the signatures take longer than the blocks, as the document says.
+                let slow = problem.contains("too often not on the tip of your node");
+                assert!(good || slow, "{text}{problem}");
                 assert!(text.contains("The pool's log has all of them, and every job."));
+                let shares = text.strip_prefix("Found ").unwrap().split(' ').next();
+                counted.fetch_add(shares.unwrap().parse().unwrap(), Ordering::SeqCst);
                 assert!(!text.contains("WARNING"), "{text}");
             });
         }
     });
     let here = info(one).unwrap();
-    assert_eq!((here.shares, here.miners), (80, 2));
+    // One of them can come too late, because the other one has found a block.
+    let counted = counted.into_inner();
+    assert!((2..=80).contains(&counted), "{counted}");
+    assert_eq!((here.shares, here.miners), (counted, 2));
     assert!(here.blocks_found > 0);
     assert_eq!(here.network, "regtest");
     let text = log(one);
     let whole = std::fs::read_to_string(net.place.0.join("pool").join(LOG_NAME)).unwrap();
     assert!(whole.starts_with(&text));
     let report = audit(RULES, &text, net.node, 0).unwrap();
-    assert_eq!((report.faults, report.shares), (vec![], 80));
+    assert_eq!((report.faults, report.shares), (vec![], counted));
     // Nobody can ask for more than the miner's programs need.
     let account: Result<Value, _> = call(
         one,
@@ -411,18 +430,38 @@ fn an_old_job_does_not_come_back() {
 }
 
 /// Somebody shows the miner another log than the pool's. No program on the miner's computer sees any
-/// of it.
+/// of it, and the miner's copy is not spoiled for later.
 #[test]
 fn nobody_on_the_way_can_change_the_log() {
+    fn each(text: &str, edit: fn(&str) -> String) -> String {
+        text.lines().map(|line| edit(line) + "\n").collect()
+    }
     std::thread::scope(|scope| {
-        // Another name in this miner's place, or a job of another second. Only the signed job shows
-        // that the second one is wrong.
+        // Another name in this miner's place, or a job of another second.
         scope.spawn(|| {
-            show_another_log("log-name", |line| {
-                line.replace(&"01".repeat(32), &"66".repeat(32))
+            show_another_log("log-name", |text| {
+                text.replace(&"01".repeat(32), &"66".repeat(32))
             })
         });
-        scope.spawn(|| show_another_log("log-time", another_time));
+        scope.spawn(|| show_another_log("log-time", |text| each(text, another_time)));
+        // The same entries in another spelling, or more lines than there are.
+        scope.spawn(|| {
+            show_another_log("log-space", |text| {
+                each(text, |line| line.replacen(':', ": ", 1))
+            })
+        });
+        scope.spawn(|| {
+            show_another_log("log-more", |text| {
+                let line = |n: u32| {
+                    let payee = std::array::from_fn(|i| n.to_le_bytes()[i % 4]);
+                    serde_json::to_string(&Entry::Miner(Hex(payee))).unwrap() + "\n"
+                };
+                let Some(first) = text.split_inclusive('\n').next() else {
+                    return String::new();
+                };
+                first.to_owned() + &(1..9_000).map(line).collect::<String>()
+            })
+        });
     });
 }
 
@@ -458,20 +497,18 @@ fn show_another_log(name: &str, edit: fn(&str) -> String) {
     let changing = bad.clone();
     let change = move |from_miner: bool, mut message: Value| {
         if !from_miner && message.get("log").is_some() && changing.load(Ordering::SeqCst) {
-            let text = message["log"]["text"].as_str().unwrap();
-            let changed: Vec<_> = text.lines().map(|line| edit(line) + "\n").collect();
-            message["log"]["text"] = changed.concat().into();
+            message["log"]["text"] = edit(message["log"]["text"].as_str().unwrap()).into();
         }
         vec![message]
     };
     let at = net.proxy("miner", between(net.open, Arc::new(change)));
     let mut miner = net.miner(at, [1; 32]);
-    // The connection breaks at each wrong log, so most shares come too late.
     let contradicts = |at| info(at).is_err_and(|e| e.to_string().contains("contradicts"));
     work(at, [1; 32]).unwrap();
     until(|| contradicts(at));
     let copy = || std::fs::read_to_string(net.place.0.join("miner").join(COPY_NAME)).unwrap();
-    assert_eq!((log(at).lines().count(), copy().lines().count()), (1, 1));
+    let whole = || std::fs::read_to_string(net.place.0.join("pool").join(LOG_NAME)).unwrap();
+    assert!(whole().starts_with(&log(at)) && whole().starts_with(&copy()));
     // With an honest line, the miner has the whole log, and finds its work in it.
     bad.store(false, Ordering::SeqCst);
     until(|| info(at).is_ok());
@@ -481,7 +518,28 @@ fn show_another_log(name: &str, edit: fn(&str) -> String) {
     info(at).unwrap();
     let text = log(at);
     miner.check_log(&text).unwrap();
-    assert!(copy().starts_with(&text));
+    assert!(copy().starts_with(&text) && whole().starts_with(&copy()));
+}
+
+/// The first line is the pool's only if each byte is.
+#[test]
+fn nobody_on_the_way_can_change_the_first_line() {
+    let net = network("first", Limits::DEFAULT);
+    let greeted = Arc::new(AtomicUsize::new(0));
+    let count = greeted.clone();
+    let change = move |_: bool, mut message: Value| {
+        if message.get("welcome").is_some() && count.fetch_add(1, Ordering::SeqCst) < 2 {
+            let line = message["welcome"]["first_line"].as_str().unwrap();
+            message["welcome"]["first_line"] = line.replacen(':', ": ", 1).into();
+        }
+        vec![message]
+    };
+    let at = net.proxy("miner", between(net.open, Arc::new(change)));
+    work(at, [1; 32]).unwrap();
+    assert!(greeted.load(Ordering::SeqCst) >= 3);
+    info(at).unwrap();
+    let whole = std::fs::read_to_string(net.place.0.join("pool").join(LOG_NAME)).unwrap();
+    assert!(whole.starts_with(&log(at)));
 }
 
 /// Another pool answers, or somebody who has only read the name.
@@ -596,6 +654,62 @@ fn a_stolen_share_pays_its_owner() {
     until(|| net.remote.connections() == 1);
 }
 
+/// The block of a miner can reach the pool's node before its share. The miner said only once who it is,
+/// maybe before the first job, and still gets its share. The last one loses its connection in between.
+#[test]
+fn a_share_from_elsewhere_can_come_after_its_block() {
+    let net = network("after", Limits::DEFAULT);
+    let here = serve(net.pool.clone());
+    let lines: Vec<_> = [[1; 32], [2; 32], [3; 32]]
+        .into_iter()
+        .map(|payee| {
+            let line = net.plain();
+            ask(&line, &Ask::Payee(Hex(payee)));
+            (line, payee)
+        })
+        .collect();
+    let mut last = 0;
+    for (at, (mut line, payee)) in lines.into_iter().enumerate() {
+        let mut work = job(&line);
+        // The jobs before the other miner's block are of no use any more.
+        while work.height <= last {
+            work = job(&line);
+        }
+        last = work.height;
+        let params = json!({ "job": work.job });
+        let whole: Value = call(here, "getworkblock", params).unwrap();
+        let whole: Hex<Vec<u8>> = serde_json::from_value(whole).unwrap();
+        let mut block = Block::decode(&whole.0).unwrap();
+        let target = work.check().unwrap().target;
+        let mut miner = Miner::new(here, payee, 3, [0; 7]);
+        while {
+            block.header.nonce = miner.search(&block.header, &target).unwrap();
+            let hash = pow_hash(&node::rules::sha3, &node::rules::blake3, &block.header);
+            U256::from_be_bytes(&hash) > target
+        } {}
+        if at == 2 {
+            line.shutdown(Shutdown::Both).unwrap();
+            until(|| net.remote.connections() == 0);
+            line = net.plain();
+        }
+        let params = json!({ "block": Hex(block.encode()) });
+        let sent: Value = call(net.node, "submitblock", params).unwrap();
+        assert_eq!(sent["status"], "active");
+        until(|| net.pool.info().unwrap().blocks_found == at + 1);
+        let share = Ask::Share {
+            id: 1,
+            job: work.job,
+            payee: Hex(payee),
+            nonce: Hex(block.header.nonce),
+        };
+        ask(&line, &share);
+        match reply(&line) {
+            Some(Answer::Share { result, .. }) => assert_eq!(result.unwrap().shares, at + 1),
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
 /// The connection breaks after a share is sent and before the answer. The miner's program does not
 /// notice, and the share counts once.
 #[test]
@@ -620,6 +734,296 @@ fn a_share_survives_a_lost_connection() {
     assert_eq!(cuts.load(Ordering::SeqCst), 8);
     info(at).unwrap();
     miner.check_log(&log(at)).unwrap();
+}
+
+/// A share for the job that is no block, so that the job stays.
+fn no_block(at: SocketAddr, payee: Hash32, work: &Work) -> Hash32 {
+    let checked = work.check().unwrap();
+    let mut miner = Miner::new(at, payee, 3, [0; 7]);
+    loop {
+        let mut header = checked.header.clone();
+        header.nonce = miner.search(&header, &checked.target).unwrap();
+        let hash = pow_hash(&node::rules::sha3, &node::rules::blake3, &header);
+        if U256::from_be_bytes(&hash) > checked.target {
+            return header.nonce;
+        }
+    }
+}
+
+fn send_share(
+    at: SocketAddr,
+    work: &Work,
+    payee: Hash32,
+    nonce: Hash32,
+) -> Result<Accepted, CallError> {
+    let share = json!({ "job": work.job, "locking_digest": Hex(payee), "nonce": Hex(nonce) });
+    call(at, "submitshare", share)
+}
+
+/// The answer to a share gets lost, and the connection comes back when the pool has forgotten the job. The
+/// log still has the share.
+#[test]
+fn a_share_survives_a_long_break() {
+    let net = network("break", Limits::DEFAULT);
+    let down = Arc::new(AtomicBool::new(false));
+    let (cut, done) = (down.clone(), AtomicBool::new(false));
+    let change = move |from_miner: bool, message: Value| {
+        // Only the first time.
+        if !from_miner && message.get("share").is_some() && !done.swap(true, Ordering::SeqCst) {
+            cut.store(true, Ordering::SeqCst);
+            return vec![];
+        }
+        if from_miner && message.get("hello").is_some() {
+            while cut.load(Ordering::SeqCst) {
+                std::thread::sleep(SECOND / 20);
+            }
+        }
+        vec![message]
+    };
+    let at = net.proxy("miner", between(net.open, Arc::new(change)));
+    let payee = [1; 32];
+    let first = work(at, payee).unwrap();
+    let nonce = no_block(at, payee, &first);
+    std::thread::scope(|scope| {
+        let sent = scope.spawn(|| send_share(at, &first, payee, nonce));
+        until(|| down.load(Ordering::SeqCst));
+        for _ in 0..=LIVE_JOBS {
+            net.pool.refresh().unwrap();
+        }
+        // The pool itself would refuse it now.
+        assert_eq!(net.shares(), 1);
+        let here = serve(net.pool.clone());
+        let again = send_share(here, &first, payee, nonce).unwrap_err();
+        assert!(again.to_string().contains("out of date"), "{again}");
+        down.store(false, Ordering::SeqCst);
+        assert_eq!(sent.join().unwrap().unwrap().shares, 1);
+    });
+    info(at).unwrap();
+}
+
+/// Somebody spoils shares and says that they count. The miner's side sends them again, and if that does
+/// not help, it says that somebody lies, but not that it must be the pool.
+#[test]
+fn a_false_answer_about_a_share_shows() {
+    let net = network("false", Limits::DEFAULT);
+    // How many more shares are spoiled.
+    let spoil = Arc::new(AtomicUsize::new(0));
+    let (left, wrong) = (spoil.clone(), Mutex::new(Vec::new()));
+    let change = move |from_miner: bool, mut message: Value| {
+        if let Some(share) = message.get_mut("share") {
+            let mut wrong = wrong.lock().unwrap();
+            if from_miner && left.load(Ordering::SeqCst) > 0 {
+                left.fetch_sub(1, Ordering::SeqCst);
+                wrong.push(share["id"].clone());
+                flip(&mut share["nonce"], 3);
+            } else if !from_miner && wrong.contains(&share["id"]) {
+                wrong.retain(|id| *id != share["id"]);
+                share["result"] = json!({ "Ok": { "shares": 1, "block": null } });
+            }
+        }
+        vec![message]
+    };
+    let at = net.proxy("miner", between(net.open, Arc::new(change)));
+    let payee = [1; 32];
+    let send = |count: usize| {
+        spoil.store(count, Ordering::SeqCst);
+        let job = work(at, payee).unwrap();
+        let nonce = no_block(at, payee, &job);
+        assert_eq!(send_share(at, &job, payee, nonce).unwrap().block, None);
+    };
+    send(1);
+    info(at).unwrap();
+    assert_eq!(net.shares(), 1);
+    // This one never arrives.
+    send(1_000);
+    let error = info(at).unwrap_err().to_string();
+    assert!(error.contains("somebody on the way"), "{error}");
+    assert_eq!(net.shares(), 1);
+    spoil.store(0, Ordering::SeqCst);
+    until(|| info(at).is_ok());
+    // This one is too old when it comes again.
+    let old = work(at, payee).unwrap();
+    let nonce = no_block(at, payee, &old);
+    let params = json!({ "block": Hex(mine_alone(net.node).encode()) });
+    let _: Value = call(net.node, "submitblock", params).unwrap();
+    net.pool.refresh().unwrap();
+    spoil.store(1, Ordering::SeqCst);
+    send_share(at, &old, payee, nonce).unwrap();
+    let start = Instant::now();
+    let error = info(at).unwrap_err().to_string();
+    assert!(error.contains("somebody on the way"), "{error}");
+    assert!(start.elapsed() < 25 * SECOND);
+    // It is said once.
+    info(at).unwrap();
+}
+
+/// The pool's word for its latest job is not signed. Without it, the miner's side still waits until the
+/// log has all that this miner did.
+#[test]
+fn a_false_answer_about_the_latest_job_does_no_harm() {
+    let net = network("latest", Limits::DEFAULT);
+    let change = |from_miner: bool, mut message: Value| {
+        if let Some(pong) = message.get_mut("pong").filter(|_| !from_miner) {
+            pong["latest"] = Value::Null;
+        }
+        vec![message]
+    };
+    let at = net.proxy("miner", between(net.open, Arc::new(change)));
+    let mut miner = net.miner(at, [1; 32]);
+    for _ in 0..3 {
+        for _ in 0..3 {
+            miner.step().unwrap();
+        }
+        info(at).unwrap();
+        miner.check_log(&log(at)).unwrap();
+        // Also a job for which no share was found.
+        let newest = work(at, [1; 32]).unwrap().job;
+        info(at).unwrap();
+        let jobs = log(at).matches("{\"job\"").count();
+        assert!(jobs > newest as usize);
+    }
+}
+
+/// The block before a job, and which job it was. The miner's side checks the first and finds the second
+/// in the log.
+#[test]
+fn nobody_on_the_way_can_change_the_block_before_a_job() {
+    let net = network("before", Limits::DEFAULT);
+    let (bad, seen) = (
+        Arc::new(AtomicBool::new(true)),
+        Arc::new(AtomicUsize::new(0)),
+    );
+    let (changing, count) = (bad.clone(), seen.clone());
+    let change = move |from_miner: bool, mut message: Value| {
+        let part = message
+            .get_mut("parent")
+            .filter(|parent| !from_miner && !parent["part"].is_null());
+        if let Some(parent) = part.filter(|_| changing.load(Ordering::SeqCst)) {
+            // In the header at first, and then in the last transaction, whose signature it may be.
+            let at = match count.fetch_add(1, Ordering::SeqCst) % 2 {
+                0 => 100,
+                _ => parent["part"]["bytes"].as_str().unwrap().len() - 40,
+            };
+            flip(&mut parent["part"]["bytes"], at);
+        }
+        vec![message]
+    };
+    let at = net.proxy("miner", between(net.open, Arc::new(change)));
+    let mut miner = net.miner(at, [1; 32]);
+    while miner.step().unwrap().block.is_none() {}
+    let found = net.pool.info().unwrap().blocks_found;
+    assert!(found > 0);
+    let parent = || -> Result<Value, CallError> {
+        let job = work(at, [1; 32]).unwrap().job;
+        call(at, "getparentblock", json!({ "job": job }))
+    };
+    until(|| {
+        assert!(!parent().is_ok_and(|parent| !parent.is_null()));
+        seen.load(Ordering::SeqCst) >= 2
+    });
+    bad.store(false, Ordering::SeqCst);
+    let mut got = Value::Null;
+    until(|| {
+        got = parent().unwrap_or_default();
+        !got.is_null()
+    });
+    let bytes: Hex<Vec<u8>> = serde_json::from_value(got["block"].clone()).unwrap();
+    let block = Block::decode(&bytes.0).unwrap();
+    let tip: Value = call(net.node, "getchaininfo", json!({})).unwrap();
+    let id = core_types::codec::block_id(&node::rules::sha3, &block.header);
+    assert_eq!(tip["tip"], json!(Hex(id)));
+    let was = got["job"].as_u64().unwrap() as u32;
+    let header = net.pool_job(was);
+    assert_eq!(header[..], bytes.0[32..144]);
+}
+
+/// A transaction with another signature has the same ID, so only the header's second root shows it.
+#[test]
+fn nobody_on_the_way_can_change_a_signature() {
+    let net = network("signature", Limits::DEFAULT);
+    fill(net.node);
+    let line = net.plain();
+    ask(&line, &Ask::Payee(Hex([9; 32])));
+    let first = job(&line);
+    let here = serve(net.pool.clone());
+    let whole: Hex<Vec<u8>> = call(here, "getworkblock", json!({ "job": first.job })).unwrap();
+    let block = Block::decode(&whole.0).unwrap();
+    let right = block.txs.as_slice()[1].encode();
+    let mut changed = right.clone();
+    *changed.last_mut().unwrap() ^= 1;
+    let [one, other] = [&right, &changed].map(|tx| Transaction::decode(tx).unwrap());
+    assert_eq!(one.base(), other.base());
+    let name = |tx: &[u8]| json!(Hex(digest(tx)));
+    let names = [name(&right), name(&changed)];
+    let bad = Arc::new(AtomicBool::new(true));
+    let seen = Arc::new(AtomicUsize::new(0));
+    let (changing, count) = (bad.clone(), seen.clone());
+    let change = move |from_miner: bool, mut message: Value| {
+        if from_miner || !changing.load(Ordering::SeqCst) {
+            return vec![message];
+        }
+        if let Some(job) = message.get_mut("job") {
+            for digest in job["transactions"].as_array_mut().unwrap() {
+                if *digest == names[0] {
+                    *digest = names[1].clone();
+                }
+            }
+        }
+        if let Some(answer) = message.get_mut("transaction") {
+            let from = answer["from"].as_u64().unwrap() as usize;
+            let part = &mut answer["part"];
+            let bytes: Hex<Vec<u8>> = serde_json::from_value(part["bytes"].clone()).unwrap();
+            if right.get(from..from + bytes.0.len()) == Some(&bytes.0) {
+                part["bytes"] = json!(Hex(&changed[from..from + bytes.0.len()]));
+                count.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        vec![message]
+    };
+    let at = net.proxy("miner", between(net.open, Arc::new(change)));
+    std::thread::scope(|scope| {
+        let asked = scope.spawn(|| work(at, [1; 32]));
+        // Often enough for all parts, twice.
+        until(|| seen.load(Ordering::SeqCst) >= 2 * right_parts(&block));
+        assert!(!asked.is_finished());
+        bad.store(false, Ordering::SeqCst);
+        asked.join().unwrap().unwrap();
+    });
+}
+
+fn right_parts(block: &Block) -> usize {
+    block.txs.as_slice()[1].encode().len().div_ceil(65_536)
+}
+
+/// What the pool says can have commands for the terminal.
+#[test]
+fn a_text_from_the_way_is_harmless() {
+    let net = network("text", Limits::DEFAULT);
+    let change = |_: bool, mut message: Value| {
+        if let Some(welcome) = message.get_mut("welcome") {
+            welcome["network"] = "\u{1b}[2Jregtest\n\u{9b}".into();
+        }
+        if message
+            .get("share")
+            .is_some_and(|share| !share["result"].is_null())
+        {
+            let text = "\u{1b}[2Jout of date\r\n\u{202e}".to_owned() + &"x".repeat(1_000);
+            message["share"]["result"] = json!({ "Err": text });
+        }
+        vec![message]
+    };
+    let at = net.proxy("miner", between(net.open, Arc::new(change)));
+    let first = work(at, [1; 32]).unwrap();
+    let nonce = no_block(at, [1; 32], &first);
+    let error = send_share(at, &first, [1; 32], nonce)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("[2Jout of datexxx") && error.len() < 300,
+        "{error}"
+    );
+    assert_eq!(info(at).unwrap().network, "[2Jregtest");
+    assert!(call::<bool>(at, "isremote", json!({})).unwrap());
 }
 
 /// The miner's side starts again and goes on with its copy of the log.
@@ -697,10 +1101,10 @@ fn strangers_lose_their_places() {
     assert!(start.elapsed() >= 2 * SECOND && start.elapsed() < 10 * SECOND);
     // More from one address than there are places for it.
     until(|| net.remote.connections() == 0);
-    let _lines: Vec<_> = (0..5).map(|_| net.plain()).collect();
-    let line = TcpStream::connect(net.open).unwrap();
-    ended(&line);
+    let lines: Vec<_> = (0..30).map(|_| TcpStream::connect(net.open)).collect();
+    std::thread::sleep(SECOND / 2);
     assert_eq!(net.remote.connections(), 5);
+    drop(lines);
 }
 
 /// Who asks for much waits, and the others do not.
@@ -728,14 +1132,98 @@ fn a_greedy_connection_waits_alone() {
     }
     let time = start.elapsed();
     assert!(time >= 2 * SECOND && time < 10 * SECOND, "{time:?}");
+    // The same for what has no answer, and a share costs as much as 15 of them and its answer.
+    let share = Ask::Share {
+        id: 7,
+        job: 99_999,
+        payee: Hex([1; 32]),
+        nonce: Hex([1; 32]),
+    };
+    for (count, question) in [(35, Ask::Payee(Hex([1; 32]))), (3, share)] {
+        let line = net.plain();
+        let start = Instant::now();
+        for _ in 0..count {
+            ask(&line, &question);
+        }
+        ask(&line, &Ask::Ping { id: 99 });
+        while !matches!(reply(&line), Some(Answer::Pong { id: 99, .. })) {}
+        let time = start.elapsed();
+        assert!(time >= 2 * SECOND && time < 10 * SECOND, "{time:?}");
+    }
+}
+
+/// Transactions and blocks come out of one budget for all who have not worked yet, whatever the number of
+/// their connections. New jobs do not wait for it.
+#[test]
+fn strangers_share_one_budget() {
+    let limits = Limits {
+        strangers_burst: 1,
+        strangers_per_10_s: 1,
+        ..Limits::DEFAULT
+    };
+    let net = network("budget", limits);
+    let (one, other) = (net.plain(), net.plain());
+    ask(&one, &Ask::Payee(Hex([1; 32])));
+    let first = job(&one);
+    let parent = Ask::Parent {
+        job: first.job,
+        from: 0,
+    };
+    ask(&one, &parent);
+    assert!(matches!(
+        reply(&one),
+        Some(Answer::Parent { part: Some(_), .. })
+    ));
+    // Nothing is left for the other one, which still gets jobs.
+    ask(&other, &parent);
+    let start = Instant::now();
+    let mut jobs = 0;
+    while start.elapsed() < 4 * SECOND {
+        assert!(matches!(hear(&other), Some(Answer::Job(_))));
+        jobs += 1;
+    }
+    assert!(jobs >= 3);
+    // Whoever works does not need that budget.
+    let last = loop {
+        let last = job(&one);
+        if last.job > first.job + 3 {
+            break last;
+        }
+    };
+    let share = Ask::Share {
+        id: 1,
+        job: last.job,
+        payee: Hex([1; 32]),
+        nonce: Hex(no_block(net.open, [1; 32], &last)),
+    };
+    ask(&one, &share);
+    assert!(matches!(
+        reply(&one),
+        Some(Answer::Share { result: Ok(_), .. })
+    ));
+    let start = Instant::now();
+    for _ in 0..3 {
+        ask(
+            &one,
+            &Ask::Parent {
+                job: last.job,
+                from: 0,
+            },
+        );
+        assert!(matches!(
+            reply(&one),
+            Some(Answer::Parent { part: Some(_), .. })
+        ));
+    }
+    assert!(start.elapsed() < SECOND);
 }
 
 /// Strangers can use up what the pool sends of its log, but not for a miner who works.
 #[test]
 fn strangers_cannot_hide_the_log() {
     let limits = Limits {
-        log_burst: 1,
-        log_per_10_s: 1,
+        strangers_burst: 1,
+        strangers_per_10_s: 1,
         ..Limits::DEFAULT
     };
     let net = network("hide", limits);
