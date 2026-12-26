@@ -1,9 +1,9 @@
 # Post-Quantum Reserve (PQR)
 
-[![CI Verification Gates](https://github.com/post-quantum-reserve/core/actions/workflows/ci-gates.yml/badge.svg)](https://github.com/post-quantum-reserve/core/actions/workflows/ci-gates.yml)
+[![CI Verification Gates](https://github.com/continuon-org/core/actions/workflows/ci-gates.yml/badge.svg)](https://github.com/continuon-org/core/actions/workflows/ci-gates.yml)
 [![Lean 4](https://img.shields.io/badge/Lean_4-v4.36.0_(0_sorry)-5319E7.svg)](./lean/formalization.yaml)
 [![License](https://img.shields.io/badge/License-MIT_OR_Apache--2.0-0E8A16.svg)](./deny.toml)
-[![Open in GitHub Codespaces](https://img.shields.io/badge/Codespaces-Rust_%2B_Lean_4_Ready-1D76DB?logo=github)](https://codespaces.new/post-quantum-reserve/core)
+[![Open in GitHub Codespaces](https://img.shields.io/badge/Codespaces-Rust_%2B_Lean_4_Ready-1D76DB?logo=github)](https://codespaces.new/continuon-org/core)
 
 > **A pre-launch proof-of-work project with a 21 million PQR cap, no premine, hash-based signatures and Lean 4 proofs for selected prototype properties.**
 

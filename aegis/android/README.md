@@ -191,8 +191,8 @@ The run's `aegis-test-build` artifact holds `aegis-test.apk`, `report.md` and `r
 A run on `main` also records on GitHub which commit made the file. To check a download: `sha256sum aegis-test.apk`, and that `main` made it:
 
 ```bash
-gh attestation verify aegis-test.apk --repo post-quantum-reserve/core \
-  --signer-workflow post-quantum-reserve/core/.github/workflows/aegis-release-gate.yml --source-ref refs/heads/main
+gh attestation verify aegis-test.apk --repo continuon-org/core \
+  --signer-workflow continuon-org/core/.github/workflows/aegis-release-gate.yml --source-ref refs/heads/main
 ```
 
 If the reach check fails, read each line it prints. If the change is wanted, take the lines over (`python3 scripts/aegis_apk_surface.py APK --bless` with your own release build) and say why in the pull request.

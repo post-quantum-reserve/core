@@ -29,7 +29,7 @@ members = [
 version = "0.1.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/post-quantum-reserve/core"
+repository = "https://github.com/continuon-org/core"
 
 # SLH-DSA 128s signing is prohibitively slow unoptimized (tens of seconds
 # per signature), which would make the Gate G3 debug workspace run take
