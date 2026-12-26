@@ -1,0 +1,28 @@
+[package]
+name = "decoder-fuzz"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+description = "Coverage-guided fuzzing of the consensus and peer-to-peer decoders (ARCHITECTURE.md §8)"
+
+[features]
+# The fuzzer binary. It links only when built with `cargo afl build`, so it is off by default.
+afl = ["dep:afl"]
+
+[dependencies]
+# Not newer: from cargo-afl 0.19 on, the AFL++ in it is under the AGPL (see install.sh).
+afl = { version = "=0.18.2", optional = true }
+core-types = { path = "../core-types" }
+node = { path = "../node" }
+sha3 = "=0.12.0"
+
+[[bin]]
+name = "decoder-fuzz-afl"
+path = "src/bin/afl.rs"
+required-features = ["afl"]
+
+[[bin]]
+name = "decoder-fuzz"
+path = "src/bin/tool.rs"

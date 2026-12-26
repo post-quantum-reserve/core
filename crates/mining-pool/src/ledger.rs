@@ -78,6 +78,8 @@ pub enum Fault {
     /// The payments are empty amounts, name a miner twice, or are too many, or the header does not
     /// have them.
     Payments,
+    /// It has no form as a line. No entry is like this today.
+    Unwritable,
 }
 
 impl fmt::Display for Fault {
@@ -93,6 +95,7 @@ impl fmt::Display for Fault {
             Fault::Repeated => "it was sent before",
             Fault::TooWeak => "the hash is not good enough for its level",
             Fault::Payments => "the payments make no sense",
+            Fault::Unwritable => "it cannot be written as a line",
         })
     }
 }
@@ -141,9 +144,9 @@ pub struct Ledger {
 
 /// The digest after the line with `entry`, which covers all lines so far. `last` is the one before,
 /// or zeros. A line is hashed as the pool writes it, without the end of the line.
-fn next_head(last: &Hash32, entry: &Entry) -> Hash32 {
-    let line = serde_json::to_vec(entry).expect("an entry can always be written");
-    sha3(TAG_LOG, &[&last[..], &line].concat())
+fn next_head(last: &Hash32, entry: &Entry) -> Result<Hash32, Fault> {
+    let line = serde_json::to_vec(entry).map_err(|_| Fault::Unwritable)?;
+    Ok(sha3(TAG_LOG, &[&last[..], &line].concat()))
 }
 
 impl Ledger {
@@ -272,9 +275,9 @@ impl Ledger {
 
     /// Checks the next entry and adds it. After an error, the ledger is as before.
     pub fn apply(&mut self, entry: &Entry) -> Result<(), Fault> {
+        let head = next_head(self.heads.last().unwrap_or(&[0; 32]), entry)?;
         self.add(entry)?;
-        let last = self.heads.last().unwrap_or(&[0; 32]);
-        self.heads.push(next_head(last, entry));
+        self.heads.push(head);
         Ok(())
     }
 

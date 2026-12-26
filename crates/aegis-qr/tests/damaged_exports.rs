@@ -1872,8 +1872,9 @@ fn unchecksummed_form_bbqr_2u_base32_text_records_unseen_edits_and_later_checks(
 ///      form a valid DEFLATE stream reaching end-of-block (`256`) with `BFINAL = 1`
 ///      within 4 MiB inflate cleanly to altered bytes (while bit flips in unused padding
 ///      bits *after* `EOB` in the final compressed byte inflate to the unchanged text!);
-///   2. Cross-export splices of `B$ZU03` frames (`WPKH_TWO_Z_3` + `BIP84_TWO_Z_3`): 5 of
-///      the 6 non-trivial 3-frame mixes inflate without error to garbled bytes!
+///   2. Cross-export splices of `B$ZU03` frames (`WPKH_TWO_Z_3` + `BIP84_TWO_Z_3`): 1 of
+///      the 6 non-trivial 3-frame mixes inflates without error to garbled bytes. In 4
+///      others the stream ends before the last frame does, which is refused.
 /// - **Which later check catches it:** UTF-8 decoding + [`bip380_descriptor_checksum`] +
 ///   BIP 32 Base58Check + two-line `/0/*` == `/1/*` equality reject 100% of the altered
 ///   inflated outputs (`0` different accounts).
@@ -1949,8 +1950,8 @@ fn unchecksummed_form_bbqr_zu_raw_deflate_text_records_unseen_edits_and_later_ch
         }
     }
     assert_eq!(
-        spliced_z_inflated, 5,
-        "5 of 6 cross-export B$ZU03 mixes inflate cleanly without a transport checksum"
+        spliced_z_inflated, 1,
+        "1 of 6 cross-export B$ZU03 mixes inflates cleanly without a transport checksum"
     );
 
     for seq in multi_frame_damages(&frames_a, &frames_b, b32_alpha, b"bbqr-zu-3") {

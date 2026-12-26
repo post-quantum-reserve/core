@@ -48,7 +48,6 @@ pub fn aegis_cli::codec::base64_encode(&[u8]) -> alloc::string::String
 pub fn aegis_cli::codec::create_new_file(&std::path::Path) -> core::result::Result<std::fs::File, aegis_cli::error::CliError>
 pub fn aegis_cli::codec::decode_address(aegis_check::address::Network, &str) -> core::result::Result<alloc::vec::Vec<u8>, aegis_cli::error::CliError>
 pub fn aegis_cli::codec::decode_base58check_address(aegis_check::address::Network, &str) -> core::result::Result<alloc::vec::Vec<u8>, aegis_cli::error::CliError>
-pub fn aegis_cli::codec::descriptor_checksum(&str) -> core::option::Option<alloc::string::String>
 pub fn aegis_cli::codec::format_display_txid(&[u8; 32]) -> alloc::string::String
 pub fn aegis_cli::codec::hex_decode(&str) -> core::result::Result<alloc::vec::Vec<u8>, aegis_cli::error::CliError>
 pub fn aegis_cli::codec::hex_encode(&[u8]) -> alloc::string::String
@@ -56,7 +55,7 @@ pub fn aegis_cli::codec::load_input_bytes(&[u8]) -> core::result::Result<alloc::
 pub fn aegis_cli::codec::network_name(aegis_check::address::Network) -> &'static str
 pub fn aegis_cli::codec::parse_bip32_path(&str) -> core::result::Result<alloc::vec::Vec<u32>, aegis_cli::error::CliError>
 pub fn aegis_cli::codec::parse_chain_network(&str) -> core::result::Result<core::option::Option<aegis_chain::header::Network>, aegis_cli::error::CliError>
-pub fn aegis_cli::codec::parse_descriptor(&str) -> core::result::Result<aegis_check::bip32::Enrollment, aegis_cli::error::CliError>
+pub fn aegis_cli::codec::parse_descriptor(&str, aegis_check::address::Network) -> core::result::Result<aegis_check::bip32::Enrollment, aegis_cli::error::CliError>
 pub fn aegis_cli::codec::parse_display_txid(&str) -> core::result::Result<[u8; 32], aegis_cli::error::CliError>
 pub fn aegis_cli::codec::parse_internal_txid(&str) -> core::result::Result<[u8; 32], aegis_cli::error::CliError>
 pub fn aegis_cli::codec::parse_network(&str) -> core::result::Result<aegis_check::address::Network, aegis_cli::error::CliError>
